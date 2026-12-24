@@ -102,7 +102,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -168,7 +168,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -192,7 +192,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -277,7 +277,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -325,7 +325,7 @@
   "label": "the poll interval is 2 s for the last phase (a poll lands inside Cancel's armed window)"
  },
  {
-  "js": "localStorage.setItem('lmgw-theme','light'); location.href='/chat?t='+localStorage.getItem('tkT'); 'light'"
+  "js": "sessionStorage.setItem('tkTheme', localStorage.getItem('lmgw-theme') || ''); localStorage.setItem('lmgw-theme','light'); location.href='/chat?t='+localStorage.getItem('tkT'); 'light'"
  },
  {
   "until": "!!document.querySelector('.composer-input')",
@@ -386,7 +386,7 @@
   "shot": "12-light-result"
  },
  {
-  "js": "localStorage.removeItem('lmgw-theme'); 'dark again'"
+  "js": "(()=>{const t=sessionStorage.getItem('tkTheme'); if (t) localStorage.setItem('lmgw-theme',t); else localStorage.removeItem('lmgw-theme'); return 'theme back to ' + (t || 'unstored')})()"
  },
  {
   "js": "'The send race: a result held off by a gated reply enters in front of the next send\\'s message'"
@@ -418,7 +418,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -455,7 +455,7 @@
   "key": "Enter"
  },
  {
-  "until": "!document.querySelector('.msg-assistant .caret')",
+  "until": "!document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {

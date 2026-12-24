@@ -138,6 +138,7 @@ pub(super) async fn start(
     let (tx, rx) = mpsc::channel(64);
     let mode = TurnMode::Fresh {
         user_message_id: Some(uid),
+        under: None,
     };
     let repo = ChatRepo::of(thread.id);
     let caps = Caps::default();
@@ -355,6 +356,7 @@ async fn a_channel_with_no_room_is_refused_rather_than_waited_on() {
     tx.try_send(TurnFrame::new("filler", "{}".into())).unwrap();
     let mode = TurnMode::Fresh {
         user_message_id: Some(uid),
+        under: None,
     };
     let started = tokio::time::timeout(
         Duration::from_secs(5),

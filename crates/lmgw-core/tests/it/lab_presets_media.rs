@@ -164,7 +164,7 @@ async fn a_kind_is_its_own_labs_and_a_body_must_read() {
     )
     .await;
     assert_eq!(status, 400, "{v}");
-    assert!(v["message"].as_str().unwrap().contains("steps"), "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Steps"), "{v}");
     let (status, v) = post(
         &gw,
         "/labs/api/audio/presets",

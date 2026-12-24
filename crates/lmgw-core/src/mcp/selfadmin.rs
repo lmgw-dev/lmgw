@@ -792,32 +792,46 @@ async fn run(
             )
         }
         "lmgw__upstream_set" => ops::backends::to_json(
-            ops::upstream_set(state, ops::patch_from_args(args)?, ops::RowWriter::Tool).await,
+            ops::upstream_set(state, ops::patch_from_args(args)?, ops::RowWriter::Tool)
+                .await
+                .map_err(String::from),
         ),
         "lmgw__upstream_quota_clear" => ops::backends::to_json(
             ops::upstream_quota_clear(state, ops::patch_from_args(args)?).await,
         ),
-        "lmgw__model_set" => {
-            ops::backends::to_json(ops::model_set(state, ops::patch_from_args(args)?).await)
-        }
+        "lmgw__model_set" => ops::backends::to_json(
+            ops::model_set(state, ops::patch_from_args(args)?)
+                .await
+                .map_err(String::from),
+        ),
         "lmgw__candidate_alias_set" => ops::backends::to_json(
-            ops::candidate_alias_set(state, ops::patch_from_args(args)?).await,
+            ops::candidate_alias_set(state, ops::patch_from_args(args)?)
+                .await
+                .map_err(String::from),
         ),
         "lmgw__local_model_set" => {
             let mut a = args.unwrap_or_default();
             hoist_json_arg(&mut a, "ladder")?;
             ops::backends::to_json(
-                ops::local_model_set(state, ops::patch_from_args(Some(a))?).await,
+                ops::local_model_set(state, ops::patch_from_args(Some(a))?)
+                    .await
+                    .map_err(String::from),
             )
         }
-        "lmgw__aux_model_set" => {
-            ops::backends::to_json(ops::aux_model_set(state, ops::patch_from_args(args)?).await)
-        }
-        "lmgw__image_model_set" => {
-            ops::backends::to_json(ops::image_model_set(state, ops::patch_from_args(args)?).await)
-        }
+        "lmgw__aux_model_set" => ops::backends::to_json(
+            ops::aux_model_set(state, ops::patch_from_args(args)?)
+                .await
+                .map_err(String::from),
+        ),
+        "lmgw__image_model_set" => ops::backends::to_json(
+            ops::image_model_set(state, ops::patch_from_args(args)?)
+                .await
+                .map_err(String::from),
+        ),
         "lmgw__mcp_server_set" => ops::backends::to_json(
-            ops::mcp_server_set(state, ops::patch_from_args(args)?, ops::RowWriter::Tool).await,
+            ops::mcp_server_set(state, ops::patch_from_args(args)?, ops::RowWriter::Tool)
+                .await
+                .map_err(String::from),
         ),
         "lmgw__container" => {
             let target = arg_str(&a, "target")?;
@@ -830,7 +844,7 @@ async fn run(
         }
         "lmgw__hold_set" => {
             let active = arg_bool(&a, "active")?.ok_or("active is required (true|false)")?;
-            ops::backends::to_json(ops::hold_set(state, active).await.map_err(|r| r.message))
+            ops::backends::to_json(ops::hold_set(state, active).await.map_err(String::from))
         }
         "lmgw__settings_set" => {
             let mut a = args.unwrap_or_default();
@@ -842,11 +856,11 @@ async fn run(
             ops::backends::to_json(
                 ops::settings_set(state, ops::patch_from_args(Some(a))?)
                     .await
-                    .map_err(|r| r.message),
+                    .map_err(String::from),
             )
         }
         "lmgw__prices_sync" => {
-            ops::backends::to_json(ops::prices_sync(state).await.map_err(|r| r.message))
+            ops::backends::to_json(ops::prices_sync(state).await.map_err(String::from))
         }
         "lmgw__price_set" => {
             let scope_kind = arg_str(&a, "scope_kind")?
@@ -872,11 +886,7 @@ async fn run(
         }
         "lmgw__price_delete" => {
             let id = arg_i64(&a, "id")?.ok_or("id is required")?;
-            ops::backends::to_json(
-                ops::price_delete(state, id)
-                    .await
-                    .map_err(|refusal| refusal.message),
-            )
+            ops::backends::to_json(ops::price_delete(state, id).await.map_err(String::from))
         }
         "lmgw__docs_corpora" => {
             ops::backends::to_json(ops::docs_corpora(state, arg_str(&a, "corpus")?).await)
@@ -963,7 +973,7 @@ async fn run(
                 lmgw_api_types::builds::BuildTrigger::Mcp,
             )
             .await
-            .map_err(|r| r.message)?;
+            .map_err(String::from)?;
             let next_step = format!(
                 "follow the output with lmgw__build_log run_id={} offset=0 (then each \
                  next_offset), and the outcome with lmgw__builds id={id} until live_job_id is \

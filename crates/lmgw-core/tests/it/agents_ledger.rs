@@ -242,7 +242,7 @@ async fn a_token_is_minted_on_demand_scoped_to_any_model_and_rotates_both_column
     // and a templated `model.alias`. An allow-list derived from that would be
     // empty, and an empty allow-list refuses every call the agent makes.
     assert_eq!(got["scope_mode"], json!("all"));
-    assert_eq!(got["scope_note"], json!("Its token reaches any model"));
+    assert_eq!(got["scope_note"], json!("Its key reaches any model"));
 
     // A read, not a reveal-once: asking twice gives the same value.
     let (_, again) = op(&base, "agent_token_get", json!({ "id": "labeler" })).await;
@@ -393,7 +393,7 @@ async fn the_scope_follows_the_model_field_and_is_recomputed_on_save() {
     )
     .await;
     assert_eq!(status, 200, "{saved}");
-    assert_eq!(saved["token_scope"], json!("Its token reaches: qwen3.8"));
+    assert_eq!(saved["token_scope"], json!("Its key reaches: qwen3.8"));
 
     let snap = state.snapshot();
     let key = snap
@@ -438,7 +438,7 @@ async fn deleting_the_agent_deletes_its_credential() {
         .is_none());
     assert!(
         state.snapshot().verify_api_key(&token).is_none(),
-        "a deleted agent's token authenticates nothing"
+        "a deleted agent's key authenticates nothing"
     );
 }
 
@@ -986,7 +986,7 @@ async fn x_lmgw_run_puts_a_containers_own_call_on_the_runs_meter() {
     assert_eq!(
         chat(Some(foreign.clone()), run.to_string()).await,
         200,
-        "another agent's token is served too — it just cannot attribute"
+        "another agent's key is served too — it just cannot attribute"
     );
 
     // A foreign / unknown run id is ignored with a log line, never a refusal:
@@ -1049,7 +1049,7 @@ async fn the_token_authenticates_with_auth_on_too_and_a_stranger_still_does_not(
     assert_eq!(
         models(Some(token)).await,
         200,
-        "the agent token is a real credential on the gateway too"
+        "the agent key is a real credential on the gateway too"
     );
 }
 

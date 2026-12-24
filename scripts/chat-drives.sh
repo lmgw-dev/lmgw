@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Usage: scripts/chat-drives.sh [--matrix] [--webkit] [--voice] [--only NAME[,NAME…]] [--addr HOST:PORT]
 #                               [--mock-port N] [--shots DIR] [--dsf SCALE]
-# Runs the 21 chat-branch UI drives in sequence on ONE fresh dev instance (scratch data dir,
+# Runs the 23 chat-branch UI drives in sequence on ONE fresh dev instance (scratch data dir,
 # mock upstream, leak listener), prints a PASS/FAIL table, exits non-zero on any FAIL. Everything
 # it starts is stopped by pid/process group on exit and its scratch dir (data, Chrome profiles) removed.
 # --matrix runs `ui-matrix.py --routes all`, --webkit runs webkit-check.py on the chat routes, the narrow
 # window's drive (scripts/drive/chat-narrow.json: WebKit at 125 %, the Chat's drawers, D37) and the streaming
-# reply's scroll drive (scripts/drive/chat-stream-scroll.json: the pane stays at the end), after the drives.
+# reply's scroll drive (scripts/drive/chat-stream-scroll.json: the pane stays at the end) and its wheel drive
+# (scripts/drive/chat-stream-wheel.json: the wheel turned up while it streams lets go of the end), after the drives.
 # --voice adds the voice panel's drives that need no model (an in-page bound session, scripts/realtime-mock.js,
 # and a fake microphone; muted): chat-voice-panel, chat-voice-reasoning, chat-voice-viz. The panel and reasoning
 # drives need target/chat-voice/fixtures/voice-de.js (scripts/drive/make-voice-fixtures.py, once, on a gateway
@@ -14,8 +15,10 @@
 # --shots DIR keeps each drive's {"shot"} PNGs and its log (drive.log) under DIR/<drive>/ (keep it under target/); --dsf SCALE
 # runs the drives at that interface scale in a 1440x900 window (the CSS viewport is 1440/SCALE x
 # 900/SCALE), e.g. --dsf 1.25 for the 125 % the app runs at.
-# The instance listens on 127.0.0.1:8898 when that is free (chat-voice-seed.py seeds only through a
-# dev port: 8898 or 8899), else on a free port, where chat-voice-render's seed is refused.
+# LMGW_CONTAINER_PREFIX (default lmgw-dev, shared by every dev instance started without it) is the
+# instance's container prefix and the one the drives' --podman-guard watches; give a run its own.
+# The instance listens on a free port of 127.0.0.1 (--addr names one); chat-voice-render's seed
+# (chat-voice-seed.py) takes it there, as it checks that the gateway's data dir is the scratch one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,13 +39,15 @@ while [ $# -gt 0 ]; do
 done
 
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-port_free() { python3 -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])))' "$1" 2>/dev/null; }
-# 8898 is a dev port: chat-voice-seed.py writes spoken turns only through one.
-if [ -z "$ADDR" ]; then
-    if port_free 8898; then ADDR="127.0.0.1:8898"; else ADDR="127.0.0.1:$(free_port)"; fi
-fi
+# Two runs at once, from one worktree or two: the ports are picked and the gateway and its mock
+# started under one lock of the user's, not of the tree (held until both answer as this run's own),
+# so two runs never pick the same free port and the second's gateway never fails to bind while the
+# first's answers its waits. Children get the lock's fd closed.
+mkdir -p target
+exec 8> "${XDG_RUNTIME_DIR:-/tmp}/lmgw-chat-drives-port.lock"
+flock 8
+[ -n "$ADDR" ] || ADDR="127.0.0.1:$(free_port)"
 [ -n "$MOCK_PORT" ] || MOCK_PORT="$(free_port)"
-LEAK_PORT=9299 # hard-wired into chat-drives' chat-security.json
 BASE="http://$ADDR"
 
 WORK="$(mktemp -d -p /tmp lmgw-drives-XXXX)"
@@ -50,7 +55,7 @@ export TMPDIR="$WORK" # Chrome profiles of ui-drive/ui-matrix land here and go w
 PIDS=()
 start() { # start LOGNAME CMD… : own session so the whole group can be stopped by its pid
     local log="$1"; shift
-    setsid "$@" >"$WORK/$log.log" 2>&1 &
+    setsid "$@" >"$WORK/$log.log" 2>&1 8>&- &
     PIDS+=("$!")
     LAST_PID=$!
 }
@@ -91,12 +96,32 @@ LMGW_DATA_DIR="$WORK/data" start gateway scripts/dev-instance.sh "$ADDR"
 wait_http "$BASE/api/session"
 TOKEN="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/gateway.log" | grep -o 'lmgw-owner-[0-9a-f]*' | head -1)"
 [ -n "$TOKEN" ] || { echo "no owner token in the gateway log:"; tail -20 "$WORK/gateway.log"; exit 1; }
+# Its own answer: the owner bearer from this run's log opens the admin plane of this run's gateway only.
+curl -fsS -o /dev/null -m 10 "$BASE/api/upstreams" -H "Authorization: Bearer $TOKEN" \
+    || { echo "the gateway on $ADDR is not this run's (it refuses this run's owner bearer):"; tail -20 "$WORK/gateway.log"; exit 1; }
 
 start_mock 0.02
-start leak python3 scripts/leak-listener.py "$LEAK_PORT"
+flock -u 8
+exec 8>&-
+# chat-security.json's leak listener (--var LEAK): it binds a free port itself and prints it, so two runs
+# at once each have their own and nothing can take the port between a pick and the bind. Stopped with
+# the rest by cleanup.
+start leak python3 scripts/leak-listener.py 0
+LEAK_PID=$LAST_PID
+LEAK_PORT=""
+for _ in $(seq 1 100); do
+    LEAK_PORT="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$WORK/leak.log")"
+    [ -n "$LEAK_PORT" ] || ! kill -0 "$LEAK_PID" 2>/dev/null && break
+    sleep 0.1
+done
+[ -n "$LEAK_PORT" ] || { echo "the leak listener did not start:"; cat "$WORK/leak.log"; exit 1; }
+# Its own answer: /hits lists the paths it recorded as a JSON array (the mock answers /hits with 404).
+curl -fsS -m 5 "http://127.0.0.1:$LEAK_PORT/hits" \
+    | python3 -c 'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), list))' 2>/dev/null \
+    || { echo "127.0.0.1:$LEAK_PORT/hits is not the leak listener's list:"; cat "$WORK/leak.log"; exit 1; }
 
-scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" >/dev/null
-scripts/knowledge-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" >/dev/null
+scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" "$WORK/data" >/dev/null
+scripts/knowledge-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" "$WORK/data" >/dev/null
 op() { curl -fsS -X POST "$BASE/api/op/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null; }
 UP_ID="$(curl -sS "$BASE/api/upstreams" -H "Authorization: Bearer $TOKEN" | python3 -c '
 import json,sys
@@ -109,7 +134,7 @@ op settings_set '{"chat_pdf_mode":"ask"}'
 
 DRIVES=(chat-render chat-toast chat-actions chat-sampling chat-folders chat-ongoing chat-live chat-search chat-knowledge knowledge
     chat-attachments chat-export chat-security chat-leave-midstream key-scope-editor key-scope-create-deny
-    chat-voice-render chat-profiles-discard chat-stream-return chat-notices chat-morph)
+    chat-voice-render chat-profiles-discard chat-stream-return chat-notices chat-morph chat-pending chat-variants)
 VOICE_FIXTURES=target/chat-voice/fixtures/voice-de.js
 [ "$VOICE" = 1 ] && DRIVES+=(chat-voice-panel chat-voice-reasoning chat-voice-viz)
 declare -A RESULT
@@ -123,7 +148,11 @@ for d in "${DRIVES[@]}"; do
     *) mock_as 0.02 ;;
     esac
     if [ "$d" = chat-voice-render ]; then # spoken turns, written into the scratch database
-        python3 scripts/chat-voice-seed.py "$BASE" "$TOKEN" "$WORK/data/lmgw.sqlite" fake-echo >/dev/null
+        if ! seeded="$(python3 scripts/chat-voice-seed.py "$BASE" "$TOKEN" "$WORK/data/lmgw.sqlite" fake-echo 2>&1)"; then
+            RESULT[$d]=SKIP
+            echo "$d: SKIP (its seed refused: ${seeded##*$'\n'})"
+            continue
+        fi
     fi
     if [ "$d" = chat-notices ]; then # a server that answers and one that cannot be reached
         op mcp_server_set "{\"action\":\"create\",\"name\":\"notes\",\"transport\":\"stdio\",\"command\":\"python3\",\"args\":\"$PWD/scripts/mock-mcp.py\",\"tool_prefix\":\"notes\"}"
@@ -139,12 +168,16 @@ for d in "${DRIVES[@]}"; do
         fi
         EXTRA+=(--mute-audio) ;;
     chat-voice-viz) EXTRA+=(--mute-audio) ;;
+    # Its Discard steps need the save of the edited built-in refused.
+    chat-profiles-discard) EXTRA+=(--block-writes) ;;
+    chat-security) EXTRA+=(--var "LEAK=$LEAK_PORT") ;;
     esac
     if [ -n "$SHOTS" ]; then mkdir -p "$SHOTS/$d"; EXTRA+=(--shots "$SHOTS/$d"); fi
     if [ -n "$DSF" ]; then
         EXTRA+=(--dsf "$DSF" --size "$(python3 -c 'import sys;s=float(sys.argv[1]);print(f"{round(1440/s)}x{round(900/s)}")' "$DSF")")
     fi
-    if python3 scripts/ui-drive.py "scripts/drive/$d.json" --token "$TOKEN" --base "$BASE" "${EXTRA[@]}" \
+    if python3 scripts/ui-drive.py "scripts/drive/$d.json" --token "$TOKEN" --base "$BASE" \
+        --podman-guard "${LMGW_CONTAINER_PREFIX:-lmgw-dev}" "${EXTRA[@]}" \
         >"$WORK/drive-$d.log" 2>&1; then RESULT[$d]=PASS; else RESULT[$d]=FAIL; FAILS=$((FAILS + 1)); fi
     echo "$d: ${RESULT[$d]}"
     if [ -n "$SHOTS" ]; then cp "$WORK/drive-$d.log" "$SHOTS/$d/drive.log"; fi
@@ -154,11 +187,12 @@ for d in "${DRIVES[@]}"; do
     fi
 done
 
-for x in matrix webkit narrow stream; do
+for x in matrix webkit narrow stream wheel; do
     [ "$x" = matrix ] && [ "$MATRIX" = 0 ] && continue
     [ "$x" != matrix ] && [ "$WEBKIT" = 0 ] && continue
     # A long answer with a code block, streamed: the pane must not jump while it grows.
-    [ "$x" = stream ] && mock_as 0.03 ECHO=0 STREAM_TOKENS=300
+    # The same answer for the wheel turned up while it streams.
+    case "$x" in stream | wheel) mock_as 0.03 ECHO=0 STREAM_TOKENS=300 ;; esac
     case "$x" in
     matrix) cmd=(python3 scripts/ui-matrix.py --routes all --token "$TOKEN" --base "$BASE") ;;
     webkit) cmd=(python3 scripts/webkit-check.py --backend broadway --shots "${SHOTS:-$WORK}/webkit" --token "$TOKEN"
@@ -168,6 +202,8 @@ for x in matrix webkit narrow stream; do
         --shots "${SHOTS:-$WORK}/narrow" --token "$TOKEN" --base "$BASE") ;;
     stream) cmd=(python3 scripts/webkit-check.py --backend broadway --drive scripts/drive/chat-stream-scroll.json
         --shots "${SHOTS:-$WORK}/stream" --token "$TOKEN" --base "$BASE") ;;
+    wheel) cmd=(python3 scripts/webkit-check.py --backend broadway --drive scripts/drive/chat-stream-wheel.json
+        --shots "${SHOTS:-$WORK}/wheel" --token "$TOKEN" --base "$BASE") ;;
     esac
     if "${cmd[@]}" >"target/drive-logs-$x.log" 2>&1; then RESULT[$x]=PASS; else RESULT[$x]=FAIL; FAILS=$((FAILS + 1)); fi
     tail -5 "target/drive-logs-$x.log"
@@ -175,7 +211,7 @@ done
 
 echo
 printf '%-26s %s\n' DRIVE RESULT
-for d in "${DRIVES[@]}" matrix webkit narrow stream; do
+for d in "${DRIVES[@]}" matrix webkit narrow stream wheel; do
     [ -n "${RESULT[$d]:-}" ] && printf '%-26s %s\n' "$d" "${RESULT[$d]}"
 done
 echo "$FAILS FAIL"

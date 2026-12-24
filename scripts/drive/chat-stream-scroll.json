@@ -28,7 +28,7 @@
   "label": "the thread is open"
  },
  {
-  "js": "(() => { const p = document.getElementById('chat-scroll'); window.__s = []; const t0 = performance.now(); window.__iv = setInterval(() => { const live = !!document.querySelector('.chat-col .msg-assistant .caret'); window.__s.push({t: Math.round(performance.now() - t0), live, top: p.scrollTop, gap: p.scrollHeight - p.scrollTop - p.clientHeight}); }, 20); return 'sampling'; })()"
+  "js": "(() => { const p = document.getElementById('chat-scroll'); window.__s = []; const t0 = performance.now(); window.__iv = setInterval(() => { const live = !!document.querySelector('.chat-col .msg-assistant.streaming'); window.__s.push({t: Math.round(performance.now() - t0), live, top: p.scrollTop, gap: p.scrollHeight - p.scrollTop - p.clientHeight}); }, 20); return 'sampling'; })()"
  },
  {
   "js": "(() => { const ta = document.querySelector('.composer-input'); ta.value = 'and another one'; ta.dispatchEvent(new Event('input', {bubbles: true})); return 'typed'; })()"
@@ -40,7 +40,7 @@
   "js": "(() => { document.querySelector('.composer-send.primary').click(); return 'sent'; })()"
  },
  {
-  "until": "document.querySelectorAll('.chat-col .msg-assistant').length === 2 && !document.querySelector('.chat-col .msg-assistant .caret') && !!document.querySelector('.composer-send[aria-label=\"Send\"]')",
+  "until": "document.querySelectorAll('.chat-col .msg-assistant').length === 2 && !document.querySelector('.chat-col .msg-assistant.streaming') && !!document.querySelector('.composer-send[aria-label=\"Send\"]')",
   "timeout": 60,
   "label": "the second answer streamed to its end"
  },

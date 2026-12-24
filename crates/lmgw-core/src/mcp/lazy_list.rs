@@ -14,8 +14,6 @@
 //! depend on every enabled server's tools (a collision prefixes both sides,
 //! [`super::names`]), and it is the same map `call` routes on.
 
-use std::time::{Duration, Instant};
-
 use crate::config::{McpServer, Snapshot};
 
 use super::{Aggregate, McpManager, McpStatus, LAZY_LIST_BUDGET};
@@ -32,9 +30,19 @@ impl McpManager {
         self.aggregate(snap).await
     }
 
-    /// Kick a connect for every enabled, listable, not-yet-`Ready` server
-    /// `wanted` admits, and wait up to [`LAZY_LIST_BUDGET`] for them to
-    /// settle.
+    /// Begin a connect for every enabled, listable, not-yet-`Ready` server
+    /// `wanted` admits, and wait for each within [`LAZY_LIST_BUDGET`] of its
+    /// connect's start.
+    ///
+    /// Measured from the start of the connect, not from this list: a server
+    /// still connecting from an earlier start (the boot's reconcile, a save,
+    /// a list before this one) is waited for only for what is left of its
+    /// budget, and one whose handshake outlasted it (a bare stdio server
+    /// that hangs, an `npx` install) not at all. It contributes nothing yet,
+    /// as a server that is down does, and its tools are listed once it is
+    /// `Ready` (its connect fires `tools/list_changed`). Before, every list
+    /// waited the whole budget again for such a server, so each Chat turn
+    /// with tools paid it until the gateway restarted.
     pub(super) async fn connect_lazily(
         &self,
         snap: &Snapshot,
@@ -60,65 +68,25 @@ impl McpManager {
                 })
                 .collect()
         };
-        if to_connect.is_empty() {
-            return;
-        }
 
-        // Kick each lazy connect as a **detached** task, then only *wait* up
-        // to the budget for readiness. Awaiting `start_one` inside a
-        // `timeout` would *cancel* it on expiry — dropping the in-flight
-        // connect future kills the `podman run` mid-pull (rmcp's child
-        // cleanup), so a server whose cold pull exceeds the budget could
-        // never become `Ready` (re-pulled from scratch every list). Detached,
-        // the pull completes in the background and the server is `Ready` by
-        // the client's **next** `tools/list`. `start_one`'s atomic
-        // `Connecting`-claim prevents a concurrent list/tick from spawning a
-        // duplicate `podman run`, and its failure bookkeeping always runs so
-        // backoff engages.
-        let ids: Vec<i64> = to_connect.iter().map(|s| s.id).collect();
-        let mut spawned = false;
-        if let Some(app) = self.app() {
-            for s in &to_connect {
-                let app = app.clone();
-                let server = (*s).clone();
-                tokio::spawn(async move { app.mcp.start_one(&server).await });
+        // Each connect runs on a task its entry owns ([`Self::begin_start`]),
+        // so the wait below only *waits*: a cold `podman pull` that outlasts
+        // the budget completes in the background and the server is `Ready`
+        // by the client's **next** `tools/list` (awaiting the connect inside
+        // a `timeout` would cancel it on expiry, and the pull with it). The
+        // atomic `Connecting` claim keeps a concurrent list or tick from
+        // spawning a duplicate `podman run`; a server in its backoff after
+        // an `Error` is not begun, and not waited for.
+        let mut attempts = Vec::new();
+        for s in to_connect {
+            if let Some(attempt) = self.begin_start(s).await {
+                attempts.push((s.id, attempt));
             }
-            spawned = true;
         }
-
-        // Wait up to the per-server budget for the kicked connects to
-        // **settle**; the spawned tasks run on regardless of whether we keep
-        // waiting.
-        //
-        // Settled means `Ready` or `Error` — the two states `start_one`
-        // finishes in. Waiting on "left `Connecting`" instead was wrong in
-        // both directions: `reconcile` parks an `autostart = false` server at
-        // `Stopped`, and a server seen for the first time has no conn entry
-        // at all (`tokio::spawn` only queues the task, and the uncontended
-        // `conns.read()` below resolves without yielding, so this poll
-        // routinely runs before `start_one` claims its slot). Either way the
-        // loop broke on its first pass and returned an empty aggregate — so
-        // the *first* `tools/list` reported **no tools** for every lazy
-        // server, and only a second one saw them. That is precisely the wait
-        // this loop exists to perform (§9 "connect on first use").
-        //
-        // When nothing was spawned (no `AppState` yet) a missing entry stays
-        // settled, so this can never burn the full budget on a connect that
-        // will not happen.
-        let deadline = Instant::now() + LAZY_LIST_BUDGET;
-        loop {
-            let pending = {
-                let conns = self.conns.read().await;
-                ids.iter().any(|id| {
-                    conns.get(id).map_or(spawned, |c| {
-                        !matches!(c.status, McpStatus::Ready | McpStatus::Error(_))
-                    })
-                })
-            };
-            if !pending || Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        futures::future::join_all(attempts.into_iter().map(|(id, attempt)| {
+            let deadline = tokio::time::Instant::from_std(attempt.since + LAZY_LIST_BUDGET);
+            self.until_settled(id, attempt, deadline)
+        }))
+        .await;
     }
 }

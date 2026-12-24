@@ -467,7 +467,7 @@ pub fn task_body(
             continue;
         }
         let v = match spec.widget {
-            Widget::Int | Widget::Float => parse_number(name, raw)?,
+            Widget::Int | Widget::Float => parse_number(spec.label, raw)?,
             _ if *name == "seed" => seed_value(raw),
             _ => Value::from(raw.to_string()),
         };
@@ -641,7 +641,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert!(err.starts_with("speed:"), "{err}");
+        assert!(err.starts_with("Speed:"), "{err}");
     }
 
     #[test]
@@ -757,7 +757,7 @@ mod tests {
             "",
         )
         .unwrap_err();
-        assert_eq!(err, "num_inference_steps: not a number");
+        assert_eq!(err, "Inference steps: 'ten' is not a number");
     }
 
     #[test]

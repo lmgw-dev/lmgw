@@ -14,10 +14,42 @@ use std::collections::BTreeSet;
 use leptos::html;
 use leptos::prelude::*;
 
+use super::field_ctx::{unique_id, use_field, FieldCtx};
 use super::filter_words;
 use super::popover::{self, Popover};
-use crate::catalog::{use_model_catalog, CatalogEntry, FRESH_SECS};
+use crate::catalog::{use_model_catalog_unread, CatalogEntry, FRESH_SECS};
 use crate::fmt::{grouped, hue_for, price};
+
+/// Where the host's dashboard pages are, for the picker's own empty state:
+/// `href("/models/find")` is the link to a page, `None` a page this host
+/// does not have. A host without a dashboard (the Chat in a client app)
+/// provides none, and its pickers offer no links of their own.
+#[derive(Clone, Copy)]
+pub struct DashboardLinks(pub fn(&str) -> Option<String>);
+
+/// Say where this host's dashboard pages are (once, in `App`).
+///
+/// ```ignore
+/// provide_dashboard_links(|path| Some(path.to_string()));  // served at the root
+/// ```
+pub fn provide_dashboard_links(href: fn(&str) -> Option<String>) {
+    provide_context(DashboardLinks(href));
+}
+
+/// The tasks the Models page's finder gets a model for, beside chat.
+const FINDABLE: [&str; 3] = ["embedding", "rerank", "decision"];
+
+/// The DOM id of a list item: the list's id and an FNV-1a hash of the
+/// item's identity (an identity may hold any character, the hash only safe
+/// ones).
+fn item_dom_id(list: &str, nav: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in nav.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{list}-{h:x}")
+}
 
 /// A group this size or larger starts folded when nothing is typed — unless
 /// it is the only group, which has nothing to make room for.
@@ -109,9 +141,19 @@ pub fn ModelPicker(
     /// ([`CatalogEntry::routable`]) is never one of these tasks' own.
     #[prop(optional)]
     tasks: &'static [&'static str],
-    /// Adds a "" choice with this label, e.g. "manifest default".
+    /// Adds a "" choice with this label, e.g. "manifest default": the list's
+    /// first row, set apart from the models by a line under it and drawn as
+    /// an action, not as a model, and kept at the top of the list however far
+    /// it is scrolled. A search finds it by the start of a word of its label,
+    /// or of "none" ([`empty_matches`]).
     #[prop(optional, into)]
     empty_label: Option<String>,
+    /// What the button says while nothing is chosen, for a picker whose ""
+    /// is no choice of its own ("Add model": a pick adds the model and the
+    /// picker starts over): the button's words only, never a row of the
+    /// list. Without it, and without `empty_label`, it says "pick a model".
+    #[prop(optional, into)]
+    placeholder: Option<String>,
     /// Models the predicate refuses are listed disabled in a folded "Not
     /// allowed here" group, with the reason.
     #[prop(optional)]
@@ -133,12 +175,23 @@ pub fn ModelPicker(
     /// this choice's tasks at all and the other tasks are not shown ("No
     /// models yet: " and this, or "No chat models yet: " beside "+N other
     /// tasks"): the Chat's links to Models and Upstreams. Without it the pop
-    /// says "No models to choose from" (or "No chat models yet").
+    /// says "No models to choose from" (or "No chat models yet"). A picker for
+    /// embedding, rerank or decision models says "Find one" (the Models
+    /// page's finder) by itself where the host has the dashboard
+    /// ([`DashboardLinks`]).
     #[prop(optional, into)]
     empty_hint: Option<ViewFn>,
     #[prop(into, default = false.into())] disabled: Signal<bool>,
+    /// What the choice is ("Embedding model"), for the button's accessible
+    /// name "<label>: <model>"; inside a row or a Field its title says it.
+    #[prop(optional, into)]
+    label: Option<TextProp>,
 ) -> impl IntoView {
-    let catalog = use_model_catalog();
+    let catalog = use_model_catalog_unread();
+    let field = use_field();
+    let value_id = StoredValue::new(unique_id("mp-v"));
+    let list_id = StoredValue::new(unique_id("mp-l"));
+    let links = use_context::<DashboardLinks>();
     let empty_hint = StoredValue::new(empty_hint);
     let all: Signal<Vec<CatalogEntry>> = entries.unwrap_or_else(|| catalog.entries.into());
     let own_list = entries.is_some();
@@ -148,12 +201,28 @@ pub fn ModelPicker(
         if own_list {
             own_status() != ListStatus::Ready
         } else {
-            catalog.loading.get()
+            catalog.loading.get() || !catalog.read_yet()
         }
     };
 
     let open = RwSignal::new(false);
     let btn: NodeRef<html::Button> = NodeRef::new();
+    // The catalog is read once the picker is first on screen, however it
+    // gets there (a tab or fold that hid it opens, a dialog opens, the pane
+    // scrolls to it), and when the pointer or the focus comes to it, or it
+    // opens. Pickers that show together read it once (`refresh_if_older`
+    // skips a read in flight or fresh).
+    let read_catalog = move || {
+        if !own_list {
+            catalog.refresh_if_older(FRESH_SECS);
+        }
+    };
+    Effect::new(move |_| {
+        let Some(b) = btn.get() else { return };
+        if !own_list {
+            crate::on_screen::once_on_screen(&b, read_catalog);
+        }
+    });
     let input: NodeRef<html::Input> = NodeRef::new();
     let list: NodeRef<html::Div> = NodeRef::new();
     let query = RwSignal::new(String::new());
@@ -165,6 +234,7 @@ pub fn ModelPicker(
     let recents = RwSignal::new(Vec::<String>::new());
     let was_open = StoredValue::new(false);
     let empty_label = StoredValue::new(empty_label);
+    let placeholder = StoredValue::new(placeholder);
 
     let in_scope = move |e: &CatalogEntry| {
         tasks.is_empty() || (e.routable && e.task.as_deref().is_none_or(|t| tasks.contains(&t)))
@@ -195,16 +265,24 @@ pub fn ModelPicker(
         let is_open = |g: &str, default: bool| default != toggled.contains(g);
         let mut out = Vec::new();
 
-        if allow_custom && filtering && all.with(|a| !a.iter().any(|e| e.id == q.trim())) {
+        let mut empty_listed = false;
+        if let Some(l) = empty_label.get_value() {
+            if !filtering || empty_matches(&l, &q) {
+                out.push(Item::Empty(l));
+                empty_listed = true;
+            }
+        }
+        // A query that finds the empty choice ("none", "no") means it, not
+        // a model of that name.
+        if allow_custom
+            && filtering
+            && !empty_listed
+            && all.with(|a| !a.iter().any(|e| e.id == q.trim()))
+        {
             out.push(Item::Custom(q.trim().to_string()));
         }
         if !cur.is_empty() && !own_list_has(all, &cur) && !settling() {
             out.push(Item::Pinned(cur.clone()));
-        }
-        if let Some(l) = empty_label.get_value() {
-            if !filtering || l.to_lowercase().contains(&q.trim().to_lowercase()) {
-                out.push(Item::Empty(l));
-            }
         }
 
         let refused = |e: &CatalogEntry| {
@@ -488,6 +566,31 @@ pub fn ModelPicker(
         chips
     });
 
+    let labelled_by = match (&label, &field) {
+        (None, Some(f)) => Some(format!("{} {}", f.title_id, value_id.get_value())),
+        _ => None,
+    };
+    let aria_label = label.map(|l| {
+        move || {
+            let v = value.get();
+            let shown = all
+                .with(|a| {
+                    a.iter()
+                        .find(|e| e.id == v)
+                        .map(|e| e.split_name().1.to_string())
+                })
+                .unwrap_or(v);
+            format!("{}: {shown}", l.get())
+        }
+    });
+    let described = field.as_ref().map(FieldCtx::described_by);
+    let invalid = field.as_ref().map(FieldCtx::aria_invalid);
+    let active_desc = move || {
+        active
+            .get()
+            .map(|nav| item_dom_id(&list_id.get_value(), &nav))
+    };
+
     view! {
         <div class="select model-picker">
             <button
@@ -496,8 +599,14 @@ pub fn ModelPicker(
                 node_ref=btn
                 aria-haspopup="listbox"
                 aria-expanded=move || open.get().to_string()
+                aria-labelledby=labelled_by
+                aria-label=aria_label
+                aria-describedby=described
+                aria-invalid=move || invalid.as_ref().and_then(|i| i())
                 disabled=move || disabled.get()
                 on:pointerdown=move |_| was_open.set_value(open.get_untracked())
+                on:pointerenter=move |_| read_catalog()
+                on:focus=move |_| read_catalog()
                 on:click=move |_| {
                     let reopen = !was_open.get_value();
                     was_open.set_value(false);
@@ -518,7 +627,7 @@ pub fn ModelPicker(
                         Some(e) => {
                             let (pfx, name) = e.split_name();
                             view! {
-                                <span class="mp-val" title=e.id.clone()>
+                                <span class="mp-val" id=value_id.get_value() title=e.id.clone()>
                                     <i class="mp-dot" style=format!("--hue:{}", hue_for(&e.group_label))></i>
                                     <span class="mp-pfx">{pfx.to_string()}</span>
                                     {name.to_string()}
@@ -532,10 +641,12 @@ pub fn ModelPicker(
                             let dim = l.is_none();
                             // A block, so a long label ellipsizes (a flex
                             // box's bare text cannot), whole in its tooltip.
-                            let l = l.unwrap_or_else(|| "pick a model".to_string());
+                            let l = l
+                                .or_else(|| placeholder.get_value())
+                                .unwrap_or_else(|| "pick a model".to_string());
                             let tip = l.clone();
                             view! {
-                                <span class="mp-val mp-empty" class:dim=dim title=tip>
+                                <span class="mp-val mp-empty" id=value_id.get_value() class:dim=dim title=tip>
                                     {l}
                                 </span>
                             }
@@ -543,11 +654,15 @@ pub fn ModelPicker(
                         }
                         // Still loading: the value is all there is to show.
                         None if settling() => {
-                            view! { <span class="mp-val">{v}</span> }.into_any()
+                            view! { <span class="mp-val" id=value_id.get_value()>{v}</span> }.into_any()
                         }
                         None => {
                             view! {
-                                <span class="mp-val" title="No upstream or local runtime serves this id now">
+                                <span
+                                    class="mp-val"
+                                    id=value_id.get_value()
+                                    title="No upstream or local runtime serves this id now"
+                                >
                                     {v}
                                 </span>
                                 <span class="mp-src warn">"not served"</span>
@@ -556,7 +671,7 @@ pub fn ModelPicker(
                         }
                     }
                 }}
-                <span class="select-arrow">"▾"</span>
+                <span class="select-arrow" aria-hidden="true">"▾"</span>
             </button>
             <Popover open=open anchor=btn class="mp-pop">
                 <div class="pop-inner mp" on:keydown=on_key>
@@ -568,6 +683,12 @@ pub fn ModelPicker(
                             placeholder="Filter models — every word must match"
                             autocomplete="off"
                             spellcheck="false"
+                            role="combobox"
+                            aria-label="Filter models"
+                            aria-autocomplete="list"
+                            aria-expanded="true"
+                            aria-controls=move || list_id.get_value()
+                            aria-activedescendant=active_desc
                             data-autofocus
                             data-untracked
                             prop:value=move || query.get()
@@ -727,9 +848,15 @@ pub fn ModelPicker(
                             }}
                         </div>
                     </div>
-                    <div class="pop-list mp-list" role="listbox" node_ref=list>
+                    <div
+                        class="pop-list mp-list"
+                        class:mp-has-none=move || items.with(|v| matches!(v.first(), Some(Item::Empty(_))))
+                        role="listbox"
+                        id=move || list_id.get_value()
+                        node_ref=list
+                    >
                         <For each=move || items.get() key=Item::render_key let:it>
-                            {render_item(it, value, active, activate)}
+                            {render_item(it, value, active, activate, list_id)}
                         </For>
                         <Show when=move || items.with(Vec::is_empty)>
                             <div class="pop-empty">
@@ -746,7 +873,7 @@ pub fn ModelPicker(
                                     }
                                     match (settling(), own_status()) {
                                         (_, ListStatus::Failed(_)) => return "The list did not load".into_any(),
-                                        (true, _) => return "Loading…".into_any(),
+                                        (true, _) => return view! { <super::Loading what="the model list"/> }.into_any(),
                                         _ => {}
                                     }
                                     // None of this choice's tasks at all: none listed,
@@ -756,10 +883,17 @@ pub fn ModelPicker(
                                     } else {
                                         format!("No {} models", tasks.join(" or "))
                                     };
-                                    match empty_hint.get_value() {
-                                        Some(hint) => view! { {what} " yet: " {hint.run()} }.into_any(),
-                                        None if others.get() == 0 => "No models to choose from".into_any(),
-                                        None => format!("{what} yet").into_any(),
+                                    // A finder for these tasks, where the host has the page.
+                                    let find = links
+                                        .filter(|_| tasks.iter().any(|t| FINDABLE.contains(t)))
+                                        .and_then(|l| (l.0)("/models/find"));
+                                    match (empty_hint.get_value(), find) {
+                                        (Some(hint), _) => view! { {what} " yet: " {hint.run()} }.into_any(),
+                                        (None, Some(href)) => {
+                                            view! { {what} " yet: " <a href=href>"Find one"</a> }.into_any()
+                                        }
+                                        (None, None) if others.get() == 0 => "No models to choose from".into_any(),
+                                        (None, None) => format!("{what} yet").into_any(),
                                     }
                                 }}
                             </div>
@@ -769,6 +903,26 @@ pub fn ModelPicker(
             </Popover>
         </div>
     }
+}
+
+/// Does a search for `q` find the empty choice labelled `label`: every word
+/// typed starts a word of the label or the word "none". "no", "fallback" and
+/// "none" find "No fallback"; "o", "ne" and "back" do not, though the label
+/// holds them.
+fn empty_matches(label: &str, q: &str) -> bool {
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let mut own = words(label);
+    own.push("none".to_string());
+    let typed = words(q);
+    !typed.is_empty()
+        && typed
+            .iter()
+            .all(|t| own.iter().any(|w| w.starts_with(t.as_str())))
 }
 
 /// Is `id` in the list? (Tracked, like the memo it is called from.)
@@ -794,8 +948,10 @@ fn render_item(
     value: RwSignal<String>,
     active: RwSignal<Option<String>>,
     activate: impl Fn(Item) + Copy + Send + Sync + 'static,
+    list_id: StoredValue<String>,
 ) -> AnyView {
     let nav = it.nav_id();
+    let dom_id = item_dom_id(&list_id.get_value(), &nav);
     let is_active = {
         let nav = nav.clone();
         move || active.with(|a| a.as_deref() == Some(nav.as_str()))
@@ -823,7 +979,9 @@ fn render_item(
         } => view! {
             <div
                 class="mp-head"
+                id=dom_id
                 class:active=is_active
+                data-sticky
                 role="button"
                 aria-expanded=open.to_string()
                 title=note
@@ -858,6 +1016,7 @@ fn render_item(
             view! {
                 <div
                     class="mp-row"
+                    id=dom_id
                     class:sel=sel.clone()
                     class:active=is_active
                     class:off=disabled
@@ -887,13 +1046,13 @@ fn render_item(
             .into_any()
         }
         Item::Custom(q) => view! {
-            <div class="mp-row mp-custom" class:active=is_active role="option" on:pointermove=hover on:click=click>
+            <div class="mp-row mp-custom" id=dom_id class:active=is_active role="option" on:pointermove=hover on:click=click>
                 "Use \u{201c}" <span class="mp-id">{q}</span> "\u{201d} as typed"
             </div>
         }
         .into_any(),
         Item::Pinned(id) => view! {
-            <div class="mp-row sel" class:active=is_active role="option" aria-selected="true" on:pointermove=hover>
+            <div class="mp-row sel" id=dom_id class:active=is_active role="option" aria-selected="true" on:pointermove=hover>
                 <span class="mp-id">{id}</span>
                 <span class="mp-src warn">"not served"</span>
             </div>
@@ -903,15 +1062,17 @@ fn render_item(
             let sel = move || value.with(String::is_empty);
             view! {
                 <div
-                    class="mp-row"
+                    class="mp-row mp-none"
+                    id=dom_id
                     class:sel=sel
                     class:active=is_active
+                    data-sticky
                     role="option"
                     aria-selected=move || sel().to_string()
                     on:pointermove=hover
                     on:click=click
                 >
-                    <span class="mp-id dim">{label}</span>
+                    <span class="mp-none-label">{label}</span>
                 </div>
             }
             .into_any()
@@ -921,7 +1082,36 @@ fn render_item(
 
 #[cfg(test)]
 mod tests {
-    use super::ctx_label;
+    use super::{ctx_label, empty_matches};
+
+    #[test]
+    fn the_empty_choice_is_found_by_the_start_of_its_words_or_of_none() {
+        for q in [
+            "n",
+            "no",
+            "No F",
+            "fallback",
+            "fall",
+            "none",
+            "NON",
+            "no fallback",
+        ] {
+            assert!(empty_matches("No fallback", q), "{q}");
+        }
+        for q in [
+            "o", "e", "ne", "on", "back", "nonex", "qwen", "", "  ", "\u{2014}",
+        ] {
+            assert!(!empty_matches("No fallback", q), "{q}");
+        }
+        assert!(empty_matches("Off", "of"));
+        assert!(empty_matches("Off", "non"));
+        assert!(!empty_matches("Off", "f"));
+        assert!(empty_matches(
+            "The global one (Settings \u{2192} Agents & tools)",
+            "agents"
+        ));
+        assert!(empty_matches("inherit", "inh"));
+    }
 
     #[test]
     fn context_windows_read_the_way_they_are_quoted() {

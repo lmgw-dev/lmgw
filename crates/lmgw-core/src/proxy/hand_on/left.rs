@@ -14,7 +14,8 @@ use crate::ingress::ClientProto;
 use crate::proxy::{KeyRef, RequestCtx};
 use crate::state::SharedState;
 
-use super::super::send::RowAs;
+use crate::proxy::reasoning_fit::RowAs;
+
 use super::Attempt;
 
 /// [`RowAs`] owned, for a row written after the handler is gone.
@@ -90,7 +91,7 @@ impl OwnedRows {
 }
 
 /// A sent attempt's row, held while its request is handed on (module doc).
-pub(super) struct AttemptGuard(Option<Armed>);
+pub(crate) struct AttemptGuard(Option<Armed>);
 
 struct Armed {
     state: SharedState,
@@ -105,7 +106,7 @@ struct Armed {
 impl AttemptGuard {
     /// Hold `attempt`'s row while the request is handed from it to `to`
     /// for `reason`.
-    pub(super) fn arm(
+    pub(crate) fn arm(
         state: &SharedState,
         rows: &RowAs<'_>,
         attempt: Attempt,
@@ -124,7 +125,7 @@ impl AttemptGuard {
     }
 
     /// The walk decided: the attempt, for the caller to write or not.
-    pub(super) fn disarm(mut self) -> Attempt {
+    pub(crate) fn disarm(mut self) -> Attempt {
         self.0
             .take()
             .map(|a| a.attempt)

@@ -1,6 +1,6 @@
 [
  {
-  "js": "'No sideways scrollbars in the app window, in both engines with html.tauri set (its classic scrollbars show a bar for any overflow): an agent\\'s Definition manifest editor wraps its long description lines and is as tall as its wrapped text (nothing clipped, also after a 3000-character line is typed into it and taken out again, never saved; each check waits until the editor has read the same for 5 animation frames, as it is fitted on frames and Broadway WebKit draws an idle page seldom), the Keys list, its status page and a device\\'s detail on /usage/keys (720 to 2560 px; the narrow ones one pane at a time) and every Settings category fit their pane, and a status chip that carries a sentence (the device listener\\'s or a WebRTC group\\'s error) wraps inside its row. The agents are folder-chat, mail-labeler and docs-librarian (an instance without one fails its expects). Read-only. Run: scripts/ui-drive.py scripts/drive/hbars.json --block-writes --dsf 1.25 --token-file <dir>.token --base http://<addr>, or scripts/webkit-check.py --backend broadway --zoom 1.25 --timeout 1500 --drive scripts/drive/hbars.json --token-file <dir>.token --base http://<addr>.'"
+  "js": "'No sideways scrollbars in the app window, in both engines with html.tauri set (its classic scrollbars show a bar for any overflow): an agent\\'s Definition manifest editor wraps its long description lines and is as tall as its wrapped text (nothing clipped, also after a 3000-character line is typed into it and taken out again, never saved; each check waits until the editor has read the same for 5 animation frames, as it is fitted on frames and Broadway WebKit draws an idle page seldom), the Keys list, its status page and a device\\'s detail on /usage/keys (720 to 2560 px; the narrow ones one pane at a time) and every Settings category fit their pane, and a status chip that carries a sentence (the device listener\\'s or a WebRTC group\\'s error) wraps inside its row. The agents are folder-chat, mail-labeler and docs-librarian (an instance without one fails its expects). Read-only. Run: scripts/ui-drive.py scripts/drive/hbars.json --block-writes --dsf 1.25 --token-file <dir>.token --base http://<addr>, or scripts/webkit-check.py --backend broadway --zoom 1.25 --timeout 1500 --drive scripts/drive/hbars.json --token-file <dir>.token --base http://<addr>. Under WebKitGTK its sizes are the window\\'s and the page is 1/1.25 of each, so its narrower sizes meet one-pane layouts the Chrome run (CSS sizes) does not, and the checks of a pane that is not shown measure the one that is.'"
  },
  {
   "size": "900x1200"
@@ -312,7 +312,7 @@
   "size": "900x1200"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -343,7 +343,7 @@
   "size": "1024x700"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -374,7 +374,7 @@
   "size": "1440x900"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -408,7 +408,7 @@
   "size": "720x900"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -439,7 +439,7 @@
   "size": "819x900"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -473,7 +473,7 @@
   "size": "2560x1400"
  },
  {
-  "js": "history.replaceState(null, '', '/usage/keys'); dispatchEvent(new PopStateEvent('popstate')); 'status'"
+  "js": "(history.replaceState(null, '', '/usage/keys'), dispatchEvent(new PopStateEvent('popstate')), 'status')"
  },
  {
   "wait": 0.6
@@ -517,8 +517,8 @@
   "label": "/settings 900x1200"
  },
  {
-  "expect": "__fits('.set-scroll')",
-  "label": "/settings 900x1200: the settings pane does not scroll sideways"
+  "expect": "document.querySelector('.nav-split.narrow') && !__m('.set-scroll').length ? __fits('.mlist-pane') : __fits('.set-scroll')",
+  "label": "/settings 900x1200: the settings pane does not scroll sideways (a one-pane window, as WebKitGTK's at --zoom 1.25 is at 900 and 1024: the category list's pane)"
  },
  {
   "expect": "__hbars().length === 0 && __chips()",
@@ -535,8 +535,8 @@
   "label": "/settings 1024x700"
  },
  {
-  "expect": "__fits('.set-scroll')",
-  "label": "/settings 1024x700: the settings pane does not scroll sideways"
+  "expect": "document.querySelector('.nav-split.narrow') && !__m('.set-scroll').length ? __fits('.mlist-pane') : __fits('.set-scroll')",
+  "label": "/settings 1024x700: the settings pane does not scroll sideways (a one-pane window, as WebKitGTK's at --zoom 1.25 is at 900 and 1024: the category list's pane)"
  },
  {
   "expect": "__hbars().length === 0 && __chips()",
@@ -553,8 +553,8 @@
   "label": "/settings 1440x600"
  },
  {
-  "expect": "__fits('.set-scroll')",
-  "label": "/settings 1440x600: the settings pane does not scroll sideways"
+  "expect": "document.querySelector('.nav-split.narrow') && !__m('.set-scroll').length ? __fits('.mlist-pane') : __fits('.set-scroll')",
+  "label": "/settings 1440x600: the settings pane does not scroll sideways (a one-pane window, as WebKitGTK's at --zoom 1.25 is at 900 and 1024: the category list's pane)"
  },
  {
   "expect": "__hbars().length === 0 && __chips()",

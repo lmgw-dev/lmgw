@@ -197,7 +197,10 @@ Q3 → 17, Q4 → 18, Q5 → 19, Q6 → 20, Q7 → 21):*
 28. **An unreachable upstream and a disabled model are reasons too** (§14.3, §14.4). `unreachable`
     (a connect error, nothing sent, caught where the quota is caught) and `disabled` (a disabled
     upstream or a disabled row) hand the request to the fallback in WP10. Nothing is retried once
-    a byte went to the client.
+    a byte went to the client. A redirect the upstream client does not follow (to another origin,
+    gateway design §13) is `unreachable` too: the upstream answered only the 3xx, so nothing ran
+    there and nothing reached the client. Both reasons hand on at the send on every request class
+    since 2026-11-26 (§14.4, "The other request classes").
 29. **A fallback is the same kind of model** (§14.2). A fallback must be the same model type;
     between chat models a modality difference is allowed with a warning (the owner's decision,
     2026-10-25). Every setter refuses a fallback of another model type; between chat models a
@@ -2492,7 +2495,16 @@ are the `Ok` side), replacing `validate_fallback_alias`:
    that lists the model bare (OpenAI's own `/v1/models` states no task and no modalities, its
    embedding models included) is unknown too unless the name gives a task
    (`capabilities::task::by_name`) or the alias's capability override states one: the `chat`
-   `/v1/models` publishes for it is a routing default, not a fact to refuse a save on;
+   `/v1/models` publishes for it is a routing default, not a fact to refuse a save on.
+   *Changed 2026-11-26:* an embedding model's fallback is saved with a note, in the same answer
+   field as the chat facets' (`fallback_notes`, `ops::fallback::vectors`): what the fallback
+   answers is another model's vectors, which do not compare with the owner's, so a client that
+   stores vectors should check `x-lmgw-fallback`; it names both models and, where a local row's
+   GGUF header says it (`embedding_length`), both widths: "The fallback 'embed/wide' (1024
+   dimensions) answers with its own vectors: when it answers for 'embed/small' (64 dimensions),
+   the embedding comes from another model and does not compare with the ones 'embed/small'
+   gave, …". It is saved all the same (the owner configures it, so it is used); lmgw's own
+   knowledge bases and document corpora are pinned and never take it;
 5. a note, not a refusal, when the owner is a cloud alias and the fallback is on the same upstream
    row: "it shares the upstream, so it may share its quota (quotas can differ per model). Another
    upstream row with the same provider key shares the quota as well, and lmgw cannot see that"
@@ -2606,7 +2618,8 @@ lookups.
   A local hop reached on a quota is admitted normally, with every local rule above: under the hold
   it cannot answer, and its own fallback applies (reason `hold`).
 - **`unreachable`** (decision 28): a cloud hop whose upstream could not be connected to at the send
-  (the connect failed, so nothing reached the upstream and nothing reached the client). Caught where
+  (the connect failed, so nothing reached the upstream and nothing reached the client), or answered
+  a redirect the upstream client does not follow (nothing ran there either). Caught where
   the quota is caught (14.4), on the same request classes, and not remembered: the next request
   tries the upstream again. A timeout, a reset after the request went out, and a stream cut after
   its first byte are not `unreachable`: the request may have run, and nothing is ever retried once a
@@ -2735,9 +2748,10 @@ a new `quota.rs` beside `send.rs`:
 5. With none: the quota error stands (14.8).
 
 **Unreachable at the send** (decision 28) follows the same steps. A cloud send whose connection
-could not be made ends in a new `GatewayError::Unreachable` (`vram::send_built` on a route with no
-hold, reqwest's `is_connect`; a local container's connect failure stays `Transport`, which the
-dead-container recovery reads). It is a `502` as `Transport` is, with the kind `unreachable`. With
+could not be made, or whose redirect was not followed, ends in a new `GatewayError::Unreachable`
+(`vram::send_built` on a route with no hold, reqwest's `is_connect` or a `redirect::Refused` in
+the error, whose sentence is the message; a local container's connect failure stays `Transport`,
+which the dead-container recovery reads). It is a `502` as `Transport` is, with the kind `unreachable`. With
 a fallback on the hop, the attempt's row is written (14.7) and the fallback is opened as in step
 4, reason `unreachable`; with none, the error stands as today, with the chain clause (14.8).
 
@@ -2809,11 +2823,75 @@ inside a 2xx stream (an `error` or `response.failed` event
 after bytes were relayed) is not fallen back: what was sent cannot be taken back, and the row keeps
 the event's error. Whether OpenAI ever does that is for WP6.
 
-**The other request classes** (embeddings, audio, images, legacy `/v1/completions`) on an `openai`
-row keep the quota error in WP10, and an unreachable upstream keeps its `502`; their fallback for
-the GPU reasons and for `disabled` (both at resolve) is unchanged (14.3). Their quota error says
-"the fallback answers an upstream quota for chat and Responses requests only yet" (owner,
-2026-10-24: WP10b once chat has run for a while).
+**The other request classes** (*changed 2026-11-26*, the owner's ruling of that day: a configured
+fallback is used on every type of model). WP10 built the send-time
+reasons for chat and Responses only and left the other classes to WP10b (owner, 2026-10-24); the
+quota error and the unreachable `502` of an embedding, an upload or an image went to the client
+although a fallback was configured. They now hand on the same way, through one module,
+`proxy::hand_on`, which the chat send's `quota.rs` shares (the attempt's row and its held guard,
+the walk, the no-fallback clause):
+- `hand_on::along(state, ask, opened, send)` serves a site's own send on the route the gate opened
+  and on each fallback a hop hands the request to. `ask` carries the site's `RouteCheck`, the
+  `Origin`, the row identity (`RowAs`) and the class of the attempt's row, the request's start, an
+  in-process caller's stop and whether it is pinned. Before each send a hop remembered out of
+  quota with a fallback is skipped to it (`hand_on::before`, no row); after a failed send a cloud
+  hop's `GatewayError::Unreachable`, or an exhausted quota (which is remembered there whether or
+  not a fallback takes it), is handed on with the attempt's own row (`hand_on::after`). The send
+  is called again with the fallback's admission, so each site re-encodes what it holds for that
+  route: a buffered upload (transcriptions, alignments, image edits) is encoded again from the
+  fields in memory, and no route is sent the request twice.
+- The sites: `/v1/audio/transcriptions` (and `/details`, `/v1/audio/alignments`), `/v1/audio/speech`,
+  `/v1/tasks/run` and `/stream` (each fallback's shaping is its own), `/v1/images/generations` and
+  `/edits`, `/v1/embeddings`, `/v1/rerank`, `/v1/systemone`, and the in-process callers that send
+  through them: every transcription (the Chat's dictation and attachments, a realtime turn, a
+  document's audio, a voice-library clip, whose fallback must transcribe too), the TTS of a
+  response (below), and the image tool calls (Chat and `/mcp`). Legacy `/v1/completions` serves the
+  hand-over itself with `before` and `after`, as it serves a climb's reroute; System One and
+  legacy, which relay an upstream's refusal as it came, read a cloud hop's `429` whole first
+  (`hand_on::quota_of`): an exhausted quota keeps the upstream's rate-limit headers, which the
+  answer relays and the quota memory reads `Retry-After` from, and any other `429` goes back as it
+  came.
+- **A spoken response handed on** (`proxy::synthesize::hand_on`, *changed 2026-11-26*): a clause
+  whose send went out nowhere is spoken by the fallback, which then speaks every later clause of
+  the response; nothing is spoken twice, since a realtime listener has heard the earlier clauses
+  already (re-speaking the whole text on the fallback would also bill the first route's clauses a
+  second time). So a first clause handed on makes the whole response the fallback's, and one
+  handed on later splits it in two. The callers read who spoke after each clause, not at the
+  open: `audio__speak` names each model with its clauses ("with A (clauses 1–2), then B, the
+  fallback for A (clauses 3–4)", `answered_by` the last one) and joins the clauses at the first
+  clause's sample rate, resampling the fallback's; a voice-lab round names the model of its
+  first candidate, and a later candidate spoken by another names it (`VoiceCandidate::spoken_by`,
+  which a saved sample's provenance takes). The route the response leaves gets its own row at the
+  hand-over, a `200` with the clauses it answered and their characters, and the response's one
+  row has the fallback's from then on, so each upstream is priced for what it spoke.
+- `RouteCheck::quota_falls_back` is true for every request that runs the model; a token count and
+  a voice list are not stopped by a quota, so a remembered quota does not skip them.
+- A caller pinned to its model (a corpus's embedder and reranker, `gate::open_pinned`) is never
+  handed on: its error stands, with no clause. That holds at resolve too: a remembered quota does
+  not skip a pinned caller to the fallback (`chain::quota_stop`), so its request goes to the model
+  it named and gets that hop's quota error, where the fallback would have run (and been billed
+  for) an answer the caller then refuses.
+
+*Not yet* (2026-11-26): the token counters (`/v1/count_tokens`, `/tokenize`,
+`/v1/messages/count_tokens`, `/v1/responses/input_tokens`) and `GET /v1/audio/voices` hand an
+unreachable upstream on at resolve only (`disabled`, the GPU reasons), not at the send. A realtime
+session's WebRTC call has no request-shaped hand-over mid-call; its model calls (the turn's ASR,
+the response's chat call and its TTS) each hand on as above. An image job already running on a
+local row is not handed anywhere (sd-server cannot interrupt one, and a local row has no
+send-time reason). A local fallback reached at the send by a speech or transcription tool call
+(`audio__speak`, `audio__transcribe`) is admitted without the caller's claim hook, which the image
+tool calls take there (`chain::Walk::before_local`, below). A document conversion's per-call
+model count names the model it opened. A realtime response's TTS handed on mid-way keeps the
+voice the session settled for the first route, and the session hears of the new speaker only in
+the request rows. Quota errors of protocols other than `openai` are not mapped yet (14.14), so on
+those upstreams only `unreachable` and the resolve-time reasons hand on.
+
+*As built (2026-11-26):* an image tool call's hand-over to a **local** fallback at the send takes
+the caller's claim hook (`image_call::Hooks::before_admit`) before that hop's admission, as it is
+taken before the route the call's resolve picked: the walk carries it (`chain::Walk::before_local`,
+set from `hand_on::Ask::before_local`), and `chain::take` runs it after the hop's stops (so under
+the hold nothing starts) and before `admit_route`. The Chat's tool loop then lets its GPU claim go
+for a GPU row, and the fallback's admission does not wait for room behind the request it serves.
 
 ### 14.5 The reason and its headers
 
@@ -3307,7 +3385,8 @@ Tests:
   own" for a local quota fallback is superseded by decision 25 in this section's reading (14.3,
   open item 5).
 - **The other request classes:** chat and Responses for the quota in WP10, the rest as WP10b; their
-  GPU-reason fallbacks are unchanged.
+  GPU-reason fallbacks are unchanged. *Built 2026-11-26* for every request class (owner: a
+  configured fallback is used on every type of model), the unreachable reason with it (14.4).
 - **Other protocols' quota errors:** a follow-up mapping each from its provider's documented errors,
   with fixtures, after WP10.
 - **The re-check interval:** 300 s by default, visible in Settings, `Retry-After` first.
@@ -3451,8 +3530,10 @@ Tests:
   `reasoning.mode: "pro"`, `prompt_cache_options`, `verbosity`.
 - A Usage grouping by tier.
 - The Batch API and its tier.
-- The fallback on an upstream quota for embeddings, audio, images and legacy completions (WP10b,
-  §14.4), and quota errors of the other protocols mapped to `UpstreamLimited` (§14.14).
+- Quota errors of the other protocols mapped to `UpstreamLimited` (§14.14), and the send-time
+  hand-over of the token counters and the voice list (§14.4; the fallback on an upstream quota
+  and an unreachable upstream for embeddings, audio, images, System One and legacy completions
+  was built 2026-11-26).
 - A column linking a refused attempt's row to the row of the request that answered it (§14.7).
 - A candidate alias as a fallback target, and case-insensitive plain aliases (§14.14, approved
   for after WP10).

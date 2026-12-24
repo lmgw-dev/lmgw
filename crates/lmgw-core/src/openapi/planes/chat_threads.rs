@@ -52,7 +52,10 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                 "/chat/api/threads/{id}",
                 "Read a thread whole",
                 "The thread with its settings, `voice_resolved` and `continue` (whether its \
-                 last reply can be continued), every message oldest first, each with its \
+                 last reply can be continued), the conversation as it is followed oldest \
+                 first (from the first message, at each step the chosen answer: a reply \
+                 whose message was answered more than once names all of them in \
+                 `variants`, and each message its `parent_id`), each with its \
                  attachments, the draft attachments that wait for the next message, and the \
                  thread's MCP tasks still running or waiting to enter it. A message of a gated \
                  turn lists the calls it still waits on as `pending_approvals`; \
@@ -133,7 +136,7 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                 "Sets the thread's title, trimmed, and answers the thread as the list \
                  carries it. The change reaches every client as a thread.updated event. A \
                  thread named this way keeps its title: the first send names only a thread \
-                 still called \"New chat\". An empty title is a 400 bad_request. A temporary \
+                 still called \"New conversation\". An empty title is a 400 bad_request. A temporary \
                  thread has no stored title to set until it is kept: 409 temporary_thread. A \
                  thread the caller cannot reach is a 404 not_found.",
             )
@@ -262,15 +265,56 @@ pub(crate) fn routes() -> Vec<DocRoute> {
         },
         DocRoute {
             path_ints: &["id", "mid"],
-            response: Resp::Json(ack),
+            request: Req::OptionalJson(|g| g.root_schema_for::<threads::MessageDelete>()),
+            response: Resp::Json(|g| g.root_schema_for::<threads::MessageDeleted>()),
+            errors: &[(409, |g| g.root_schema_for::<threads::FollowingChanged>())],
             ..chat_route(
                 "POST",
                 "/chat/api/threads/{id}/messages/{mid}/delete",
-                "Delete a message",
-                "Deletes that one message with its attachments; nothing after it moves. A \
-                 device key below full admin level changes no message of a thread with lmgw's \
-                 admin tools (403 chat_toolset_needs_full). A thread or message that is not \
-                 there is a 404 not_found.",
+                "Delete a message and what follows it",
+                "Deletes the message and everything under it, with their attachments: what \
+                 follows it in the conversation, and the answers kept aside below it. How many \
+                 that is shows before the delete: the thread's read gives each message its \
+                 `following` (the messages under it), and `deleted` is that plus one; the last \
+                 message of the conversation has none. When it was the chosen one of several \
+                 answers to its message, the one written just before it (else the one after) \
+                 is chosen in its place (`chosen`), and the conversation follows that one with \
+                 what followed it. Answers how many messages went and their ids, the message \
+                 first. The body may be absent; its `expect` is the number the client told \
+                 the user go along (the `following` it read): when another number is under \
+                 the message now (another device wrote a turn meanwhile), nothing is deleted \
+                 and the answer is a 409 following_changed with the number now in \
+                 `following`; ask again with that. A delete that takes a message a reply \
+                 being written answers (the conversation up to that turn) stops the turn, and \
+                 its reply is not saved; a delete of answers kept aside leaves it running. A device key below full admin level \
+                 changes no message of a thread with lmgw's admin tools (403 \
+                 chat_toolset_needs_full). A thread or message that is not there is a 404 \
+                 not_found.",
+            )
+        },
+        DocRoute {
+            path_ints: &["id"],
+            request: Req::Json(|g| g.root_schema_for::<threads::VariantChoice>()),
+            response: Resp::Json(|g| g.root_schema_for::<threads::ThreadDetail>()),
+            ..chat_route(
+                "POST",
+                "/chat/api/threads/{id}/variant",
+                "Choose another answer",
+                "The conversation follows message message_id (one of the ids a message's \
+                 `variants` lists) from here: it becomes the chosen one among its parent's \
+                 children and the others step aside, each keeping what followed it. A reply \
+                 at the end of the conversation that waited on approvals leaves it with them: \
+                 its calls are declined as a new message declines them (approval.decided). \
+                 Answers the thread as GET /chat/api/threads/{id} reads it then; the feed \
+                 says message.line. Nothing is sent to a model. 404 not_found for a thread the \
+                 caller cannot reach or a message that is not in it; 400 invalid_input (field \
+                 message_id) for a message that is not a reply and has no other version \
+                 beside it; 409 not_on_line when the message it answers is not in the \
+                 conversation as it reads now (an answer above it is chosen elsewhere: read \
+                 the thread again); 409 turn_running while a reply is being written in the \
+                 thread or a user message waits for its turn. Nothing changed on a refusal. \
+                 A device key below full admin level changes no message of a thread with \
+                 lmgw's admin tools (403 chat_toolset_needs_full).",
             )
         },
         DocRoute {
@@ -289,13 +333,18 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                  since they no longer describe the text, and so are a spoken reply's unheard \
                  rest and timing; the answer is JSON, `ok` and the message as the thread \
                  lists it. A user message is rewritten in place (its attachments stay bound), \
-                 every later message is deleted, and it is answered again: the answer is the \
+                 everything under it is deleted (every answer it had, the ones kept aside \
+                 too, and what followed them) but late task results, which stay after it, and \
+                 it is answered again; how many go shows before as the message's \
+                 `resend_deletes` in the thread's read. The answer is the \
                  event stream of a send, opening with a `turn` frame. An empty text is a 400 \
                  empty_message unless the message carries files. Its stored knowledge \
                  retrieval goes with the old text, so auto mode searches again; kb_refs, when \
                  sent, replaces its `#` picks. A dictated message whose text changed becomes \
                  a typed one. Everything that can refuse happens before anything is written. \
-                 Any other role is a 400 bad_request. A device key below full admin level \
+                 Any other role is a 400 bad_request; a message that is not in the \
+                 conversation as it reads now (an answer above it is set aside) a 409 \
+                 not_on_line. A device key below full admin level \
                  edits no message of a thread with lmgw's admin tools (403 \
                  chat_toolset_needs_full); its kb_refs pass its tool scope. A thread or \
                  message that is not there is a 404 not_found.",

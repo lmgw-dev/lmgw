@@ -199,7 +199,7 @@ async fn a_save_refuses_what_no_session_could_run_and_names_the_field() {
         ),
         (
             json!({"max_message_mb": 0, "max_frame_mb": 0}),
-            "realtime.max_message_mb",
+            "realtime.max_frame_mb",
         ),
         (json!({"barge_in_check_scripts": ["Elvish"]}), "Elvish"),
         (json!({"threshold": 2.0}), "realtime.threshold"),
@@ -209,9 +209,16 @@ async fn a_save_refuses_what_no_session_could_run_and_names_the_field() {
         p["warm_on_connect"] = json!(false);
         let (status, body) = op(&gw, "settings_set_full", json!({ "realtime": p })).await;
         assert_eq!(status, 400, "{patch} was accepted: {body}");
-        assert_eq!(body["code"], "op_failed");
+        assert_eq!(body["code"], "invalid_input", "{body}");
         let msg = body["message"].as_str().unwrap();
-        assert!(msg.contains(field), "{patch}: {msg}");
+        let said = format!("{} {msg}", body["field"].as_str().unwrap_or_default());
+        assert!(said.contains(field), "{patch}: {body}");
+        assert!(
+            body["field"]
+                .as_str()
+                .is_some_and(|f| f.starts_with("realtime.")),
+            "{body}"
+        );
     }
     assert_eq!(
         realtime(&gw).await,
@@ -242,11 +249,8 @@ async fn the_tool_plane_saves_the_same_patch() {
     assert_eq!(realtime(&gw).await.echo_tail_ms, 400);
     let p: lmgw_core::ops::SettingsPatch =
         serde_json::from_value(json!({"realtime": {"tts_alias": "my-asr"}})).unwrap();
-    let e = lmgw_core::ops::settings_set(&state, p)
-        .await
-        .unwrap_err()
-        .message;
-    assert!(e.contains("realtime.tts_alias"), "{e}");
+    let e = lmgw_core::ops::settings_set(&state, p).await.unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("realtime.tts_alias"), "{e}");
     // The read the tool plane has carries the section too.
     let read = lmgw_core::ops::backends::to_json(lmgw_core::ops::settings(&state).await).unwrap();
     assert_eq!(read["realtime"]["tts_alias"], "my-tts");

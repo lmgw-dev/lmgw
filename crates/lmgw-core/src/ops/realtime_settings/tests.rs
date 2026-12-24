@@ -8,7 +8,7 @@ fn patch(v: serde_json::Value) -> RealtimeSettingsPatch {
 
 fn applied(v: serde_json::Value) -> Result<(RealtimeSettings, Vec<&'static str>), String> {
     let mut r = RealtimeSettings::default();
-    let touched = patch(v).apply(&mut r)?;
+    let touched = patch(v).apply(&mut r).map_err(|e| e.keyed())?;
     Ok((r, touched))
 }
 
@@ -142,7 +142,10 @@ fn the_speech_style_and_the_tag_hint_round_trip() {
 #[test]
 fn a_semantic_vad_row_that_cannot_run_is_refused_by_name() {
     let e = applied(json!({"semantic_vad": {"medium": {"floor": 0.9}}})).unwrap_err();
-    assert!(e.starts_with("realtime.semantic_vad.medium:"), "{e}");
+    assert!(
+        e.starts_with("realtime.semantic_vad: ") && e.contains("realtime.semantic_vad.medium:"),
+        "{e}"
+    );
     assert!(e.contains("above its threshold"), "{e}");
     let e = applied(json!({"semantic_vad": {"high": {"threshold": 1.2}}})).unwrap_err();
     assert!(
@@ -164,7 +167,11 @@ fn a_semantic_vad_row_that_cannot_run_is_refused_by_name() {
 #[test]
 fn both_websocket_limits_at_zero_are_refused() {
     let e = applied(json!({"max_message_mb": 0, "max_frame_mb": 0})).unwrap_err();
-    assert!(e.contains("realtime.max_message_mb") && e.contains("realtime.max_frame_mb"));
+    assert!(
+        e.starts_with("realtime.max_frame_mb: ")
+            && e.contains("The largest message and the largest frame"),
+        "{e}"
+    );
     // One at a time against the stored other.
     let mut r = RealtimeSettings {
         max_frame_mb: 0,

@@ -274,22 +274,22 @@ async fn a_run_is_stored_whole_and_the_next_one_is_compared_with_it() {
         .await;
     assert_eq!(
         saved["message"],
-        format!("notes of benchmark run {first} of 'qwen' saved"),
+        format!("Notes of benchmark run {first} of 'qwen' saved"),
         "{saved}"
     );
     assert_eq!(w.run(first).await["run"]["notes"], "kept");
     let msg = w
         .refused("bench_run_set", json!({"id": 99_999, "notes": "x"}))
         .await;
-    assert_eq!(msg, "no benchmark run 99999");
+    assert_eq!(msg, "No benchmark run 99999");
     let gone = w.ok("bench_delete", json!({"id": first})).await;
     assert_eq!(
         gone["message"],
-        format!("benchmark run {first} of 'qwen' deleted"),
+        format!("Benchmark run {first} of 'qwen' deleted"),
         "{gone}"
     );
     let msg = w.refused("bench_run", json!({"id": first})).await;
-    assert!(msg.contains("no benchmark run"), "{msg}");
+    assert!(msg.contains("No benchmark run"), "{msg}");
 }
 
 // ---------------------------------------------------------------------------
@@ -379,11 +379,14 @@ async fn the_plan_names_why_a_run_cannot_start() {
     assert!(msg.contains("not on this machine"), "{msg}");
     w.launcher.image_missing.store(false, Ordering::SeqCst);
 
+    // The dashboard's one hold sentence (the self-admin tool keeps its own).
     w.ok("hold_set", json!({"active": true})).await;
     let v = w.ok("bench_plan", json!({"model_id": "qwen"})).await;
     assert_eq!(reason(&v), "hold");
+    let held = "The GPU is on hold: nothing new starts on it until you release the hold.";
+    assert_eq!(v["blocked"]["message"], held);
     let msg = w.refused("bench_start", json!({"model_id": "qwen"})).await;
-    assert!(msg.contains("GPU hold is on"), "{msg}");
+    assert_eq!(msg, held);
     w.ok("hold_set", json!({"active": false})).await;
 
     let v = w.ok("bench_plan", json!({"model_id": "qwen"})).await;
@@ -1193,7 +1196,7 @@ async fn a_hold_whose_run_container_would_not_be_removed_says_so() {
     let msg = v["message"].as_str().unwrap();
     assert!(
         msg.contains(&format!(
-            "benchmark run {run_id} was aborted but its container could NOT be removed"
+            "Benchmark run {run_id} was aborted, but its container could not be removed"
         )),
         "{msg}"
     );

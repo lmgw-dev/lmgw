@@ -28,6 +28,7 @@ use crate::widgets::{
 };
 
 use super::docs::{start_job, use_docs, CorpusJobRow};
+use crate::widgets::Loading;
 
 #[component]
 pub fn EvalDashboard() -> impl IntoView {
@@ -98,7 +99,7 @@ pub fn EvalDashboard() -> impl IntoView {
 
     let generate = move |_| {
         let Some(id) = corpus_id.get_untracked() else {
-            toasts.err("pick a corpus first");
+            toasts.err("Pick a corpus first");
             return;
         };
         let mut body = json!({ "corpus_id": id });
@@ -126,7 +127,7 @@ pub fn EvalDashboard() -> impl IntoView {
 
     let run = move |_| {
         let Some(id) = corpus_id.get_untracked() else {
-            toasts.err("pick a corpus first");
+            toasts.err("Pick a corpus first");
             return;
         };
         let raw = k.get_untracked();
@@ -136,7 +137,7 @@ pub fn EvalDashboard() -> impl IntoView {
             match depth.parse::<u32>() {
                 Ok(v) => body["k"] = json!(v),
                 Err(_) => {
-                    toasts.err("k must be a number");
+                    toasts.err("The number of results (k) must be a number");
                     return;
                 }
             }
@@ -172,6 +173,7 @@ pub fn EvalDashboard() -> impl IntoView {
                 .map(|h| h.eval_runs.len())
         })
     };
+    let pressed = move |which: &'static str| move || (view_.get() == which).to_string();
     let seg = move |which: &'static str| {
         move || {
             if view_.get() == which {
@@ -209,7 +211,7 @@ pub fn EvalDashboard() -> impl IntoView {
 
     view! {
         <div class="fill-pane docs-scroll">
-        <div class="docs-flow">
+        <div class="detail-flow docs-flow docs-wide">
         <PrefGroup
             title="Evaluation"
             suffix=move || {
@@ -253,21 +255,20 @@ pub fn EvalDashboard() -> impl IntoView {
                 value=k
                 placeholder="default"
                 error=k_err
-                wire="k"
             />
         </PrefGroup>
 
         <div class="docs-strip">
-            <div class="seg">
-                <button class=seg("golden") on:click=move |_| view_.set("golden".into())>
+            <div class="seg" role="group" aria-label="Which list shows">
+                <button type="button" class=seg("golden") aria-pressed=pressed("golden") on:click=move |_| view_.set("golden".into())>
                     "Golden queries"
                     {move || n_pill(golden_n())}
                 </button>
-                <button class=seg("candidates") on:click=move |_| view_.set("candidates".into())>
+                <button type="button" class=seg("candidates") aria-pressed=pressed("candidates") on:click=move |_| view_.set("candidates".into())>
                     "Synthetic candidates"
                     {move || n_pill(cand_n())}
                 </button>
-                <button class=seg("history") on:click=move |_| view_.set("history".into())>
+                <button type="button" class=seg("history") aria-pressed=pressed("history") on:click=move |_| view_.set("history".into())>
                     "Run history"
                     {move || n_pill(runs_n())}
                 </button>
@@ -346,7 +347,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             Some(Err(e)) => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="4">{e.to_string()}</td>
+                                        <td class="dim" colspan="4">{format!("Could not load the golden queries: {e}")}</td>
                                     </tr>
                                 }
                                     .into_any()
@@ -354,7 +355,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             None => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="4">"Loading…"</td>
+                                        <td colspan="4"><Loading what="the golden query list"/></td>
                                     </tr>
                                 }
                                     .into_any()
@@ -409,7 +410,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             Some(Err(e)) => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="4">{e.to_string()}</td>
+                                        <td class="dim" colspan="4">{format!("Could not load the candidates: {e}")}</td>
                                     </tr>
                                 }
                                     .into_any()
@@ -417,7 +418,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             None => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="4">"Loading…"</td>
+                                        <td colspan="4"><Loading what="the candidate list"/></td>
                                     </tr>
                                 }
                                     .into_any()
@@ -466,7 +467,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             Some(Err(e)) => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="6">{e.to_string()}</td>
+                                        <td class="dim" colspan="6">{format!("Could not load the run history: {e}")}</td>
                                     </tr>
                                 }
                                     .into_any()
@@ -474,7 +475,7 @@ pub fn EvalDashboard() -> impl IntoView {
                             None => {
                                 view! {
                                     <tr>
-                                        <td class="dim" colspan="6">"Loading…"</td>
+                                        <td colspan="6"><Loading what="the run history"/></td>
                                     </tr>
                                 }
                                     .into_any()
@@ -513,10 +514,10 @@ fn GoldenRow(
                 .await
             {
                 Ok(_) => {
-                    toasts.ok("golden query removed");
+                    toasts.ok_for("Removing the golden query", "Golden query removed");
                     on_change();
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Removing the golden query", e),
             }
         });
     };
@@ -604,14 +605,24 @@ fn CandidateRow(
             deciding.set(false);
             match res {
                 Ok(_) => {
-                    toasts.ok(if what == "accept" {
-                        "accepted as a golden query"
-                    } else {
-                        "candidate rejected"
-                    });
+                    toasts.ok_for(
+                        "Reviewing the candidate",
+                        if what == "accept" {
+                            "Accepted as a golden query"
+                        } else {
+                            "Candidate rejected"
+                        },
+                    );
                     on_change();
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for(
+                    if what == "accept" {
+                        "Accepting the candidate"
+                    } else {
+                        "Rejecting the candidate"
+                    },
+                    e,
+                ),
             }
         });
     };
@@ -687,7 +698,7 @@ fn RunRow(r: EvalRunRow) -> impl IntoView {
     };
     view! {
         <tr class="clickable" on:click=move |_| open.update(|o| *o = !*o)>
-            <td class="dim mono-sm">{r.created_at.clone()}</td>
+            <td class="dim mono-sm" title=r.created_at.clone()>{crate::fmt::stored_time(&r.created_at)}</td>
             <td class="num">{r.k}</td>
             <td class="num">{r.queries}</td>
             <td class="num">{format!("{:.3}", r.hit_at_k)}</td>
@@ -794,15 +805,18 @@ fn GoldenForm(
             saving.set(false);
             match res {
                 Ok(_) => {
-                    toasts.ok(if create {
-                        "golden query added"
-                    } else {
-                        "golden query saved"
-                    });
+                    toasts.ok_for(
+                        "Saving the golden query",
+                        if create {
+                            "Golden query added"
+                        } else {
+                            "Golden query saved"
+                        },
+                    );
                     on_saved();
                     open.set(false);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::widgets::err_line("Saving the golden query", e))),
             }
         });
     };

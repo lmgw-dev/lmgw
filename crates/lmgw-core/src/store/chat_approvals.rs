@@ -539,11 +539,13 @@ pub(super) async fn decline_waiting(
     thread_id: i64,
     by: &Decider,
 ) -> DbResult<()> {
+    let Some(last) = super::chat_tree::line_end_in(&mut *conn, thread_id).await? else {
+        return Ok(());
+    };
     let row = sqlx::query(
-        "SELECT id, role, ir_messages, pending_approvals FROM chat_messages
-         WHERE thread_id = ?1 ORDER BY id DESC LIMIT 1",
+        "SELECT id, role, ir_messages, pending_approvals FROM chat_messages WHERE id = ?1",
     )
-    .bind(thread_id)
+    .bind(last)
     .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
@@ -644,14 +646,10 @@ pub async fn claim_approvals(
         Ok(d) => d,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    // Only a reply that is still the thread's last message can be resumed:
-    // checked in this write, so a decision is never recorded for a turn
-    // that cannot run.
-    let last: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(id) FROM chat_messages WHERE thread_id = ?1")
-            .bind(thread_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    // Only a reply that is still the last of the thread's chosen line can
+    // be resumed: checked in this write, so a decision is never recorded
+    // for a turn that cannot run.
+    let last = super::chat_tree::line_end_in(&mut tx, thread_id).await?;
     if last != Some(message_id) {
         return Ok(Err(Refusal::MovedOn));
     }
@@ -760,7 +758,8 @@ pub async fn resume_chat_reply(
     let n = sqlx::query(
         "UPDATE chat_messages SET content=?3, reasoning=?4, prompt_tokens=?5,
            completion_tokens=?6, ir_messages=?7, model=?8, answered_by=?9, images_note=?10,
-           pending_approvals=?11, reasoning_seals=?12, notices=?13
+           pending_approvals=?11, reasoning_seals=?12, notices=?13, turn_end=?14, turn_error=?15,
+           turn_error_code=?16, turn_error_facts=?17
          WHERE id=?1 AND thread_id=?2 AND role='assistant'",
     )
     .bind(id)
@@ -776,6 +775,10 @@ pub async fn resume_chat_reply(
     .bind(r.pending_approvals.as_ref().map(PendingApprovals::to_json))
     .bind(super::chat_seals::to_column(&r.reasoning_seals))
     .bind(super::chat_notices::to_column(&r.notices))
+    .bind(r.end.map(|e| e.as_str()))
+    .bind(&r.error)
+    .bind(&r.error_code)
+    .bind(super::chat_messages::facts_column(r.error_facts.as_ref()))
     .execute(&mut *tx)
     .await?
     .rows_affected();

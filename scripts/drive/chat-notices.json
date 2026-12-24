@@ -39,11 +39,11 @@
   "label": "while the model reads its prompt: the notice is its own block above the reply"
  },
  {
-  "expect": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return l.querySelector('.md').textContent.trim() === '' && !!l.querySelector('.caret'); })()",
+  "expect": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return l.querySelector('.md').textContent.trim() === '' && !!l.classList.contains('streaming'); })()",
   "label": "the reply has no words yet and streams"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l.querySelector('.caret') && l.querySelector('.md').textContent.trim().startsWith('Echo:'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l.classList.contains('streaming') && l.querySelector('.md').textContent.trim().startsWith('Echo:'); })()",
   "timeout": 20,
   "label": "the tokens stream into the reply"
  },
@@ -52,7 +52,7 @@
   "label": "while the tokens stream: the reply text starts with them, the notice stays apart"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !l.querySelector('.caret') && !!l.dataset.mid && l.querySelector('.md').textContent.trim() === 'Echo: hello there'; })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !l.classList.contains('streaming') && !!l.dataset.mid && l.querySelector('.md').textContent.trim() === 'Echo: hello there'; })()",
   "timeout": 30,
   "label": "the reply is stored"
  },

@@ -442,6 +442,11 @@ pub fn model_runtime_at(
 /// asking for a rung a row no longer has should get *a* command line, not a
 /// crash — `model_runtime_at`'s caller is expected to have checked
 /// [`crate::config::LocalModel::top_rung`] already.
+/// The image a chat row's container runs: its own, else the class's.
+pub(crate) fn chat_image<'a>(snap: &'a Snapshot, m: &'a LocalModel) -> &'a str {
+    m.image.as_deref().unwrap_or(&snap.settings.router.image)
+}
+
 fn chat_runtime(snap: &Snapshot, m: &LocalModel, rung: usize) -> ModelRuntime {
     let r = &snap.settings.router;
     let (gguf_path, params, index) = match rung.checked_sub(1).and_then(|i| m.ladder.get(i)) {
@@ -455,7 +460,7 @@ fn chat_runtime(snap: &Snapshot, m: &LocalModel, rung: usize) -> ModelRuntime {
     ModelRuntime {
         class: Class::Chat,
         model_id: m.model_id.clone(),
-        image: m.image.clone().unwrap_or_else(|| r.image.clone()),
+        image: chat_image(snap, m).to_string(),
         extra_run_args: m
             .extra_run_args
             .clone()

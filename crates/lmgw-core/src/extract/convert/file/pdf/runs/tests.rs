@@ -200,10 +200,14 @@ async fn a_bogus_allocation_size_on_exit_0_is_not_run_again() {
 /// more than its slot holds, where the pool has not got it free, gives its
 /// slot back and runs again on a slot charged what they showed, taken in
 /// the queue; with no time left on the file's clock it is not run again.
-/// The stand-in writes 900 MiB (its reading needs about 2.8 GiB, more than
-/// `PDF_FILE`'s 2.5; it runs confined, so it makes the bytes itself);
-/// another caller holds 1 GiB of a pool of 3.75, so the grow does not fit
-/// while it runs.
+/// The stand-in writes 950 MiB (it runs confined, so it makes the bytes
+/// itself). Its reading needs the buffer as allocated, between its length
+/// and twice it (the run's reads grow it, and how far depends on how much
+/// the pipe held at each read, so on the scheduling), and 2 a byte read: 3
+/// to 4 times 950 MiB, 2.8 to 3.7 GiB. Another caller holds 1 GiB of a pool
+/// of 3.75, so whatever the buffer came to, the grow does not fit while that
+/// caller's step runs, the second try waits for the step to end, and it
+/// fits the pool after.
 #[tokio::test]
 async fn outputs_that_cannot_grow_their_slot_run_again_on_one_charged_what_they_showed() {
     use crate::extract::convert::pool::{as_caller_now, clock};
@@ -212,11 +216,19 @@ async fn outputs_that_cannot_grow_their_slot_run_again_on_one_charged_what_they_
         return;
     }
     const GIB: u64 = 1 << 30;
-    const OUT: usize = 943_718_400;
+    const OUT: usize = 950 << 20;
+    let memory = pool::charge::PDF_FILE + pool::charge::PDF_FILE / 2;
+    let beside = memory - GIB;
+    let (least, most) = (3 * OUT as u64, 4 * OUT as u64);
+    assert!(
+        beside < least && most <= memory,
+        "{least}..{most} of {memory}"
+    );
     let dir = tempfile::tempdir().unwrap();
     let bbox = stand_in(dir.path(), "pdftotext", &format!("yes 0 | head -c {OUT}"));
     let fonts = stand_in(dir.path(), "pdftohtml", "printf '<pdf2xml></pdf2xml>\\n'");
     let pool = test_pool::small(8, 1);
+    assert_eq!(pool.facts().derived_from.memory_bytes, Some(memory));
     let src = Spool::of(None, Bytes::from_static(b"%PDF-1.4\n")).await;
 
     // No time left: read on the slot it has (charged `PDF_FILE` and the
@@ -237,21 +249,34 @@ async fn outputs_that_cannot_grow_their_slot_run_again_on_one_charged_what_they_
     drop(ran);
 
     // Time left: the second try waits in the queue for a slot charged what
-    // the outputs need, and runs once the other caller's step has ended.
-    let task = test_pool::within(pool, geometry(&src, &bbox, Some(&fonts), None));
-    let watch = async {
+    // the outputs need, and runs once the other caller's step has ended. A
+    // task that ends without having waited fails here, where waiting for it
+    // to queue would wait for good.
+    let mut task = std::pin::pin!(test_pool::within(
+        pool,
+        geometry(&src, &bbox, Some(&fonts), None)
+    ));
+    let queued = async {
         while pool.facts().waiting == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        drop(blocker);
     };
-    let (ran, ()) = tokio::join!(task, watch);
-    assert_eq!(ran.bbox.as_ref().map(Vec::len).ok(), Some(OUT));
-    assert!(
-        ran.slot.bytes() > pool::charge::PDF_FILE + GIB / 4,
-        "{}",
-        ran.slot.bytes()
-    );
+    tokio::select! {
+        ran = &mut task => panic!(
+            "the second try did not wait for the other caller: ran on a slot charged {}",
+            ran.slot.bytes()
+        ),
+        () = queued => drop(blocker),
+    }
+    let ran = task.await;
+    let xml = ran.bbox.as_ref().expect("the stand-in's output");
+    assert_eq!(xml.len(), OUT);
+    let Fonts::Read(fonts_xml) = &ran.fonts else {
+        panic!("the font run's output was read");
+    };
+    let held = pool::charge::after_runs(&[xml, fonts_xml]);
+    assert_eq!(ran.slot.bytes(), held);
+    assert!(held > beside && held <= memory, "{held}");
     let f = pool.facts();
     assert_eq!((f.running, f.charged_bytes), (1, ran.slot.bytes()));
     drop(ran);

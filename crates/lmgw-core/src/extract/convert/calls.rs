@@ -3,7 +3,7 @@
 //! option it set with its outcome, recorded beside its request-log row
 //! (`store::convert_calls`); the docling routes' notes as the
 //! `x-lmgw-option-notes` header; and the per-key summary the
-//! `doc_adapter_usage` op answers ("Who calls the docling route").
+//! `doc_adapter_usage` op answers ("Who calls the conversion route").
 //!
 //! Values are kept for options whose values are a small fixed set
 //! ([`Value::Enum`]); free text, addresses and numbers a caller types are

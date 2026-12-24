@@ -4,7 +4,9 @@
 //! - **speak**: the key's policy, then `synthesize::open` on the alias (the
 //!   gate, the hold swap, admission — one route for the whole text), the
 //!   text cut into clauses as a spoken reply is (`realtime::clauses`), one
-//!   request per clause, the WAVs joined into one file, one TTS row.
+//!   request per clause, the WAVs joined into one file, one TTS row; a
+//!   clause handed to the fallback is spoken by it, and so is the rest
+//!   ([`spoken`]).
 //! - **transcribe**: the key's policy, then the dictation's call with the
 //!   ref's bytes and the optional language; one ASR row.
 //!
@@ -31,6 +33,9 @@ use super::args::{language, model, required, str_arg};
 use super::list::Offer;
 use super::result::{secs, Outcome, Produced};
 use super::{refs, CallCx, AUDIO_SPEAK, AUDIO_TRANSCRIBE};
+
+mod spoken;
+use spoken::{join_wavs, Speakers};
 
 /// The gate's route for `alias`, shown to the caller's hook before the call
 /// opens its own (the same resolve, nothing started).
@@ -78,12 +83,14 @@ pub(super) async fn speak(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let answered_by = syn.fallback().map(str::to_string);
 
     let mut clauses = ClauseAggregator::new();
     let mut parts = clauses.push(text);
     parts.extend(clauses.flush());
     let mut wavs: Vec<Bytes> = Vec::new();
+    // Who spoke each clause, read once it is spoken: a clause handed on
+    // was spoken by the fallback.
+    let mut speakers = Speakers::default();
     let mut failed: Option<GatewayError> = None;
     for clause in &parts {
         let speech = ClauseSpeech {
@@ -94,7 +101,10 @@ pub(super) async fn speak(
             ..Default::default()
         };
         match syn.speak(&speech, cx.stop).await {
-            Ok(spoken) => wavs.push(spoken.audio),
+            Ok(spoken) => {
+                wavs.push(spoken.audio);
+                speakers.spoke(syn.fallback().unwrap_or(alias));
+            }
             // A clause with nothing a voice can say (a lone emoji) is
             // skipped, as a spoken reply skips it.
             Err(GatewayError::InvalidRequest {
@@ -116,7 +126,10 @@ pub(super) async fn speak(
             });
             None
         }
-        (None, false) => match join_wavs(&wavs) {
+        (None, false) => match tokio::task::spawn_blocking(move || join_wavs(&wavs))
+            .await
+            .unwrap_or_else(|e| Err(format!("joining the clauses failed: {e}")))
+        {
             Ok(j) => Some(j),
             Err(e) => {
                 failed = Some(GatewayError::Upstream {
@@ -137,20 +150,17 @@ pub(super) async fn speak(
         return Err(e.to_string());
     }
     let wav = joined.unwrap_or_default();
-    let by = answered_by.as_deref().unwrap_or(alias);
-    let stem = crate::web::model_stem(by);
+    let answered_by = speakers.answered_by(alias);
+    let stem = crate::web::model_stem(speakers.file_model(alias));
     let name = match voice {
         Some(v) => format!("{stem}-{}.wav", crate::web::model_stem(v)),
         None => format!("{stem}.wav"),
     };
-    let fallback = answered_by
-        .as_deref()
-        .map(|_| format!(", the fallback for {alias}"))
-        .unwrap_or_default();
     let voice_note = voice.map(|v| format!(", voice {v}")).unwrap_or_default();
     let detail = format!(
-        " ({}) with {by}{fallback}{voice_note}, {} in all.",
+        " ({}) {}{voice_note}, {} in all.",
         secs(audio_ms),
+        speakers.line(alias),
         secs(started.elapsed().as_millis() as u64)
     );
     let file = Produced {
@@ -178,29 +188,6 @@ pub(super) async fn speak(
         ),
         format!("Spoke a recording{detail} It is in this result."),
     ))
-}
-
-/// The clauses' WAVs as one file, at their common rate. Clauses of one
-/// route differing in rate is the engine's error, said as such.
-fn join_wavs(wavs: &[Bytes]) -> Result<Vec<u8>, String> {
-    let mut samples: Vec<f32> = Vec::new();
-    let mut rate = None;
-    for w in wavs {
-        let wav = pcm::parse_wav(w).map_err(|e| format!("a clause's audio is unreadable: {e}"))?;
-        match rate {
-            None => rate = Some(wav.rate),
-            Some(r) if r != wav.rate => {
-                return Err(format!(
-                    "the clauses came back at different sample rates ({r} and {} Hz)",
-                    wav.rate
-                ))
-            }
-            Some(_) => {}
-        }
-        samples.extend(wav.samples);
-    }
-    let rate = rate.ok_or("no audio came back")?;
-    pcm::write_wav_pcm16_mono(&pcm::f32_to_pcm16(&samples), rate).map_err(|e| e.to_string())
 }
 
 pub(super) async fn transcribe(
@@ -246,20 +233,4 @@ pub(super) async fn transcribe(
         AUDIO_TRANSCRIBE,
         format!("Transcript{of} by {by}{heard}:\n\n{}", t.text),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clauses_join_into_one_file_at_their_rate() {
-        let a = pcm::write_wav_pcm16_mono(&[0; 2400], 24_000).unwrap();
-        let b = pcm::write_wav_pcm16_mono(&[0; 4800], 24_000).unwrap();
-        let joined = join_wavs(&[Bytes::from(a), Bytes::from(b)]).unwrap();
-        assert_eq!(pcm::wav_duration_ms(&joined).unwrap(), 300);
-        let c = pcm::write_wav_pcm16_mono(&[0; 1600], 16_000).unwrap();
-        let mixed = join_wavs(&[Bytes::from(joined), Bytes::from(c)]).unwrap_err();
-        assert!(mixed.contains("different sample rates"), "{mixed}");
-    }
 }

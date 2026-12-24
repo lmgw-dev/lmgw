@@ -16,13 +16,30 @@
 // --allow-loopback-in-peer-connection, since the call's one candidate is
 // the dev instance's loopback address. Its profile lives in the
 // container's /tmp and is removed at the end. Each page runs on a fresh
-// navigation to BASE/v1/models: the dev instance's own origin, so the POST
-// is same-origin. INTEROP_CONSOLE=1 prints the page's console.
+// navigation to BASE/lmgw-webrtc-interop, an empty HTML page this runner
+// answers itself through DevTools' Fetch domain (the request never reaches
+// the dev instance): the dev instance's own origin, so the POST is
+// same-origin, and a document that may capture and run its timers. Until
+// 2026-11-03 the page was BASE/v1/models; since then every answer of the
+// gateway but the dashboard's carries Content-Security-Policy: sandbox, so
+// that document has an opaque origin (getUserMedia: "Invalid security
+// origin") and runs no callbacks (a page waiting on a timer or an event never
+// went on). A page Chromium did not load from the network has no address
+// space, so Local Network Access took it for a public one and blocked its
+// WebSocket to the loopback (net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS):
+// --disable-features=LocalNetworkAccessChecks gives back what a page loaded
+// from the loopback had, where every request goes to the loopback too.
+// A page that has not finished within WEBRTC_INTEROP_PAGE_TIMEOUT seconds
+// (default 300) fails with that limit named, and the next page runs.
+// INTEROP_CONSOLE=1 prints the page's console.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 
 const [base, work] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pageTimeout = Number(process.env.WEBRTC_INTEROP_PAGE_TIMEOUT || 300);
+const blank = `${base}/lmgw-webrtc-interop`;
+const blankBody = Buffer.from("<!doctype html><title>lmgw webrtc interop</title>").toString("base64");
 const key = fs.readFileSync(`${work}/key`, "utf8").trim();
 const holderKey = fs.readFileSync(`${work}/holder.key`, "utf8").trim();
 const setup = JSON.parse(fs.readFileSync(`${work}/setup.json`, "utf8"));
@@ -44,7 +61,7 @@ const proc = spawn(chrome, [
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
   `--use-file-for-fake-audio-capture=${work}/speech.wav`, "--mute-audio",
   "--autoplay-policy=no-user-gesture-required", "--allow-loopback-in-peer-connection",
-  "about:blank",
+  "--disable-features=LocalNetworkAccessChecks", "about:blank",
 ], { stdio: ["ignore", "ignore", "ignore"] });
 
 async function close() {
@@ -79,6 +96,12 @@ try {
     if (d.id && pending.has(d.id)) {
       pending.get(d.id)(d);
       pending.delete(d.id);
+    } else if (d.method === "Fetch.requestPaused") {
+      // Only the blank page is paused (the pattern below).
+      call("Fetch.fulfillRequest", {
+        requestId: d.params.requestId, responseCode: 200,
+        responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }], body: blankBody,
+      });
     } else if (d.method === "Runtime.consoleAPICalled" && process.env.INTEROP_CONSOLE) {
       console.log("console:", d.params.args.map((a) => a.value ?? a.description ?? "").join(" ").slice(0, 400));
     } else if (d.method === "Runtime.exceptionThrown" && process.env.INTEROP_CONSOLE) {
@@ -100,13 +123,15 @@ try {
   };
   await call("Page.enable");
   await call("Runtime.enable");
+  await call("Fetch.enable", { patterns: [{ urlPattern: blank, requestStage: "Request" }] });
   result.info.user_agent = await evaluate("navigator.userAgent");
   const cfg = {
     base, key, holderKey, folder: setup.folder, maxMessage: setup.max_message, stopAfterMs: 1800, pttMs: 2500,
   };
   for (const name of ["stock", "agents", "bound"]) {
-    await call("Page.navigate", { url: `${base}/v1/models` });
+    await call("Page.navigate", { url: blank });
     await sleep(800);
+    let timer;
     try {
       if (name === "agents") {
         if (!fs.existsSync(sdkPath)) throw new Error(`the Agents SDK is not installed at ${sdkPath}`);
@@ -114,7 +139,13 @@ try {
       }
       await evaluate(pages);
       const started = Date.now();
-      const out = await evaluate(`window.lmgwInterop.${name}(${JSON.stringify(cfg)})`);
+      const out = await Promise.race([
+        evaluate(`window.lmgwInterop.${name}(${JSON.stringify(cfg)})`),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(
+            `the page did not finish within ${pageTimeout} s (WEBRTC_INTEROP_PAGE_TIMEOUT)`)), pageTimeout * 1000);
+        }),
+      ]);
       if (out.recording) {
         fs.writeFileSync(`${work}/rec-${name}.webm`, Buffer.from(out.recording, "base64"));
         delete out.recording;
@@ -124,6 +155,9 @@ try {
       for (const c of out.checks) check(`${name}: ${c.name}`, c.ok, c.detail, c.known);
     } catch (e) {
       check(`${name}: the page ran`, false, String(e).slice(0, 600));
+      console.log(`page ${name} failed: ${String(e).slice(0, 600)}`);
+    } finally {
+      clearTimeout(timer);
     }
     console.log(`page ${name}: ${(result.pages[name] && result.pages[name].checks || []).filter((c) => c.ok).length}`
       + ` of ${(result.pages[name] && result.pages[name].checks || []).length} checks passed`);

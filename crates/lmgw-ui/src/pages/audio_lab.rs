@@ -53,9 +53,12 @@ use super::audio_spec::{
     GROUPS, TASKS,
 };
 use super::audio_stream::{read_sse, AudioEvent, StreamAcc};
-use super::lab_frame::{Check, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt};
+use super::lab_frame::{
+    on_reconnect, Check, FactsMenu, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt,
+};
 use super::lab_history::{ExportMenu, HistoryList, LabHistory};
 use super::lab_presets::PresetsMenu;
+use super::lab_rows::unanswered;
 use super::lab_rows::{FilePick, PromptField};
 use crate::catalog::CatalogEntry;
 use crate::fmt::fmt_bytes;
@@ -64,7 +67,7 @@ use crate::scope::Scope;
 use crate::widgets::model_picker::ListStatus;
 use crate::widgets::{
     use_toasts, ActionRow, AudioPlayer, ComboRow, ConfirmButton, EntryRow, Explain, Ico, Icon,
-    ModelPicker, PrefGroup, Select, StackRow, SwitchRow, TextRow, Toasts,
+    LoadError, ModelPicker, PrefGroup, Select, StackRow, SwitchRow, TextRow, Toasts,
 };
 use lmgw_api_types::lab_store::{LabKind, LabPresetBody, LabPresetKind};
 
@@ -99,48 +102,25 @@ struct RuntimeRow {
 // Fetch helpers
 //
 // The `/audio-lab/api/*` plane answers failures as `{"error": "…"}` (or the
-// upstream's own `{"error": {"message": …}}`), not the admin plane's
-// `{code, message}` — so `crate::api` would swallow the message.
+// upstream's own `{"error": {"message": …}}`), and as the admin plane's
+// `{code, message}` where the shared middleware refuses (the session): the
+// kit's `checked` reads each of them as its message, and a
+// `401 session_required` raises the sign-in.
 // ---------------------------------------------------------------------------
 
-/// Message out of an error body, falling back to the raw text and finally the
-/// status line — the old island's `consumeError`.
-fn error_message(text: &str, status: u16) -> String {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        if let Some(m) = v["error"]["message"].as_str().filter(|s| !s.is_empty()) {
-            return m.to_string();
-        }
-        if let Some(m) = v["error"].as_str().filter(|s| !s.is_empty()) {
-            return m.to_string();
-        }
-    }
-    if text.trim().is_empty() {
-        format!("HTTP {status}")
-    } else {
-        text.to_string()
-    }
-}
-
 async fn finish<T: DeserializeOwned>(resp: gloo_net::http::Response) -> Result<T, String> {
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if (200..300).contains(&status) {
-        serde_json::from_str(&text).map_err(|e| format!("bad response body: {e}"))
-    } else {
-        Err(error_message(&text, status))
-    }
+    let resp = crate::api::checked(resp).await.map_err(|e| e.to_string())?;
+    let text = resp.text().await.map_err(unanswered)?;
+    serde_json::from_str(&text).map_err(|e| format!("bad response body: {e}"))
 }
 
 async fn lab_get<T: DeserializeOwned>(url: String) -> Result<T, String> {
-    let resp = Request::get(&url).send().await.map_err(|e| e.to_string())?;
+    let resp = Request::get(&url).send().await.map_err(unanswered)?;
     finish(resp).await
 }
 
 async fn lab_post_empty<T: DeserializeOwned>(url: String) -> Result<T, String> {
-    let resp = Request::post(&url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = Request::post(&url).send().await.map_err(unanswered)?;
     finish(resp).await
 }
 
@@ -152,7 +132,7 @@ async fn lab_post_json<T: DeserializeOwned>(url: String, body: Value) -> Result<
         .map_err(|e| e.to_string())?
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(unanswered)?;
     finish(resp).await
 }
 
@@ -442,6 +422,15 @@ impl Lab {
         self.models.get().into_iter().find(|m| m.alias == alias)
     }
 
+    /// The GPU hold is on and the selected model runs on the GPU: it does
+    /// not start meanwhile (a CPU row serves under the hold).
+    fn held_here(&self) -> bool {
+        crate::live::use_live()
+            .vram
+            .with(|v| v.as_ref().is_some_and(|v| v.hold_active))
+            && self.model().is_some_and(|m| m.runs_on != "cpu")
+    }
+
     /// The selected model's own container answers — each audio model has its
     /// own container now, so "audio is up" says nothing about this one.
     fn model_ready(&self) -> bool {
@@ -598,7 +587,7 @@ impl Lab {
     fn build(&self) -> Result<Dispatch, String> {
         let alias = self.alias.get_untracked();
         if alias.is_empty() {
-            return Err("pick a model first".into());
+            return Err("A model is needed".into());
         }
         let f = self.form;
         if self.use_generic() {
@@ -616,7 +605,7 @@ impl Lab {
         if self.task() == "tts" {
             let body = speech_body(&self.speech_form())?;
             if body["input"].as_str().unwrap_or("").trim().is_empty() {
-                return Err("text is required".into());
+                return Err("The text to synthesize is needed".into());
             }
             return Ok(Dispatch::Json {
                 url: "/audio-lab/api/speech".into(),
@@ -631,7 +620,7 @@ impl Lab {
                 &f.language.get_untracked(),
             );
             if body["audio"].as_str().unwrap_or("").is_empty() {
-                return Err("a server-side audio path is required".into());
+                return Err("A server-side audio path is needed".into());
             }
             return Ok(Dispatch::Json {
                 url: transcription_url(f.asr_details.get_untracked()),
@@ -641,7 +630,7 @@ impl Lab {
         let file = f
             .asr_file
             .get_value()
-            .ok_or("pick an audio file to upload")?;
+            .ok_or("An audio file to upload is needed")?;
         let form = web_sys::FormData::new().map_err(|_| "FormData unavailable")?;
         let _ = form.append_with_str("model", &alias);
         let _ = form.append_with_blob_and_filename("file", &file, &file.name());
@@ -665,12 +654,12 @@ impl Lab {
     fn check(&self) -> Check {
         if self.models.with(Vec::is_empty) {
             return Check::Needs(match self.list.get() {
-                ListStatus::Loading => "loading the served models…".into(),
-                _ => "no audio model is served here".into(),
+                ListStatus::Loading => "Loading the served models…".into(),
+                _ => "No audio model is served here".into(),
             });
         }
         if self.alias.with(String::is_empty) {
-            return Check::Needs("pick a model".into());
+            return Check::Needs("A model is needed".into());
         }
         let f = self.form;
         let parsed = if self.use_generic() {
@@ -678,24 +667,30 @@ impl Lab {
         } else if self.task() == "tts" {
             match speech_body(&self.speech_form()) {
                 Ok(b) if b["input"].as_str().unwrap_or("").trim().is_empty() => {
-                    return Check::Needs("type the text to synthesize".into())
+                    return Check::Needs("The text to synthesize is needed".into())
                 }
                 other => other.map(|_| ()),
             }
         } else if f.asr_source.get() == "path" {
             if f.asr_path.with(|p| p.trim().is_empty()) {
-                return Check::Needs("a server-side audio path is required".into());
+                return Check::Needs("A server-side audio path is needed".into());
             }
             Ok(())
         } else {
             if f.asr_file_name.with(String::is_empty) {
-                return Check::Needs("pick an audio file to upload".into());
+                return Check::Needs("An audio file to upload is needed".into());
             }
             Ok(())
         };
         match parsed {
             Err(e) => Check::Invalid(e),
             Ok(()) if self.model_ready() => Check::Ready(self.endpoint().to_string()),
+            // Under the GPU hold a GPU row does not start: as the Image lab
+            // says it.
+            Ok(()) if self.held_here() => Check::Ready(format!(
+                "{} · GPU held: the fallback answers or it refuses",
+                self.endpoint()
+            )),
             // Not an error: a stopped model starts on the first request
             // (per-model containers §3.2) — it just pays a cold load.
             Ok(()) => Check::Ready(format!(
@@ -843,6 +838,10 @@ pub fn AudioLab() -> impl IntoView {
     };
     load_models();
     load_clips();
+    on_reconnect(move || {
+        load_models();
+        load_clips();
+    });
 
     // The runtime rows follow the live bus once it has spoken, so a model
     // that comes up (or goes away) while the page is open is seen here.
@@ -933,7 +932,7 @@ pub fn AudioLab() -> impl IntoView {
         let dispatch = match lab.build() {
             Ok(d) => d,
             Err(e) => {
-                lab.toasts.err(e);
+                lab.toasts.err(super::lab_frame::sentence(&e));
                 lab.settle();
                 return;
             }
@@ -1063,6 +1062,81 @@ pub fn AudioLab() -> impl IntoView {
     let card = Callback::new(move |id: i64| view! { <AudioCard lab=lab id=id/> }.into_any());
     let preset_now = Callback::new(move |()| kept::preset_now(lab));
     let preset_load = Callback::new(move |b: LabPresetBody| kept::preset_load(lab, b));
+    // The pills the header bar shows (folded into its Facts popover in a
+    // narrow pane). Which family (the `options` keys that apply) and whether
+    // it streams: what the old head said and the picker does not;
+    // then the container's state.
+    let families = super::lab_frame::audio_family_names();
+    let family_name = move || {
+        lab.model()
+            .and_then(|m| families.with(|n| n.get(&m.family).cloned()))
+    };
+    let family_pills = move || {
+        lab.model().map(|m| {
+            view! {
+                {family_name().map(|name| {
+                    view! {
+                        <span
+                            class="type-badge"
+                            title="The model's family: it decides which settings apply"
+                        >
+                            {name}
+                        </span>
+                    }
+                })}
+                {(m.mode == "streaming")
+                    .then(|| {
+                        view! {
+                            <span
+                                class="chip ok"
+                                title="A streaming model: its reply arrives while it is produced"
+                            >
+                                <i class="dot"></i>
+                                "streaming"
+                            </span>
+                        }
+                    })}
+            }
+        })
+    };
+    let state_pill = move || {
+        // A start waiting for its download (machine-check
+        // design §5): that is what the first run waits for.
+        if downloading.get() {
+            return view! {
+                <crate::gpu_download::DlChip dl=Signal::derive(move || {
+                    download.get().unwrap_or_default()
+                })/>
+            }
+            .into_any();
+        }
+        let (cls, label, title) = if model_ready.get() {
+            ("chip ok", "running", "This model's container is up")
+        } else {
+            // Not an error: a stopped model starts on the
+            // first request (§3.2) — it just pays a cold load.
+            (
+                                "chip off",
+                                "not loaded",
+                                "The first run starts this model's own container, so it pays a cold load before the first byte",
+                            )
+        };
+        view! {
+            <span class=cls title=title>
+                <i class="dot"></i>
+                {label}
+            </span>
+        }
+        .into_any()
+    };
+
+    // Typed text or a picked file: "Sign in again" keeps the page.
+    crate::session::use_unsaved_input(Signal::derive(move || {
+        let f = lab.form;
+        [f.input, f.instructions, f.reference_text, f.asr_file_name]
+            .iter()
+            .any(|s| s.with(|t| !t.trim().is_empty()))
+    }));
     view! {
         <LabFrame
             title="Audio lab"
@@ -1078,34 +1152,7 @@ pub fn AudioLab() -> impl IntoView {
             model=move || view! { <ModelPicker value=lab.alias entries=entries status=lab.list/> }
             head=move || {
                 view! {
-                    // Which family (the `options` keys that apply) and whether
-                    // it streams: what the old head said and the picker does
-                    // not (par:PAR-8).
-                    {move || {
-                        lab.model()
-                            .map(|m| {
-                                view! {
-                                    <span
-                                        class="type-badge"
-                                        title="the model family — it decides which options keys apply"
-                                    >
-                                        {m.family.clone()}
-                                    </span>
-                                    {(m.mode == "streaming")
-                                        .then(|| {
-                                            view! {
-                                                <span
-                                                    class="chip ok"
-                                                    title="a streaming model: its reply arrives while it is produced"
-                                                >
-                                                    <i class="dot"></i>
-                                                    "streaming"
-                                                </span>
-                                            }
-                                        })}
-                                }
-                            })
-                    }}
+                    <span class="lab-fold">{family_pills}</span>
                     <TaskMenu
                         value=lab.task_sel
                         groups=task_groups
@@ -1130,36 +1177,18 @@ pub fn AudioLab() -> impl IntoView {
             }
             actions=move || {
                 view! {
-                    {move || {
-                        // A start waiting for its download (machine-check
-                        // design §5): that is what the first run waits for.
-                        if downloading.get() {
-                            return view! {
-                                <crate::gpu_download::DlChip dl=Signal::derive(move || {
-                                    download.get().unwrap_or_default()
-                                })/>
-                            }
-                            .into_any();
-                        }
-                        let (cls, label, title) = if model_ready.get() {
-                            ("chip ok", "running", "This model's container is up")
-                        } else {
-                            // Not an error: a stopped model starts on the
-                            // first request (§3.2) — it just pays a cold load.
-                            (
-                                "chip off",
-                                "not loaded",
-                                "The first run starts this model's own container, so it pays a cold load before the first byte",
-                            )
-                        };
-                        view! {
-                            <span class=cls title=title>
-                                <i class="dot"></i>
-                                {label}
-                            </span>
-                        }
-                        .into_any()
-                    }}
+                    <span class="lab-fold">{state_pill}</span>
+                    <FactsMenu
+                        n=Signal::derive(move || {
+                            lab.model().map_or(0, |m| {
+                                usize::from(family_name().is_some()) + usize::from(m.mode == "streaming")
+                            }) + 1
+                        })
+                        tone=Signal::derive(|| "")
+                        btn_class="lab-facts-btn"
+                        title="The picked model's facts and its state"
+                        pills=move || view! { {family_pills} {state_pill} }
+                    />
                     <Show when=move || !lab.use_generic() && lab.task() == "tts">
                         <PresetsMenu
                             lab=LabKind::Audio
@@ -1229,12 +1258,15 @@ pub fn AudioLab() -> impl IntoView {
                 }
             }
             results_n=Signal::derive(move || lab.history.total.get() as usize)
+            also_shown=Signal::derive(move || lab.current.with(Option::is_some))
+            results_read=lab.history.read()
             check=check
             run_label=Signal::derive(move || lab.run_label().to_string())
             running=lab.running
             on_run=Callback::new(move |()| run())
             on_stop=Callback::new(move |()| stop())
             on_clear=Callback::new(move |()| lab.history.clear())
+            clear=lab.history.clearing
             view=lab.view
             kept=Signal::derive(move || lab.history.usage.get())
             results_tools=move || view! { <ExportMenu history=lab.history models=filter_models/> }
@@ -1349,28 +1381,40 @@ fn Notices(lab: Lab, on_retry: impl Fn() + Copy + Send + Sync + 'static) -> impl
         {move || match lab.list.get() {
             ListStatus::Failed(e) => {
                 view! {
-                    <div class="notice err">
-                        {format!("The audio model list did not load: {e}")}
-                        " "
-                        <button class="btn ghost sm" on:click=move |_| on_retry()>
-                            "Retry"
-                        </button>
-                    </div>
+                    <LoadError
+                        what="the audio model list"
+                        error=Signal::derive(move || Some(e.clone()))
+                        retry=Callback::new(move |()| on_retry())
+                    />
                 }
                     .into_any()
             }
             ListStatus::Ready if lab.models.with(Vec::is_empty) => {
                 view! {
                     <div class="notice">
-                        "No enabled audio models. Add one under "
-                        <A href="/models">"Models · Local · audio"</A>
-                        " — the picker fills itself from "
-                        <span class="mono-sm">"/audio-lab/api/models"</span> "."
+                        "No audio models yet. Add one: "
+                        <A href="/models">"Models"</A>
+                        " → Audio model from the catalog."
                     </div>
                 }
                     .into_any()
             }
             _ => ().into_any(),
+        }}
+        // As the Image lab says it; a CPU row serves under the hold.
+        {move || {
+            lab.held_here()
+                .then(|| {
+                    view! {
+                        <div class="notice warn">
+                            <b>"The GPU is held"</b>
+                            "Local models are paused. A request either answers from this row's "
+                            "fallback alias or refuses with "
+                            <span class="mono-sm">"gpu_hold"</span>
+                            " — release the hold from the On hold pill at the foot of the sidebar to run it here."
+                        </div>
+                    }
+                })
         }}
         {move || {
             let sel = lab.task_sel.get();
@@ -1380,7 +1424,7 @@ fn Notices(lab: Lab, on_retry: impl Fn() + Copy + Send + Sync + 'static) -> impl
                     view! {
                         <div class="notice">
                             {format!(
-                                "Form only: {} is a “{}” model. audio.cpp routes by the model, not by this picker — the request below is sent as-is.",
+                                "Form only: {} is a \"{}\" model. audio.cpp routes by the model, not by this picker — the request below is sent as-is.",
                                 m.alias,
                                 task_label(&m.task),
                             )}
@@ -1525,18 +1569,22 @@ fn AsrPanel(lab: Lab) -> impl IntoView {
     view! {
         <PrefGroup title="Audio" desc=desc>
             <ActionRow title="Source" sub=move || if upload() { "A file, sent as multipart" } else { "A path on the server, sent as JSON" }>
-                <div class="seg">
+                <div class="seg" role="group" aria-label="Source">
                     <button
+                        type="button"
                         class="seg-btn"
                         class:active=move || upload()
+                        aria-pressed=move || upload().to_string()
                         title="Upload a file (multipart)"
                         on:click=move |_| f.asr_source.set("upload".into())
                     >
                         "Upload"
                     </button>
                     <button
+                        type="button"
                         class="seg-btn"
                         class:active=move || !upload()
+                        aria-pressed=move || (!upload()).to_string()
                         title="A server-side path (JSON)"
                         on:click=move |_| f.asr_source.set("path".into())
                     >
@@ -1974,7 +2022,7 @@ fn result_body(
                             view! {
                                 <div
                                     class="dim mini-note mono-sm"
-                                    title="x-lmgw-speech: what lmgw changed in the request for this model"
+                                    title="The x-lmgw-speech header: what lmgw changed in the request for this model"
                                 >
                                     {format!("shaped: {h}")}
                                 </div>
@@ -2108,11 +2156,15 @@ fn VoiceLibrary(
                             .map(|by| format!(" by {by}"))
                             .unwrap_or_default();
                         match (r.transcribed.len(), failed.first()) {
-                            (0, _) => toasts.ok("clip uploaded"),
-                            (_, None) => toasts.ok(format!("clip uploaded and transcribed{by}")),
-                            (_, Some(why)) => {
-                                toasts.warn(format!("clip uploaded, not transcribed: {why}"))
-                            }
+                            (0, _) => toasts.ok_for("Uploading the clip", "Clip uploaded"),
+                            (_, None) => toasts.ok_for(
+                                "Uploading the clip",
+                                format!("Clip uploaded and transcribed{by}"),
+                            ),
+                            (_, Some(why)) => toasts.warn_for(
+                                "Uploading the clip",
+                                format!("Clip uploaded, not transcribed: {why}"),
+                            ),
                         }
                     }
                     Err(e) => lab.clips_err.set(e),
@@ -2141,9 +2193,13 @@ fn VoiceLibrary(
     };
 
     // A speech-to-text model writes the transcript (audio-class gap
-    // 5): the setting's, `Settings → Runtimes → Audio → Clip transcripts`.
+    // 5): the setting's, `Settings → Model containers → Audio → Clip transcripts`.
     // One at a time — the clip being transcribed, or `*` for all missing.
     let transcribing = RwSignal::new(None::<String>);
+    let transcribe_title = StoredValue::new(format!(
+        "Transcribe: writes the transcript with the speech-to-text model of {}, replacing this one",
+        lmgw_api_types::settings_labels::CLIP_TRANSCRIPTS_AT
+    ));
     let transcribe = move |name: String| {
         transcribing.set(Some(name.clone()));
         spawn_local(async move {
@@ -2153,7 +2209,7 @@ fn VoiceLibrary(
                     lab.clips.set(r.clips);
                     lab.clips_err.set(String::new());
                     // Who wrote it, a fallback named as one (review V1).
-                    toasts.ok(r.message);
+                    toasts.ok_for("Transcribing the clip", r.message);
                 }
                 Err(e) => lab.clips_err.set(e),
             }
@@ -2167,8 +2223,8 @@ fn VoiceLibrary(
                 .await
             {
                 Ok(done) => match done.failed.is_empty() {
-                    false => toasts.warn(done.message),
-                    true => toasts.ok(done.message),
+                    false => toasts.warn_for("Transcribing the clips", done.message),
+                    true => toasts.ok_for("Transcribing the clips", done.message),
                 },
                 Err(e) => lab.clips_err.set(e.to_string()),
             }
@@ -2182,7 +2238,7 @@ fn VoiceLibrary(
             let url = format!("/audio-lab/api/refs/{}/delete", enc(&name));
             match lab_post_empty::<ClipsAck>(url).await {
                 Ok(r) => {
-                    toasts.ok(format!("deleted {name}"));
+                    toasts.ok_for("Deleting the clip", format!("Deleted '{name}'"));
                     if !lab.scope.alive() {
                         return;
                     }
@@ -2224,7 +2280,7 @@ fn VoiceLibrary(
                             <p class="dim mini-note">
                                 "The voice library under "
                                 <a href=super::settings::href("audio.voice_dir")>
-                                    "Settings → Runtimes → Audio"
+                                    "Settings → Model containers → Audio"
                                 </a>
                                 " does not point here, so these clips are reachable as a " <span class="mono-sm">"voice_ref"</span>
                                 " path only. Set it to " <span class="mono-sm">"/models/voices"</span>
@@ -2286,14 +2342,30 @@ fn VoiceLibrary(
                                         <Icon ico=Ico::Play/>
                                     </button>
                                     <button
-                                        class="btn ghost sm"
-                                        title="Write the transcript with the speech-to-text \
-                                               model of Settings → Runtimes → Audio → Clip \
-                                               transcripts (replaces this one)"
-                                        disabled=move || transcribing.get().is_some()
-                                        on:click=move |_| transcribe(n4.clone())
+                                        class="btn ghost sm clip-transcribe"
+                                        title=transcribe_title.get_value()
+                                        // Another clip's transcript on its way:
+                                        // one at a time. This clip's own: the
+                                        // button keeps the focus and waits.
+                                        disabled={
+                                            let n = n4.clone();
+                                            move || transcribing.with(|t| t.as_ref().is_some_and(|t| *t != n))
+                                        }
+                                        aria-busy={
+                                            let n = n4.clone();
+                                            move || transcribing.with(|t| t.as_ref() == Some(&n)).then_some("true")
+                                        }
+                                        aria-disabled={
+                                            let n = n4.clone();
+                                            move || transcribing.with(|t| t.as_ref() == Some(&n)).then_some("true")
+                                        }
+                                        on:click=move |_| {
+                                            if transcribing.with_untracked(Option::is_none) {
+                                                transcribe(n4.clone());
+                                            }
+                                        }
                                     >
-                                        "ASR"
+                                        "Transcribe"
                                     </button>
                                     <ConfirmButton
                                         label=""
@@ -2308,7 +2380,7 @@ fn VoiceLibrary(
                                     <input
                                         class="input mono-sm"
                                         aria-label="What this clip says"
-                                        title="prompt_text: what this clip says"
+                                        title="What this clip says"
                                         placeholder="What this clip says"
                                         prop:value=move || text_sig.get()
                                         on:input=move |ev| text_sig.set(event_target_value(&ev))
@@ -2348,10 +2420,18 @@ fn VoiceLibrary(
                 </button>
                 <button
                     class="btn flat sm"
-                    title="Transcribe every clip without a transcript, with the speech-to-text \
-                           model of Settings → Runtimes → Audio → Clip transcripts"
-                    disabled=move || transcribing.get().is_some()
-                    on:click=transcribe_missing
+                    title=format!(
+                        "Transcribe every clip without a transcript, with the speech-to-text model of {}",
+                        lmgw_api_types::settings_labels::CLIP_TRANSCRIPTS_AT
+                    )
+                    disabled=move || transcribing.with(|t| t.as_deref().is_some_and(|t| t != "*"))
+                    aria-busy=move || transcribing.with(|t| t.as_deref() == Some("*")).then_some("true")
+                    aria-disabled=move || transcribing.with(|t| t.as_deref() == Some("*")).then_some("true")
+                    on:click=move |ev| {
+                        if transcribing.with_untracked(Option::is_none) {
+                            transcribe_missing(ev);
+                        }
+                    }
                 >
                     "Transcribe missing"
                 </button>
@@ -2363,7 +2443,7 @@ fn VoiceLibrary(
                         <p class="dim mini-note">
                             "No audio models dir configured — set one under "
                             <a href=super::settings::href("audio.models_dir")>
-                                "Settings → Runtimes → Audio"
+                                "Settings → Model containers → Audio"
                             </a>
                             " before uploading."
                         </p>
@@ -2382,17 +2462,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_bodies_render_their_message() {
+    fn every_shape_the_lab_plane_answers_reads_as_its_message() {
+        let msg = |status, body| crate::api::parse_error_body(status, body).message;
         assert_eq!(
-            error_message(r#"{"error": {"message": "model not served"}}"#, 502),
+            msg(502, r#"{"error": {"message": "model not served"}}"#),
             "model not served"
         );
         assert_eq!(
-            error_message(r#"{"error": "audio models dir is not configured"}"#, 400),
+            msg(400, r#"{"error": "audio models dir is not configured"}"#),
             "audio models dir is not configured"
         );
-        assert_eq!(error_message("plain text boom", 500), "plain text boom");
-        assert_eq!(error_message("", 503), "HTTP 503");
+        assert_eq!(
+            msg(
+                500,
+                r#"{"code": "internal", "message": "database is locked"}"#
+            ),
+            "database is locked"
+        );
+        assert_eq!(msg(500, "plain text boom"), "plain text boom");
+        assert_eq!(msg(503, ""), "HTTP 503");
     }
 
     #[test]

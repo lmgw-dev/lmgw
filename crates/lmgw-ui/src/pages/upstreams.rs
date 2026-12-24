@@ -7,7 +7,7 @@
 //! Secrets follow the house convention: an empty API-key field keeps the
 //! stored key, header values round-trip as "<set>".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -16,29 +16,35 @@ use serde_json::json;
 
 use super::models::ModelsData;
 use crate::catalog::use_model_catalog;
-use crate::fmt::grouped;
+use crate::fmt::count_of;
 use crate::scope::Latest;
-use crate::widgets::list_pane::{query_keeping, ListRefs, Nav};
+use crate::widgets::list_pane::{query_keeping, ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
-use crate::widgets::{use_toasts, Modal, ModalFooter, Toasts};
+use crate::widgets::{err_line, use_toasts, ConfirmDelete, Toasts};
 
+/// What the delete question says goes with an upstream.
+mod delete_words;
 /// The detail pane: nothing selected, an upstream, a new one, or gone.
 mod detail;
 /// One upstream: the header, the hero, the groups, the save toast.
 mod editor;
 /// The form's signals, its baseline and its body.
 mod form;
+/// The form's groups: a saved row's, and a new one's after its tile.
+mod groups;
 /// The hero: glyph, name, URL and the chips of its state.
 mod hero;
 /// The list pane's rows.
 mod list;
 mod llama_facts;
 mod quota;
+/// The provider tiles a new upstream starts from.
+mod tiles;
 
 const CONF: SplitConf = SplitConf {
     class: "upstreams-split",
     width_key: "upstreams.list.width",
-    list_width: (240, 32, 360),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 440,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -95,6 +101,9 @@ struct Page {
     error: RwSignal<Option<String>>,
     latest: Latest,
     catalogs: RwSignal<HashMap<i64, Catalog>>,
+    /// The upstreams whose last catalog read was refused the output-modality
+    /// question, so their plain catalog is listed.
+    refused: RwSignal<HashSet<i64>>,
     /// The newest catalog read per upstream: an older one landing late is
     /// dropped.
     counting: StoredValue<HashMap<i64, u64>>,
@@ -102,6 +111,12 @@ struct Page {
     deleting: RwSignal<Option<UpstreamView>>,
     refresh_catalog: Callback<()>,
     nav: Nav,
+    /// The list pane's keys, once it is drawn: a delete asks it where the
+    /// selection goes.
+    list_nav: StoredValue<Option<ListNav<String>>>,
+    /// Bumped by Discard on a new upstream's draft: the form starts over,
+    /// with nothing marked as needed.
+    new_form: RwSignal<u32>,
 }
 
 impl Page {
@@ -172,24 +187,35 @@ impl Page {
             let res =
                 crate::api::get::<UpstreamModelsResponse>(format!("/api/upstream-models?id={id}"))
                     .await;
+            let refused = res.as_ref().ok().map(|r| r.modalities_refused);
             let state = match res {
                 Ok(r) => Catalog::Ready(r.entries.len().max(r.models.len())),
                 Err(e) => Catalog::Failed(e.to_string()),
             };
             if let Some(name) = tested {
                 match &state {
-                    Catalog::Ready(n) => self.toasts.ok(format!(
-                        "{name}: connection OK · lists {} models",
-                        grouped(*n as u64)
-                    )),
-                    Catalog::Failed(e) => self.toasts.warn(format!(
-                        "{name}: connection OK, but its catalog did not load — {e}"
-                    )),
+                    Catalog::Ready(n) => self.toasts.ok_for(
+                        TESTING,
+                        format!("{name}: connection OK · lists {}", count_of(*n, "models")),
+                    ),
+                    Catalog::Failed(e) => self.toasts.warn_for(
+                        TESTING,
+                        format!("{name}: connection OK, but its catalog did not load — {e}"),
+                    ),
                     Catalog::Loading => {}
                 }
             }
             if self.counting.try_with_value(|m| m.get(&id) == Some(&n)) != Some(true) {
                 return;
+            }
+            if let Some(refused) = refused {
+                self.refused.update(|s| {
+                    if refused {
+                        s.insert(id);
+                    } else {
+                        s.remove(&id);
+                    }
+                });
             }
             self.catalogs.update(|m| {
                 m.insert(id, state);
@@ -197,17 +223,22 @@ impl Page {
         });
     }
 
-    /// Enable, disable or delete; what the gateway serves changes with it.
+    /// Enable or disable; what the gateway serves changes with it.
     fn set(self, action: &'static str, id: i64) {
+        let doing = if action == "enable" {
+            "Enabling the upstream"
+        } else {
+            "Disabling the upstream"
+        };
         spawn_local(async move {
-            match crate::api::post::<RowSaved, _>(
+            let res = crate::api::post::<RowSaved, _>(
                 "/api/op/upstream_set",
                 &json!({ "action": action, "id": id }),
             )
-            .await
-            {
+            .await;
+            match res {
                 Ok(v) => {
-                    self.toasts.ok(v.message);
+                    self.toasts.ok_for(doing, v.message);
                     // A delete names the fallbacks it leaves without a
                     // target: its aliases and passthrough ids go with it.
                     for note in v.fallback_notes {
@@ -220,7 +251,52 @@ impl Page {
                     }
                     self.load();
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for(doing, e),
+            }
+        });
+    }
+
+    /// Delete it, asked in `dialog`: the open row's neighbour in the list
+    /// is selected once it is gone; a refusal stays in the question.
+    fn delete(self, id: i64, dialog: Asking) {
+        if dialog.busy.get_untracked() {
+            return;
+        }
+        let deleting = self
+            .list_nav
+            .get_value()
+            .map(|n| n.before_delete(&Sel::Row(id).path()));
+        let q = self.nav.kept(LIST_KEYS);
+        dialog.busy.set(true);
+        spawn_local(async move {
+            let res = crate::api::post::<RowSaved, _>(
+                "/api/op/upstream_set",
+                &json!({ "action": "delete", "id": id }),
+            )
+            .await;
+            let _ = dialog.busy.try_set(false);
+            if res.is_ok() {
+                let _ = dialog.open.try_set(false);
+            }
+            if let Some(d) = deleting {
+                d.finish(self.nav, res.is_ok(), |next| {
+                    format!("{}{q}", next.map_or("/upstreams", String::as_str))
+                });
+            }
+            match res {
+                Ok(v) => {
+                    self.toasts.ok_for(DELETING, v.message);
+                    // A delete names the fallbacks it leaves without a
+                    // target: its aliases and passthrough ids go with it.
+                    for note in v.fallback_notes {
+                        self.toasts.warn(note);
+                    }
+                    self.refresh_catalog.try_run(());
+                    self.load();
+                }
+                Err(e) => {
+                    let _ = dialog.error.try_set(Some(err_line(DELETING, e)));
+                }
             }
         });
     }
@@ -251,7 +327,7 @@ impl Page {
                     // A llama.cpp row's facts were asked again.
                     self.load();
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for(TESTING, e),
             }
         });
     }
@@ -266,11 +342,14 @@ pub fn Upstreams() -> impl IntoView {
         error: RwSignal::new(None),
         latest: Latest::new(),
         catalogs: RwSignal::new(HashMap::new()),
+        refused: RwSignal::new(HashSet::new()),
         counting: StoredValue::new(HashMap::new()),
         models: ModelsData::new(),
         deleting: RwSignal::new(None),
         refresh_catalog: Callback::new(move |()| catalog.refresh()),
         nav: Nav::new(),
+        list_nav: StoredValue::new(None),
+        new_form: RwSignal::new(0),
     };
     page.load();
     let params = leptos_router::hooks::use_params_map();
@@ -302,11 +381,30 @@ pub fn Upstreams() -> impl IntoView {
     }
 }
 
-/// Deleting an upstream takes its aliases with it: the question says how
-/// many, from the configured models.
+/// What a toast and a refusal of Test say they were doing.
+// The gateway's own refusal of a test starts "The connection test failed: …",
+// which the toast then shows as it is rather than after a second "failed".
+const TESTING: &str = "The connection test";
+const DELETING: &str = "Deleting the upstream";
+
+/// The delete question's state, which the delete itself moves.
+#[derive(Clone, Copy)]
+struct Asking {
+    open: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+}
+
+/// Deleting an upstream takes its aliases and its offered catalog with it:
+/// the question says how many, and which fallbacks lose their target.
 #[component]
 fn DeleteModal(page: Page) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let dialog = Asking {
+        open: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        error: RwSignal::new(None),
+    };
+    let open = dialog.open;
     Effect::new(move |_| {
         let want = page.deleting.with(Option::is_some);
         if open.get_untracked() != want {
@@ -318,49 +416,42 @@ fn DeleteModal(page: Page) -> impl IntoView {
             page.deleting.set(None);
         }
     });
+    let name = Signal::derive(move || {
+        page.deleting
+            .with(|u| u.as_ref().map(|u| u.name.clone()))
+            .unwrap_or_default()
+    });
+    let consequence = Signal::derive(move || {
+        let Some(u) = page.deleting.get() else {
+            return String::new();
+        };
+        // Its whole catalog, when it is offered: the models under its prefix.
+        let passthrough = (u.expose_all && u.enabled).then(|| delete_words::Passthrough {
+            prefix: u.expose_prefix.trim().to_string(),
+            models: page.catalogs.with(|m| match m.get(&u.id) {
+                Some(Catalog::Ready(n)) => Some(*n),
+                _ => None,
+            }),
+        });
+        page.models.full.with(|f| {
+            let empty = lmgw_api_types::ModelsFull::default();
+            delete_words::consequence(f.as_ref().unwrap_or(&empty), u.id, passthrough.as_ref())
+        })
+    });
     view! {
-        <Modal open=open title="Delete upstream">
-            {move || {
-                page.deleting
-                    .get()
-                    .map(|u| {
-                        let id = u.id;
-                        let aliases: Vec<String> = page.models.full.with(|f| {
-                            f.as_ref()
-                                .map(|f| {
-                                    f.aliases
-                                        .iter()
-                                        .filter(|a| a.upstream_id == id)
-                                        .map(|a| a.alias.clone())
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        });
-                        let what = match aliases.len() {
-                            0 => "No alias uses it.".to_string(),
-                            1 => format!("Its alias {} is removed with it.", aliases[0]),
-                            n => format!("Its {n} aliases are removed with it: {}.", aliases.join(", ")),
-                        };
-                        view! {
-                            <p>"Delete '" {u.name.clone()} "'? " {what}</p>
-                            <ModalFooter>
-                                <button class="btn ghost" on:click=move |_| open.set(false)>
-                                    "Keep it"
-                                </button>
-                                <button
-                                    class="btn danger"
-                                    on:click=move |_| {
-                                        open.set(false);
-                                        page.set("delete", id);
-                                    }
-                                >
-                                    "Delete"
-                                </button>
-                            </ModalFooter>
-                        }
-                    })
-            }}
-        </Modal>
+        <ConfirmDelete
+            open=open
+            kind="upstream"
+            name=name
+            consequence=consequence
+            busy=dialog.busy
+            error=dialog.error
+            on_confirm=Callback::new(move |()| {
+                if let Some(id) = page.deleting.with_untracked(|u| u.as_ref().map(|u| u.id)) {
+                    page.delete(id, dialog);
+                }
+            })
+        />
     }
 }
 

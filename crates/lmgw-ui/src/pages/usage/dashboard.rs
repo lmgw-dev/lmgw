@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use lmgw_api_types::{
-    KeysResponse, PricesResponse, RequestRow, UsageCell, UsageErrorsResponse, UsageHeatResponse,
-    UsageLocalResponse, UsageSeriesResponse, UsageTopResponse,
+    KeysResponse, PricesCount, PricesResponse, RequestRow, UsageCell, UsageErrorsResponse,
+    UsageHeatResponse, UsageLocalResponse, UsageSeriesResponse, UsageTopResponse,
 };
 
 use crate::charts::{self};
@@ -20,6 +20,7 @@ use super::*;
 #[component]
 pub fn Usage() -> impl IntoView {
     let live = use_live();
+    let conn = crate::live::use_connection();
     // The tooltip itself is App-level (outside the size-contained pane);
     // leaving the page must not leave a tip standing over the next one.
     let tips = charts::use_tips();
@@ -69,6 +70,8 @@ pub fn Usage() -> impl IntoView {
     let key_id = crate::url_state::use_query_signal("key_id");
     // Bumped by the live tick (and by every op) to re-ask the server.
     let refresh = RwSignal::new(0u32);
+    // Back from an outage: every card reads again.
+    reread_on_reconnect(refresh);
     // Entry animation: once per mount, never per re-render.
     let entry = RwSignal::new(!charts::reduced_motion());
     set_timeout(move || entry.set(false), Duration::from_millis(1600));
@@ -91,17 +94,20 @@ pub fn Usage() -> impl IntoView {
         ))
     }));
     // The local-performance panel is always per alias: "tok/s per model" is
-    // the question, whatever the page is grouped by.
-    let by_alias = src(LocalResource::new(move || {
+    // the question, whatever the page is grouped by. Grouped by alias, that
+    // is the main series itself: only another grouping reads it apart.
+    let own_alias = src(LocalResource::new(move || {
         refresh.track();
-        crate::api::get::<UsageSeriesResponse>(series_url(
-            &win.get(),
-            "alias",
-            &class.get(),
-            &key_id.get(),
-            6,
-        ))
+        let url = (group_by.get() != "alias")
+            .then(|| series_url(&win.get(), "alias", &class.get(), &key_id.get(), 6));
+        async move {
+            match url {
+                Some(u) => crate::api::get::<UsageSeriesResponse>(u).await.map(Some),
+                None => Ok(None),
+            }
+        }
     }));
+    let by_alias = per_alias(series, own_alias, group_by);
     let top = src(LocalResource::new(move || {
         refresh.track();
         crate::api::get::<UsageTopResponse>(scalar_url(
@@ -152,10 +158,10 @@ pub fn Usage() -> impl IntoView {
         refresh.track();
         crate::api::get::<KeysResponse>("/api/usage/keys")
     }));
-    // Only the Prices tab's count reads it on this tab: fetched once, not
-    // on every live tick.
+    // Only the Prices tab's count reads it on this tab: the counts alone,
+    // once, not on every live tick.
     let prices = src(LocalResource::new(|| {
-        crate::api::get::<PricesResponse>("/api/usage/prices")
+        crate::api::get::<PricesCount>("/api/usage/prices?count=1")
     }));
 
     // ---- live tick -------------------------------------------------------
@@ -298,13 +304,16 @@ pub fn Usage() -> impl IntoView {
 
     // The filter row is the page toolbar: it scopes everything below it, so
     // it stays on screen while the cards scroll. One line from an 1,100 px
-    // pane up: the labels are the selects' own words, not extra columns.
+    // pane up, and with the default choices from an 884 px one (a 1152 px
+    // window), where the live chip is its dot alone: the labels are the
+    // selects' own words, not extra columns.
     let filters = move || {
         view! {
             <div class="filters">
                 <div class="seg">{range_btns()}</div>
                 <Select
                     value=bucket
+                    label="Buckets"
                     options=Signal::derive(move || {
                         vec![
                             (String::new(), format!("{} buckets (auto)", crate::labels::capitalise(&win.get().bucket))),
@@ -317,6 +326,7 @@ pub fn Usage() -> impl IntoView {
                 />
                 <Select
                     value=group_sel
+                    label="Group"
                     options=Signal::derive(|| {
                         vec![
                             ("alias".to_string(), "By alias".to_string()),
@@ -329,22 +339,40 @@ pub fn Usage() -> impl IntoView {
                 />
                 <Select
                     value=class
+                    label="Class"
                     options=Signal::derive(|| {
                         vec![
                             (String::new(), "All classes".to_string()),
                             ("chat".into(), "Chat".into()),
-                            ("aux".into(), "Aux (embed/rerank/decision)".into()),
+                            ("aux".into(), lmgw_api_types::settings_labels::AUX_CLASS.into()),
                             ("audio".into(), "Audio".into()),
                             ("image".into(), "Image".into()),
                             ("tool".into(), "Tool".into()),
                         ]
                     })
                 />
-                <Select value=key_id options=key_options/>
+                <Select value=key_id options=key_options label="Key"/>
                 <span class="spacer"></span>
-                <span class="chip info" title="the current bucket grows as requests land">
+                // Live only while the stream is: down, nothing new arrives.
+                // Both words stand in one cell, the other one hidden, so the
+                // chip keeps one width and the row never moves when lmgw
+                // stops or comes back; in a narrow pane the dot stands alone
+                // (app.css), the word still its name and its tooltip's start.
+                <span
+                    class=move || if conn.get().is_down() { "chip off u-live" } else { "chip info u-live" }
+                    title=move || {
+                        if conn.get().is_down() {
+                            "Paused: lmgw is not answering, so nothing new arrives until it is back"
+                        } else {
+                            "Live: the current bucket grows as requests land"
+                        }
+                    }
+                >
                     <span class="dot"></span>
-                    "live"
+                    <span class="u-live-words">
+                        <span class:off=move || conn.get().is_down()>"live"</span>
+                        <span class:off=move || !conn.get().is_down()>"paused"</span>
+                    </span>
                 </span>
                 // The rollup rows for exactly what is on screen. It streams to
                 // the browser's own download — nothing is uploaded anywhere.
@@ -365,7 +393,7 @@ pub fn Usage() -> impl IntoView {
                         )
                     }
                 >
-                    "Export CSV"
+                    "Export as CSV"
                 </a>
             </div>
         }
@@ -411,6 +439,71 @@ pub fn Usage() -> impl IntoView {
                 <ErrorsCard errors=errors class=class key_id=key_id entry=entry tips=tips/>
             </div>
         </PageFrame>
+    }
+}
+
+/// The per-alias series: the main series while the page groups by alias
+/// (one read, not two of the same URL), else its own read.
+fn per_alias(
+    series: Src<UsageSeriesResponse>,
+    own: Src<Option<UsageSeriesResponse>>,
+    group_by: Signal<String>,
+) -> Src<UsageSeriesResponse> {
+    let data = RwSignal::new(None::<UsageSeriesResponse>);
+    let err = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if group_by.with(|g| g == "alias") {
+            data.set(series.data.get());
+            err.set(series.err.get());
+        } else {
+            data.set(own.data.get().flatten());
+            err.set(own.err.get());
+        }
+    });
+    let busy = Memo::new(move |_| {
+        if group_by.with(|g| g == "alias") {
+            series.busy.get()
+        } else {
+            own.busy.get()
+        }
+    });
+    let retry = Callback::new(move |()| {
+        if group_by.with_untracked(|g| g == "alias") {
+            series.retry.run(())
+        } else {
+            own.retry.run(())
+        }
+    });
+    Src {
+        data,
+        err,
+        busy,
+        retry,
+    }
+}
+
+/// What the Prices tab counts: the price rows and the models no price
+/// covers. A page that holds the whole list counts it; the others read the
+/// counts alone (`/api/usage/prices?count=1`).
+#[derive(Clone, Copy)]
+pub(super) struct PriceCounts(Signal<Option<(u64, u64)>>);
+
+impl From<Src<PricesCount>> for PriceCounts {
+    fn from(s: Src<PricesCount>) -> Self {
+        PriceCounts(Signal::derive(move || {
+            s.data.with(|d| d.map(|c| (c.count, c.unpriced)))
+        }))
+    }
+}
+
+impl From<Src<PricesResponse>> for PriceCounts {
+    fn from(s: Src<PricesResponse>) -> Self {
+        PriceCounts(Signal::derive(move || {
+            s.data.with(|d| {
+                d.as_ref()
+                    .map(|p| (p.prices.len() as u64, p.unpriced_models.len() as u64))
+            })
+        }))
     }
 }
 
@@ -510,44 +603,91 @@ fn bump_current(r: &mut UsageSeriesResponse, row: &RequestRow, group_by: &str) {
 ///
 /// `compact`: the short words, for the Keys list's narrow pane (its own
 /// title counts the keys; an unpriced count stays on Prices).
+///
+/// The Keys tab counts the keys as the Keys list does: lmgw's internal
+/// identities apart, so "Keys N" is the list's "N keys".
 #[component]
 pub(super) fn UsageTabs(
     keys: Src<KeysResponse>,
-    prices: Src<PricesResponse>,
+    #[prop(into)] prices: PriceCounts,
     #[prop(optional)] compact: bool,
 ) -> impl IntoView {
+    // A pane under 900 px has the short words too, so the tabs stay one line
+    // beside the header's buttons.
+    let anchor: NodeRef<leptos::html::Span> = NodeRef::new();
+    let narrow = pane_narrower_than(anchor, 900.0);
     let tabs = Signal::derive(move || {
+        let compact = compact || narrow.get();
         let charts = NavTab::new("Charts", "/usage").exact();
         let mut k = NavTab::new(
             if compact { "Keys" } else { "Keys & budgets" },
             "/usage/keys",
         );
-        if let Some(n) = keys
-            .data
-            .with(|d| d.as_ref().map(|d| d.keys.len()))
-            .filter(|_| !compact)
-        {
+        let n = keys.data.with(|d| {
+            d.as_ref().map(|d| {
+                d.keys
+                    .iter()
+                    .filter(|k| !super::keys::is_internal(k))
+                    .count()
+            })
+        });
+        if let Some(n) = n.filter(|_| !compact) {
             k = k.count(grouped(n as u64));
         }
         let mut p = NavTab::new("Prices", "/usage/prices");
-        if let Some((n, unpriced)) = prices.data.with(|d| {
-            d.as_ref()
-                .map(|d| (d.prices.len(), d.unpriced_models.len()))
-        }) {
+        if let Some((n, unpriced)) = prices.0.get() {
             // An unpriced model is spend no total can include: waiting on
             // the owner, so it is amber.
             p = if unpriced > 0 && compact {
                 p.count(format!("{unpriced} unpriced")).tone(Tone::Attn)
             } else if unpriced > 0 {
-                p.count(format!("{} · {unpriced} unpriced", grouped(n as u64)))
+                p.count(format!("{} · {unpriced} unpriced", grouped(n)))
                     .tone(Tone::Attn)
             } else if compact {
                 p
             } else {
-                p.count(grouped(n as u64))
+                p.count(grouped(n))
             };
         }
         vec![charts, k, p]
     });
-    view! { <SubNav tabs=tabs/> }
+    view! {
+        <span class="usage-tabs" node_ref=anchor>
+            <SubNav tabs=tabs/>
+        </span>
+    }
+}
+
+/// Whether the page pane `anchor` sits in (its head row's width) is under
+/// `px` wide, followed as it resizes.
+fn pane_narrower_than(anchor: NodeRef<leptos::html::Span>, px: f64) -> Signal<bool> {
+    use leptos::wasm_bindgen::closure::Closure;
+    use leptos::wasm_bindgen::JsCast;
+
+    let narrow = RwSignal::new(false);
+    Effect::new(move |_| {
+        let Some(el) = anchor.get() else { return };
+        let Some(pane) = el.closest(".page-top").ok().flatten() else {
+            return;
+        };
+        let measure = move |pane: &web_sys::Element| {
+            let n = pane.get_bounding_client_rect().width() < px;
+            if narrow.try_get_untracked().is_some_and(|v| v != n) {
+                narrow.try_set(n);
+            }
+        };
+        measure(&pane);
+        let watched = pane.clone();
+        let cb =
+            Closure::<dyn FnMut(js_sys::Array)>::new(move |_: js_sys::Array| measure(&watched));
+        let Ok(observer) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) else {
+            return;
+        };
+        observer.observe(&pane);
+        // A local arena slot: the cleanup must be `Send`, the JS handles are
+        // not.
+        let held = StoredValue::new_local((observer, cb));
+        on_cleanup(move || held.with_value(|(o, _)| o.disconnect()));
+    });
+    narrow.into()
 }

@@ -150,6 +150,38 @@ impl Exited {
     }
 }
 
+/// How a running instance ended, as
+/// [`Launcher::wait_ended`](super::Launcher::wait_ended) reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// What ended and how, a whole phrase ("the container exited with code
+    /// 1", "the container was removed").
+    pub how: String,
+    /// It was ended from outside: killed (SIGKILL: `podman kill`, the
+    /// kernel's out-of-memory killer), stopped (an orderly exit, code 0, or
+    /// SIGTERM's 143: `podman stop`) or removed. What it printed before says
+    /// nothing about its end, so `how` is the reason.
+    pub outside: bool,
+}
+
+impl Ended {
+    /// An end that its own output may explain.
+    pub fn plain(how: impl Into<String>) -> Self {
+        Self {
+            how: how.into(),
+            outside: false,
+        }
+    }
+
+    /// An end from outside ([`Self::outside`]).
+    pub fn outside(how: impl Into<String>) -> Self {
+        Self {
+            how: how.into(),
+            outside: true,
+        }
+    }
+}
+
 /// Which instances [`Launcher::list`](super::Launcher::list) names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listing {

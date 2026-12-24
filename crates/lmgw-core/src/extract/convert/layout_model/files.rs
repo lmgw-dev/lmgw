@@ -5,7 +5,7 @@
 //! layout model, by repository, commit, name, size and SHA-256, read from
 //! the hub's public listing on 2026-11-18 (its card states
 //! `license: apache-2.0`, base model `docling-project/docling-layout-heron`).
-//! It is not shipped and never fetched unasked: Settings › Documents
+//! It is not shipped and never fetched unasked: Settings › Document conversion
 //! downloads it through lmgw's download queue ([`super::status::add`]), or
 //! the file is put by hand where the page says.
 //!
@@ -196,7 +196,7 @@ pub fn usable(models_dir: &str) -> Result<PathBuf, String> {
             crate::hf::models_dir_location("aux")
         )),
         Located::Missing(_) => Err(
-            "its file is not there any more; download it again under Settings → Documents".into(),
+            "its file is not there any more; download it again under Settings → Document conversion".into(),
         ),
         Located::Wrong(_, why) => Err(format!("the file at its place is not the model: {why}")),
     }

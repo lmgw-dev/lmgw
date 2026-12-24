@@ -45,7 +45,7 @@ pub(super) fn meta_of(p: &Profile) -> String {
     } else {
         let mut used = Vec::new();
         if n > 0 {
-            used.push(crate::fmt::count_of(n as usize, "threads"));
+            used.push(crate::fmt::count_of(n as usize, "conversations"));
         }
         if f > 0 {
             used.push(crate::fmt::count_of(f, "folders"));
@@ -100,6 +100,7 @@ pub(super) fn ProfilesList(
     let order =
         Memo::new(move |_| items.with(|v| v.iter().map(|i| i.key.clone()).collect::<Vec<_>>()));
     let nav = ListNav::new(refs, order, key, narrow, open_row, String::clone);
+    page.list_nav.set_value(Some(nav));
     let sub = Signal::derive(move || {
         page.list.with(|l| match l {
             None if page.error.with(Option::is_some) => "not loaded".to_string(),
@@ -158,8 +159,7 @@ pub(super) fn ProfilesList(
         <ListSearch nav=nav query=query placeholder="Search profiles"/>
         <ListNotice
             error=page.error
-            stale=loaded
-            failed="Loading profiles failed: "
+            what="the profile list"
             retry=Callback::new(move |()| page.load())
         />
         <ListBox nav=nav label="Chat profiles">
@@ -168,8 +168,10 @@ pub(super) fn ProfilesList(
                 error=page.error
                 empty=Signal::derive(move || items.with(Vec::is_empty))
                 query=query
-                none="No profiles yet: threads use none, the default behaviour. Add one with +"
-                no_match="Nothing matches"
+                things="profiles"
+                action="conversations use none, the default behaviour. Add one with +"
+                what="the profile list"
+                retry=Callback::new(move |()| page.load())
             />
             <For each=move || items.get() key=|i| format!("{i:?}") let:i>
                 {
@@ -234,10 +236,10 @@ mod tests {
     fn a_row_says_who_uses_it_and_the_built_in_only_for_built_ins() {
         assert_eq!(
             meta_of(&p(true, 3, 1)),
-            "Built-in · used by 3 threads · 1 folder"
+            "Built-in · used by 3 conversations · 1 folder"
         );
         assert_eq!(meta_of(&p(false, 0, 0)), "Not used");
-        assert_eq!(meta_of(&p(false, 1, 0)), "Used by 1 thread");
+        assert_eq!(meta_of(&p(false, 1, 0)), "Used by 1 conversation");
         assert_eq!(meta_of(&p(true, 0, 0)), "Built-in · not used");
         assert_eq!(meta_of(&p(false, 0, 2)), "Used by 2 folders");
     }

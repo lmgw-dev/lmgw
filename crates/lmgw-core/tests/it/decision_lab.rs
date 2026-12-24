@@ -677,7 +677,9 @@ async fn an_override_goes_out_with_only_model_changed_and_perturb_is_refused_bes
     assert_eq!(
         (
             status,
-            body["message"].as_str().map(|m| m.starts_with("state:"))
+            body["message"]
+                .as_str()
+                .map(|m| m.starts_with("The state is needed"))
         ),
         (400, Some(true))
     );

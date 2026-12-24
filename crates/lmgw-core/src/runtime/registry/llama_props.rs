@@ -53,6 +53,16 @@ pub struct LlamaEntry {
     /// `decision_route.rs`); a warning of the entry when it has not or could
     /// not be read. `None` for every other row.
     pub decision_route: Option<super::DecisionRoute>,
+    /// For a chat container this lmgw started, what its `/props` answer
+    /// about its chat template belongs to
+    /// ([`crate::llama_facts::template_key`]): the template its start row
+    /// renders as read at the start, with the image and the arguments it
+    /// was started with ([`started_template_key`]). `None` for every other
+    /// row, where the file the template is in could not be read at the
+    /// start, and for an adopted container, whose template as it was at its
+    /// start lmgw cannot know: nothing is remembered of those
+    /// (model-capabilities design §3.7).
+    pub template_key: Option<String>,
 }
 
 impl LlamaEntry {
@@ -60,6 +70,57 @@ impl LlamaEntry {
     pub fn facts(&self) -> Option<&Arc<LlamaFacts>> {
         self.props.as_ref().ok()
     }
+}
+
+/// [`LlamaEntry::template_key`] of a start from `runtime` under
+/// `models_dir`: the chat template llama-server renders for it — the row's
+/// `chat_template_file`, else the one in the header of the weights it loads
+/// (a ladder rung's own) — with its image and arguments, read once per
+/// start. Spawned as the start begins, before its container is created, and
+/// awaited once it is ready: the read starts ahead of the container's own
+/// and holds the start up by nothing. `None` for every class but chat; the
+/// task answers `None` where the file the template is in cannot be read.
+pub(super) fn started_template_key(
+    runtime: &ModelRuntime,
+    models_dir: &str,
+) -> Option<tokio::task::JoinHandle<Option<String>>> {
+    if runtime.class != Class::Chat {
+        return None;
+    }
+    let Some(LlamaArgs::Chat {
+        gguf_path,
+        params,
+        args,
+    }) = &runtime.llama
+    else {
+        return None;
+    };
+    let dir = Path::new(models_dir);
+    let file = params
+        .chat_template_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|rel| dir.join(rel));
+    let weights = dir.join(gguf_path);
+    let (image, args) = (runtime.image.clone(), args.clone());
+    Some(tokio::spawn(async move {
+        let template = match file {
+            Some(path) => Some(tokio::fs::read_to_string(path).await.ok()?),
+            None => {
+                tokio::task::spawn_blocking(move || crate::gguf::summarize(&weights))
+                    .await
+                    .ok()?
+                    .ok()?
+                    .chat_template
+            }
+        };
+        Some(crate::llama_facts::template_key(
+            template.as_deref(),
+            &image,
+            &args,
+        ))
+    }))
 }
 
 /// [`RuntimeView::llama_props`]'s form on the wire: the facts without their
@@ -214,6 +275,31 @@ impl Registry {
         self.map()
             .get(&(class, model_id.to_string()))
             .and_then(|e| e.llama.clone())
+    }
+
+    /// What chat container `generation` of `model_id` (or whichever one the
+    /// registry holds now, for `None`) said about its chat template, while it
+    /// is ready: the weights it was started with, the key of its start's
+    /// template ([`LlamaEntry::template_key`]) and the answer, for
+    /// [`crate::llama_facts::remember`]. `None` where its `/props` was not
+    /// read, sent no template booleans, or its start's key is not known.
+    pub fn template_said(
+        &self,
+        model_id: &str,
+        generation: Option<u64>,
+    ) -> Option<(String, String, crate::llama_facts::TemplateSaid)> {
+        let map = self.map();
+        let e = map
+            .get(&(Class::Chat, model_id.to_string()))
+            .filter(|e| e.state == RuntimeState::Ready)
+            .filter(|e| generation.is_none_or(|g| e.generation == g))?;
+        let llama = e.llama.as_ref()?;
+        let said = crate::llama_facts::TemplateSaid::of(llama.facts()?)?;
+        Some((
+            e.gate.as_ref()?.gguf_path.clone(),
+            llama.template_key.clone()?,
+            said,
+        ))
     }
 
     /// Refresh what container `generation` of `(class, model_id)` said about

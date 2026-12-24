@@ -1,5 +1,5 @@
 //! The page-reading model as a setting (design §8, D5, D14, D15): what a
-//! save checks, and what Settings › Documents shows beside the choice; the
+//! save checks, and what Settings › Document conversion shows beside the choice; the
 //! picture-description model's row is told the same way ([`facts_of`],
 //! `super::super::describe::settings`). No
 //! model is suggested and none is a default: the page offers the vision
@@ -91,7 +91,7 @@ fn has_special(args: &[String]) -> bool {
     args.iter().any(|a| a == "--special" || a == "-sp")
 }
 
-/// What Settings › Documents shows for the chosen model.
+/// What Settings › Document conversion shows for the chosen model.
 pub async fn facts(state: &SharedState) -> PageReader {
     let snap = state.snapshot();
     let d = &snap.settings.documents;
@@ -135,7 +135,7 @@ pub async fn facts(state: &SharedState) -> PageReader {
     r
 }
 
-/// What Settings › Documents shows for `alias` chosen for `purpose`: its
+/// What Settings › Document conversion shows for `alias` chosen for `purpose`: its
 /// problems, whether it runs here or where it sends, and its fallback
 /// (`answer` and `hints` left at their defaults). Empty `alias`: nothing.
 pub(crate) async fn facts_of(

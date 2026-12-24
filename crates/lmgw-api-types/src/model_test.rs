@@ -15,6 +15,9 @@ use serde_json::Value;
 pub enum ModelTest {
     /// A ladder row, every rung tested in turn.
     Ladder(LadderTest),
+    /// A video pipeline that made its probe clip. Before the image arm: its
+    /// fields are its own (`frames_asked`), so neither reads as the other.
+    VideoPassed(VideoTestPassed),
     /// An image pipeline that drew.
     ImagePassed(ImageTestPassed),
     /// A chat, aux or image model that did not load or did not answer.
@@ -121,7 +124,9 @@ pub struct ChatTestPassed {
     /// be read.
     pub props: Value,
     /// The capabilities the gateway derived statically, the part `/props`
-    /// also states an opinion on.
+    /// also states an opinion on: what `/v1/models` publishes for the row
+    /// from this test on, tool calls and effort levels by what `/props`
+    /// just said about the chat template.
     #[serde(rename = "static")]
     pub static_caps: StaticCaps,
     /// Where the running build and the static derivation disagree; empty
@@ -219,6 +224,54 @@ pub struct ImageTestPassed {
     /// them — what its start found, and a start that fits only partially on
     /// the GPU ("It will work but only fits partially on the GPU, expect
     /// slowdowns: …"). Empty for a clean start.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// A video pipeline that made its probe clip (video-generation design §6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct VideoTestPassed {
+    /// Always `true`.
+    #[cfg_attr(feature = "schema", schemars(extend("const" = true)))]
+    pub ok: bool,
+    /// Always `true`.
+    #[cfg_attr(feature = "schema", schemars(extend("const" = true)))]
+    pub loaded: bool,
+    pub model_id: String,
+    /// Always `image`: a video pipeline is an image-class row.
+    #[cfg_attr(feature = "schema", schemars(extend("const" = "image")))]
+    pub class: String,
+    pub public_name: String,
+    /// Always `video_generation`.
+    #[cfg_attr(feature = "schema", schemars(extend("const" = "video_generation")))]
+    pub probe: String,
+    /// The image server's route the probe's job ran on, `/sdcpp/v1/vid_gen`:
+    /// no `/v1` route serves video.
+    pub endpoint: String,
+    /// The whole call, loading the pipeline included.
+    pub latency_ms: u64,
+    /// The job's own time on the image server; null when it reported none.
+    pub job_ms: Option<u64>,
+    /// The probe's size, e.g. `256x256`.
+    pub size: String,
+    pub steps: u32,
+    pub seed: i64,
+    /// The frames the probe asked for.
+    pub frames_asked: u32,
+    /// The frames in the clip, after the model's own alignment; null when
+    /// the server did not say.
+    pub frames: Option<u64>,
+    /// The rate the clip was encoded with; null when the server did not say.
+    pub fps: Option<f64>,
+    /// The clip's container format, as the server named it (`webm`, `webp`,
+    /// `avi`, `mp4`).
+    pub output_format: String,
+    /// The clip's size in bytes.
+    pub bytes: usize,
+    pub note: String,
+    /// The pipeline's container's warnings, as its runtime entry carries
+    /// them. Empty for a clean start.
     #[serde(default)]
     pub warnings: Vec<String>,
 }

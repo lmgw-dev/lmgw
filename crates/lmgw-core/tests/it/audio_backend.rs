@@ -567,7 +567,7 @@ async fn audio_settings_and_model_ops_validate_and_persist() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("unknown task"),
+            .contains("Unknown task"),
         "{body}"
     );
 }

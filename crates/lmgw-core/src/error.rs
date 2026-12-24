@@ -85,8 +85,9 @@ pub enum GatewayError {
     #[error("upstream transport error: {0}")]
     Transport(String),
     /// A cloud upstream could not be connected to (openai egress design
-    /// §14.4, decision 28): the connect failed, so nothing reached the
-    /// upstream and nothing reached the client. A `502` as
+    /// §14.4, decision 28): the connect failed, or it answered a redirect
+    /// the upstream client did not follow, so nothing ran upstream and
+    /// nothing reached the client. A `502` as
     /// [`Transport`](Self::Transport) is, with the kind `unreachable`; a
     /// fallback answers it (reason `unreachable`). A local container's
     /// connect failure stays `Transport`, which the dead-container recovery
@@ -657,9 +658,15 @@ impl RateHints {
     }
 }
 
-/// [`GatewayError::UpstreamLimited`]'s note, after its message.
+/// [`GatewayError::UpstreamLimited`]'s note, after its message: a clause of
+/// its own after a semicolon ("…raised; 'C' has no fallback configured"),
+/// a parenthesis after a space ("…raised (fallback 'B' is disabled)").
 fn note_text(note: &Option<Box<str>>) -> String {
-    note.as_deref().map(|n| format!(" {n}")).unwrap_or_default()
+    match note.as_deref() {
+        Some(n) if n.starts_with('(') => format!(" {n}"),
+        Some(n) => format!("; {n}"),
+        None => String::new(),
+    }
 }
 
 /// [`GatewayError::UpstreamLimited`]'s message: what happened and what helps, in
@@ -1276,13 +1283,28 @@ impl From<reqwest::Error> for GatewayError {
         if e.is_timeout() {
             Self::Timeout
         } else {
-            Self::Transport(e.to_string())
+            // A redirect the upstream client did not follow says where it
+            // pointed (`crate::redirect`), where reqwest's own text names
+            // only the URL that redirected.
+            Self::Transport(crate::redirect::describe(&e))
         }
     }
 }
 
 impl From<sqlx::Error> for GatewayError {
     fn from(e: sqlx::Error) -> Self {
+        // A clash with a name a person chose is theirs to fix, said as a
+        // sentence: the constraint's own text names tables and columns.
+        if let sqlx::Error::Database(d) = &e {
+            if d.is_unique_violation() {
+                if let Some(message) = crate::ops::unique_violation(d.message()) {
+                    return Self::InvalidRequest {
+                        code: "name_taken",
+                        message,
+                    };
+                }
+            }
+        }
         Self::Internal(format!("db: {e}"))
     }
 }
@@ -1350,10 +1372,24 @@ mod tests {
         };
         let text = e.to_string();
         assert!(
-            text.ends_with("raised 'C' has no fallback configured (tried: A → B → C)"),
+            text.ends_with("raised; 'C' has no fallback configured (tried: A → B → C)"),
             "{text}"
         );
         assert_eq!(e.to_openai_json()["error"]["message"], text);
+        let p = GatewayError::UpstreamLimited {
+            limit: UpstreamLimit::Quota,
+            code: None,
+            error_type: None,
+            message: "You exceeded your current quota.".into(),
+            hints: Default::default(),
+            note: None,
+        }
+        .with_clause(" (fallback 'B' is disabled) (tried: A → B)");
+        assert!(
+            p.to_string()
+                .ends_with("raised (fallback 'B' is disabled) (tried: A → B)"),
+            "{p}"
+        );
         let u = GatewayError::Unreachable("tcp connect error".into());
         assert_eq!(
             (u.http_status().as_u16(), u.kind(), u.openai_type()),

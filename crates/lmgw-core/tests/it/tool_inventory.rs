@@ -170,7 +170,7 @@ async fn register_mcp(state: &SharedState, url: &str) -> i64 {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
     id
 }
 

@@ -113,12 +113,23 @@ pub struct ChatHost {
     /// The window buttons in the Chat's heads ([`ChatWindow`]); `None` (the
     /// default) draws none.
     pub window: Option<ChatWindow>,
+    /// Where the Chat writes the open conversation's title (empty while none
+    /// is open), for a host that names its page or window after it (the
+    /// dashboard's document title, which its window's caption follows).
+    /// `None` (the default): the Chat writes it nowhere.
+    pub title: Option<RwSignal<String>>,
+    /// True while the host itself says lmgw is not answering (the
+    /// dashboard's strip): a read that got no answer then is part of what the
+    /// host says, and the Chat does not say it again. `None` (the default):
+    /// the Chat says every failed read itself.
+    pub down: Option<Signal<bool>>,
 }
 
 impl ChatHost {
     /// A host with the defaults: the Chat follows its own feed, previews in
     /// a sandboxed `srcdoc` frame, has no voice, no machine check, no
-    /// origin and no window buttons, and finds its assets at the root.
+    /// origin, no window buttons and no title to write, and finds its assets
+    /// at the root.
     pub fn new(location: Arc<dyn ChatLocation>, locked: Signal<bool>) -> Self {
         Self {
             location,
@@ -130,6 +141,8 @@ impl ChatHost {
             machine: None,
             origin: None,
             window: None,
+            title: None,
+            down: None,
         }
     }
 }

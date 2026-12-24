@@ -64,13 +64,13 @@ pub(super) fn ConfirmAction(
             busy.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Confirming the device", v.message);
                     refresh.update(|v| *v = v.wrapping_add(1));
                     if let Some(d) = done {
                         d.run(());
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Confirming the device", e),
             }
         });
     };
@@ -110,12 +110,12 @@ pub(super) fn end_token(
         .await;
         match res {
             Ok(v) => {
-                toasts.ok(v.message);
+                toasts.ok_for("Ending the pairing code", v.message);
                 refresh.update(|v| *v = v.wrapping_add(1));
                 done(v.ended);
             }
             Err(e) => {
-                toasts.err(e.to_string());
+                toasts.err_for("Ending the pairing code", e);
                 done(false);
             }
         }

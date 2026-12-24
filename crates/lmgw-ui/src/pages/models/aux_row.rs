@@ -35,7 +35,7 @@ pub(super) fn file_title(v: &AuxModelView) -> String {
     };
     let place = match (on_cpu(v), args_offload_nothing(&v.model.args)) {
         (true, _) => "runs on the CPU",
-        (false, true) => "placed on the GPU; its extra args carry --n-gpu-layers 0",
+        (false, true) => "placed on the GPU; its extra arguments carry --n-gpu-layers 0",
         (false, false) => "placed on the GPU",
     };
     out.push_str(&format!("\n{place} · threads: {threads}"));
@@ -181,7 +181,7 @@ mod tests {
             gpu.model.args = args.iter().map(|s| s.to_string()).collect();
             assert!(
                 file_title(&gpu)
-                    .contains("placed on the GPU; its extra args carry --n-gpu-layers 0"),
+                    .contains("placed on the GPU; its extra arguments carry --n-gpu-layers 0"),
                 "{args:?}"
             );
         }

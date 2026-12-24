@@ -57,7 +57,7 @@ async fn a_created_client_or_owner_key_is_the_documented_type() {
     assert_eq!(made.key.len(), "lmgw-".len() + 32, "{live}");
     assert_eq!(
         made.message,
-        "key 'ci' created — copy it now, it is not shown again"
+        "Key 'ci' created. Copy it now: it is not shown again"
     );
 
     let live = op(
@@ -78,7 +78,7 @@ async fn a_created_client_or_owner_key_is_the_documented_type() {
     assert_eq!(keys(&live), ["id", "key", "message", "name", "ok"]);
     assert_eq!(owner.name, "owner:boss");
     assert!(owner.key.starts_with("lmgw-owner-"), "{live}");
-    assert!(owner.message.starts_with("owner key 'owner:boss' created"));
+    assert!(owner.message.starts_with("Owner key 'owner:boss' created"));
 }
 
 /// An owner key is handed out as `key`, by a reveal (the stored one) and a
@@ -104,7 +104,7 @@ async fn an_owner_key_handed_out_is_the_documented_type() {
     assert!(rotated.key.starts_with("lmgw-owner-"), "{live}");
     assert_eq!(
         rotated.message,
-        "'owner:boss' is rotated — the old value no longer works"
+        "'owner:boss' is rotated: the old value no longer works"
     );
     // What a reveal shows now is the rotated value.
     let live = op(&gw, "key_reveal", json!({"id": made.id})).await;
@@ -115,7 +115,10 @@ async fn an_owner_key_handed_out_is_the_documented_type() {
 
     let live = op(&gw, "key_delete", json!({"id": made.id})).await;
     let gone = common::round_trips::<dto::MessageAck>("key_delete", &live);
-    assert_eq!(live, json!({"ok": true, "message": "key revoked"}));
+    assert_eq!(
+        live,
+        json!({"ok": true, "message": format!("Key '{}' revoked", made.name)})
+    );
     assert!(gone.ok);
 }
 
@@ -298,7 +301,7 @@ async fn the_settings_save_answers_a_message() {
 
     let live = op(&gw, "settings_set_full", json!({"currency": "EUR"})).await;
     let saved = common::round_trips::<dto::MessageAck>("settings_set_full", &live);
-    assert_eq!(live, json!({"ok": true, "message": "settings saved"}));
+    assert_eq!(live, json!({"ok": true, "message": "Settings saved"}));
     assert!(saved.ok);
 
     let live = op(
@@ -310,7 +313,7 @@ async fn the_settings_save_answers_a_message() {
     let noted = common::round_trips::<dto::MessageAck>("settings_set_full, note", &live);
     assert_eq!(
         noted.message,
-        "settings saved — chat class definition changed — running chat models keep the \
+        "Settings saved. The chat class definition changed: running chat models keep the \
          previous one until they restart"
     );
 }
@@ -349,6 +352,6 @@ async fn the_update_check_answers_a_message() {
     let same = common::round_trips::<dto::MessageAck>("update_check, current", &live);
     assert_eq!(
         same.message,
-        format!("up to date ({})", env!("CARGO_PKG_VERSION"))
+        format!("Up to date ({})", env!("CARGO_PKG_VERSION"))
     );
 }

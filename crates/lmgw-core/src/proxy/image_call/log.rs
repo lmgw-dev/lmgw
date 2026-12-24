@@ -42,12 +42,34 @@ pub(super) async fn write_counted(
     (route, headers): (Option<&Route>, &GateHeaders),
     result: Result<u64, &GatewayError>,
 ) {
-    let quantities = match result {
-        Ok(images) => Quantities {
-            images_out: Some(images),
-            ..Quantities::answered()
-        },
-        Err(_) => Quantities::default(),
+    let measured = result.map(|images| Quantities {
+        images_out: Some(images),
+        ..Quantities::answered()
+    });
+    write_measured(
+        state,
+        (ctx, proto, alias),
+        started,
+        (route, headers),
+        measured,
+    )
+    .await;
+}
+
+/// The row of a call with its quantities as measured: a video call's, which
+/// made a clip and no picture, so it counts one answered request and no
+/// `images_out` (video-generation design §4; billable-units design §4.6
+/// keeps seconds of video reserved until a priced route carries them).
+pub(super) async fn write_measured(
+    state: &SharedState,
+    (ctx, proto, alias): (&RequestCtx, ClientProto, &str),
+    started: Instant,
+    (route, headers): (Option<&Route>, &GateHeaders),
+    result: Result<Quantities, &GatewayError>,
+) {
+    let (quantities, result) = match result {
+        Ok(q) => (q, Ok(())),
+        Err(e) => (Quantities::default(), Err(e)),
     };
     let params = LogParams {
         state,
@@ -67,7 +89,7 @@ pub(super) async fn write_counted(
         service_tier: Default::default(),
     };
     match result {
-        Ok(_) => {
+        Ok(()) => {
             let ttfb = Some(started.elapsed().as_millis() as i64);
             record(params, 200, ttfb, Usage::default(), None).await;
         }

@@ -6,7 +6,7 @@
 use leptos::prelude::*;
 use lmgw_api_types::chat_media::{PreviewMode, PromptStyle};
 
-use crate::widgets::Select;
+use crate::widgets::{Field, Select};
 
 /// Why preview mode `m` is not available now, if it is not: the TAE mode
 /// needs a TAE file, and a probed build lists what it offers.
@@ -112,16 +112,14 @@ pub(super) fn ImageChatFields(
     view! {
         <section class="card edit-section" data-section="image-chat">
             <h3>"In the Chat"</h3>
-            <div class="field">
-                <label>"Prompt style"</label>
+            <Field label="Prompt style">
                 <Select value=prompt_style options=style_opts/>
                 <div class="dim mini-note">{style_note}</div>
-            </div>
-            <div class="field" style="margin-top:8px">
-                <label>"Live preview"</label>
+            </Field>
+            <Field label="Live preview">
                 <Select value=preview_mode options=mode_opts/>
                 <div class="dim mini-note">{mode_note}</div>
-            </div>
+            </Field>
         </section>
     }
 }

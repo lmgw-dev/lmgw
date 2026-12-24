@@ -23,7 +23,7 @@ pub(super) fn backend(
         "" => Ok(None),
         v if ROW_BACKENDS.contains(&v) => Ok(Some(v.to_string())),
         other => Err(format!(
-            "backend: '{other}' is not a backend a row can set — only 'cpu' runs one row on the \
+            "The backend '{other}' is not one a row can set — only 'cpu' runs one row on the \
              CPU; another GPU backend is the class setting (audio.backend), and it must match the \
              image"
         )),
@@ -45,7 +45,7 @@ pub(super) fn threads(
     }
     match value {
         Some(n) if n <= 0 => Err(format!(
-            "threads: {n} is not a thread count — give 1 or more, or clear it to inherit"
+            "The thread count must be 1 or more (got {n}), or clear it to inherit"
         )),
         Some(n) => Ok(Some(n)),
         None => Ok(current),

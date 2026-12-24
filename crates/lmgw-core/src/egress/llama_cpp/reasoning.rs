@@ -9,6 +9,28 @@
 //! and only the kwarg switched; newer builds take `"none"`, but the kwarg
 //! still switches both ways there and on ik_llama.cpp. Keying on `build_info`
 //! would need a table of builds that is never finished.
+//!
+//! **Unless the server sent an effort list** (model-capabilities design
+//! §3.7, 2026-11-24, widened 2026-12-10): `/props` of b12648 lists the
+//! efforts a template took, and a server that sends the list reads `none`
+//! in a request by it (`server-common.cpp`, the same at b12648 and b13151).
+//! It turns thinking off itself and then either hands the template `none`,
+//! where the list names it, or takes the level out of the template's
+//! variables. So there an off goes out as the kwarg **and**
+//! `reasoning_effort: "none"`, for two templates the kwarg alone fails:
+//! - Inkling 2's lists `none`: it reads no `enable_thinking`, so the kwarg
+//!   alone left an off at its default effort (0.9, the same output as no
+//!   control at all), and it maps `none` to its lowest.
+//! - Qwen4's lists none of it and raises on `enable_thinking=false` beside
+//!   any level but its own `off`. On a row started with `--reasoning-effort
+//!   low` the server puts that level into every render, so the kwarg alone
+//!   was a 500 ("Conflicting thinking settings"), seen 2026-12-10 on
+//!   b13151. `none` in the request is what takes the server's own default
+//!   out again.
+//!
+//! Keyed on what the server said, never on its build; a server that sent no
+//! list (an older build, ik) gets the kwarg alone, as before: it would hand
+//! `none` to the template, and Qwen3.8's raises on it.
 
 use serde_json::{json, Map, Value};
 
@@ -17,15 +39,20 @@ use crate::ir::{ChatRequest, ReasoningControl};
 
 /// The llama.cpp egress's [`ReasoningStep`]: [`apply_reasoning`] before the
 /// passthrough loop, [`reconcile_reasoning_passthrough`] after it.
-pub(super) struct LlamaReasoning;
+pub(super) struct LlamaReasoning {
+    /// The server reads `reasoning_effort: "none"` in a request by its
+    /// effort list (`LlamaFacts::takes_off_as_none`, module doc): an off
+    /// goes out as that too. `false` for a server whose facts are unknown.
+    pub off_as_none: bool,
+}
 
 impl ReasoningStep for LlamaReasoning {
     fn apply(&self, body: &mut Map<String, Value>, ir: &ChatRequest, c: &ReasoningControl) {
-        apply_reasoning(body, ir, c);
+        apply_reasoning(body, ir, c, self.off_as_none);
     }
 
     fn reconcile(&self, body: &mut Map<String, Value>, c: &ReasoningControl) {
-        reconcile_reasoning_passthrough(body, c);
+        reconcile_reasoning_passthrough(body, c, self.off_as_none);
     }
 }
 
@@ -48,7 +75,12 @@ impl ReasoningStep for LlamaReasoning {
 /// Called **before** the passthrough loop so that these keys, which the
 /// gateway resolved from every tier, win over a stale copy riding along in
 /// `passthrough` (that loop only fills keys the body does not already have).
-fn apply_reasoning(body: &mut Map<String, Value>, ir: &ChatRequest, c: &ReasoningControl) {
+fn apply_reasoning(
+    body: &mut Map<String, Value>,
+    ir: &ChatRequest,
+    c: &ReasoningControl,
+    off_as_none: bool,
+) {
     // `enable_thinking` is a *template* kwarg, so the client's own kwargs
     // object has to survive: this is an object-level deep merge, not the
     // whole-key passthrough rule that would discard it (§5.3).
@@ -61,15 +93,22 @@ fn apply_reasoning(body: &mut Map<String, Value>, ir: &ChatRequest, c: &Reasonin
     let mut thinking: Option<bool> = None;
 
     if c.enabled == Some(false) {
-        // `reasoning_effort: "none"` is a *newer master* special case — on
-        // the build lmgw runs it is not one, and Qwen3.8's template raises on
-        // a level it does not know. Verified against that build:
-        // `chat_template_kwargs.enable_thinking` is what works, in both
-        // directions, including on a row started with `--reasoning off`. So
-        // the kwarg is the control here and no level is sent at all — a stray
+        // On a server that sent no effort list (an older build, ik),
+        // `reasoning_effort: "none"` is no special case: it reaches the
+        // template as a level, and Qwen3.8's raises on one it does not know.
+        // `chat_template_kwargs.enable_thinking` is what works there, in
+        // both directions, including on a row started with `--reasoning
+        // off`. So the kwarg is the control and no level is sent — a stray
         // `reasoning_effort` from passthrough is stripped by the reconcile,
         // since the template must not see a level while thinking is off.
+        // A server that sent an effort list gets `none` as well (module
+        // doc): it hands it to a template that rendered with it and may read
+        // nothing else, and for any other it takes its own default level
+        // out, which Qwen4's template raises on beside the kwarg.
         thinking = Some(false);
+        if off_as_none {
+            body.insert("reasoning_effort".into(), json!("none"));
+        }
     } else {
         if let Some(e) = &c.effort {
             body.insert("reasoning_effort".into(), json!(e));
@@ -111,11 +150,17 @@ fn apply_reasoning(body: &mut Map<String, Value>, ir: &ChatRequest, c: &Reasonin
 /// Today's rule, which only ever touched this one name. A client's own
 /// `reasoning_budget_tokens` is still left alone when no budget is resolved,
 /// as before I3.
-fn reconcile_reasoning_passthrough(body: &mut Map<String, Value>, c: &ReasoningControl) {
+fn reconcile_reasoning_passthrough(
+    body: &mut Map<String, Value>,
+    c: &ReasoningControl,
+    off_as_none: bool,
+) {
     // Thinking is off by template kwarg alone; a level that rode in through
     // passthrough would be handed to a template that must not see one (and,
-    // on Qwen3.8, would raise).
-    if c.enabled == Some(false) {
+    // on Qwen3.8, would raise). Where the server reads `none` by its
+    // effort list, `apply_reasoning` wrote that before the loop, which
+    // fills only absent keys: it stands.
+    if c.enabled == Some(false) && !off_as_none {
         body.remove("reasoning_effort");
     }
     if c.budget_tokens.is_none() {

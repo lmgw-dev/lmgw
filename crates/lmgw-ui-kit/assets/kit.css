@@ -31,7 +31,7 @@
   --border-strong: #464a50;
   --text: #e9ebee;
   --text-2: #a6acb3;
-  --text-3: #737a82;
+  --text-3: #8f969f;
   --accent: #3daee9;       /* interactive accent: links, suggested, focus, switches */
   --accent-hi: #5cbdf2;
   --accent-ink: #08131c;   /* text on accent fills */
@@ -42,9 +42,11 @@
   --ok-bg: rgba(76,194,107,.14);
   --err: #f0625a;
   --err-bg: rgba(240,98,90,.14);
+  /* each hue's ink for text: chip and badge words, counts, an error's words
+     (fills, dots and edges keep the hue itself) */
+  --ok-text: var(--ok); --amber-text: var(--amber); --err-text: #f47c74;
+  --accent-text: var(--accent-hi);
   /* the mockup's roles */
-  --warn: var(--amber);
-  --accent-soft: var(--accent-bg);
   --hover: rgba(255,255,255,.055);
   --select: rgba(255,255,255,.10);
   --divider: rgba(255,255,255,.07);
@@ -53,13 +55,17 @@
   --ctl-hover: rgba(255,255,255,.13);
   --ctl-on: rgba(255,255,255,.16);  /* the picked part of a toggle group */
   --field: rgba(255,255,255,.07);
-  --focus: rgba(61,174,233,.55);
+  --focus: rgba(61,174,233,.75);
   --popover: var(--surface-hi);
   --well: #191b1e;         /* code, logs, previews: sunk below the card */
   --pop-shadow: 0 0 0 1px rgba(0,0,0,.6), 0 10px 30px rgba(0,0,0,.45);
   --toast: #3a3d42;
   --toast-ink: #f1f3f5;
+  /* the toast is dark in both themes: its kinds take the dark theme's hues */
+  --toast-ok: #4cc26b; --toast-warn: #e8a33d; --toast-err: #f0625a;
+  --toast-tint: rgba(255,255,255,.08); --toast-tint-hi: rgba(255,255,255,.16);
   --knob: #ffffff;         /* a switch's knob */
+  --ctl-ring: #6f757d;     /* the edge of an off switch, an empty box */
   --shadow: 0 0 0 1px rgba(0,0,0,.5), 0 6px 24px rgba(0,0,0,.35);
   --card-shadow: none;
   /* type: Adwaita Sans for the interface, Adwaita Mono for code and data
@@ -72,7 +78,7 @@
   --r-box: 12px;           /* cards, boxed groups, popovers */
   --head-h: 48px;          /* every header bar */
   /* syntax tokens (highlight.js), tuned to the palette above */
-  --code-cmt: #737a82; --code-key: #6cbcf2; --code-tag: #e5786e;
+  --code-cmt: #8f969f; --code-key: #6cbcf2; --code-tag: #e5786e;
   --code-attr: #94bee8; --code-str: #94c87e; --code-num: #e8a33d;
   --code-fn: #94bee8; --code-type: #58c4be; --code-meta: #a6acb3;
   /* chart tokens (usage-analytics design §6.3). Six categorical slots in a
@@ -97,7 +103,7 @@
   --border-strong: #c9cdd2;
   --text: #1f2328;
   --text-2: #5e6670;
-  --text-3: #8a929b;
+  --text-3: #6b737b;
   --accent: #2b7bc0;
   --accent-hi: #1067ab;
   --accent-ink: #ffffff;
@@ -108,15 +114,17 @@
   --ok-bg: rgba(31,138,67,.12);
   --err: #c63b32;
   --err-bg: rgba(198,59,50,.10);
+  --ok-text: #18773a; --amber-text: #944e00; --err-text: #b0342c; --accent-text: #1067ab;
   --hover: rgba(0,0,0,.04);
   --select: rgba(0,0,0,.075);
   --divider: rgba(0,0,0,.08);
   --card-line: rgba(0,0,0,.09);
   --ctl: rgba(0,0,0,.06);
-  --ctl-hover: rgba(0,0,0,.10);
+  --ctl-hover: rgba(0,0,0,.15);
   --ctl-on: #ffffff;
-  --field: rgba(0,0,0,.055);
-  --focus: rgba(43,123,192,.5);
+  --field: rgba(0,0,0,.085);
+  --focus: #2b7bc0;
+  --ctl-ring: #8c939b;
   --popover: #ffffff;
   --well: #f0f1f3;
   --pop-shadow: 0 0 0 1px rgba(0,0,0,.10), 0 10px 30px rgba(20,30,40,.18);
@@ -124,7 +132,7 @@
   --toast-ink: #f1f3f5;
   --shadow: 0 0 0 1px rgba(0,0,0,.08), 0 6px 20px rgba(20,30,40,.14);
   --card-shadow: 0 1px 2px rgba(0,0,0,.04);
-  --code-cmt: #8a929b; --code-key: #2b7bc0; --code-tag: #c63b32;
+  --code-cmt: #6b737b; --code-key: #2b7bc0; --code-tag: #c63b32;
   --code-attr: #33608D; --code-str: #3E7A35; --code-num: #935108;
   --code-fn: #33608D; --code-type: #0E6F74; --code-meta: #5e6670;
   /* light is *selected*, not flipped: its own validated steps */
@@ -144,9 +152,34 @@
    transcript, and .density-dense on an element resets a dense island inside
    an airy one. */
 :root, .density-dense { --ctl-h: 32px; --fs: 13.5px; --fs-sm: 12.5px; --pad: 12px; --gap: 8px;
-                 --card-r: var(--r-box); --row-h: 36px; }
+                 --card-r: var(--r-box); --row-h: 36px;
+                 --fs-xs: 11.5px; --fs-row: 14px; --fs-title: 15px; --fs-hero: 20px;
+                 --fs-figure: 26px; }
 .density-airy  { --ctl-h: 36px; --fs: 14px; --fs-sm: 13px; --pad: 18px; --gap: 14px;
-                 --card-r: 14px; --row-h: 48px; }
+                 --card-r: 14px; --row-h: 48px;
+                 --fs-xs: 12px; --fs-row: 14.5px; --fs-title: 15.5px; --fs-hero: 20.5px;
+                 --fs-figure: 26.5px; }
+/* The type scale, one size per role (airy is half a pixel up throughout):
+     --fs-xs     11.5  badges, captions, wire names, counts (the smallest
+                       tier of the scale)
+     --fs-sm     12.5  secondary lines, descriptions, monospace values
+     --fs        13.5  the interface: fields, buttons, menus, table text
+     --fs-row    14    a row's title, body text
+     --fs-title  15    a dialog's or a group's title
+     --fs-hero   20    a record's name in its hero
+     --fs-figure 26    a figure on a stat tile
+   and three sizes that do not step with the density:
+     --fs-mini   12    small controls' text (.seg.sm), secondary lines
+     --fs-2xs    11    tags, marks, chart labels
+     --fs-3xs    10    the smallest marks (a chip's ✕, a kind tag) */
+:root { --fs-mini: 12px; --fs-2xs: 11px; --fs-3xs: 10px; }
+
+/* ---------- focus ----------
+   Anything that takes the keyboard's focus shows the app's ring, not the
+   engine's own 1px one; :where() keeps this at no specificity, so every
+   control's own ring rule below (and in the host) still wins. */
+:where(a, summary, button, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 1px; }
 
 
 /* ---------- icons (widgets/icon.rs) ----------
@@ -161,6 +194,12 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 .icon-btn:active:not(:disabled), .icon-btn[aria-expanded="true"] { background: var(--select); }
 .icon-btn:disabled { opacity: .4; cursor: default; }
 svg.i.menu-btn-ico, .btn svg.i.menu-btn-ico { width: 12px; height: 12px; margin-right: -2px; }
+/* A 12px icon: the 24-unit strokes would thin to a hairline at half size, so
+   the small ones draw a heavier stroke. `sm` is the size class; the rest are
+   the 12px icons whose own rule sets the size. */
+svg.i.sm { width: 12px; height: 12px; }
+svg.i:is(.sm, .menu-btn-ico, .lrow-state-ico), .folder-chev svg.i {
+  stroke-width: 2.2; }
 svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
 .icon-btn.sm { width: 28px; height: 28px; border-radius: 7px; }
 .icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -174,17 +213,19 @@ svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
 /* A two-step destructive action (ConfirmButton). The armed pair replaces the
    button in place, so a nowrap actions cell simply grows by it. */
 .confirm { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+/* what it confirmed runs: the button keeps the focus and looks disabled */
+.confirm > .btn[aria-busy="true"] { opacity: .5; cursor: default; }
 
 /* ---------- forms (widgets/form.rs) ----------
    A field says it is changed (the accent dot after its label, the dirty
    mark of every row) and why it is wrong, inline. */
 .field-unit { color: var(--text-3); font-weight: 400; }
 .field-unit::before { content: " · "; }
-.field.dirty > label::after, .check-line.dirty::after, .prow.dirty .prow-title::after {
+.field.dirty > label::after, .prow.dirty .prow-title::after {
   content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent); margin-left: 7px; vertical-align: middle; }
 .field.invalid :is(.input, .select-btn) { border-color: var(--err); }
-.field-err { margin-top: 4px; font-size: 11.5px; color: var(--err); }
+.field-err { margin-top: 4px; font-size: var(--fs-xs); color: var(--err-text); }
 /* A stored value nothing judges (Settings): amber, dashed — not the dirty
    rule, and it blocks nothing. */
 .field.warned :is(.input, .select-btn) { border-color: var(--amber); border-style: dashed; }
@@ -195,11 +236,11 @@ svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
 .save-bar.dirty .save-state b { color: var(--accent); font-weight: 600; }
 .save-bar .save-state { color: var(--text-2); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; min-width: 0; }
-.save-invalid, .save-err { color: var(--err); }
+.save-invalid, .save-err { color: var(--err-text); }
 .save-err { min-width: 0; max-width: 60ch; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 /* An explanation folded to its first sentence. */
-.explain { font-size: 12px; color: var(--text-2); margin-top: 6px; }
+.explain { font-size: var(--fs-mini); color: var(--text-2); margin-top: 6px; }
 .explain > summary { cursor: pointer; list-style: none; line-height: 1.45; padding-left: 18px; }
 .explain > summary::-webkit-details-marker { display: none; }
 .explain > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px;
@@ -217,12 +258,15 @@ svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
 .sec.closed > .sec-head { margin-bottom: 0; }
 .sec-toggle { display: inline-flex; align-items: center; gap: 6px; border: 0;
   background: none; padding: 0 0 0 2px; cursor: pointer; color: var(--text);
-  font: 600 13px var(--sans); white-space: nowrap; flex: none; }
+  font: 600 13px var(--sans); white-space: nowrap; flex: none; min-height: 24px; }
+/* The title is a heading around its toggle (widgets/section.rs), drawn as
+   the toggle alone. */
+.sec-h { display: flex; flex: none; min-width: 0; margin: 0; font: inherit; }
 .sec-toggle:hover:not(:disabled) { color: var(--text); }
 .sec-toggle:hover:not(:disabled) .caret-icon { color: var(--text); }
 .sec-toggle:disabled { cursor: default; }
 .sec-toggle:focus-visible {
-  outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  outline: 2px solid var(--focus); outline-offset: 0; border-radius: 4px; }
 /* One disclosure marker: a chevron-right drawn by a mask (the markup keeps its
    "▸" text, as .select-arrow keeps "▾"), pointing down when open. */
 :root { --chev-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E"); }
@@ -235,7 +279,14 @@ svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
   mask: var(--chev-mask) center / contain no-repeat; }
 :is(.explain, .mc-fold, .cat-fam, .cat-opts, .chat-gpu-setup-said, .req-card, .lab-details,
     .mf-fold, .chain-json, .wiz-err, .login-fold, .snippets, .bk-pull-log, .vl-prov,
-    .dl-rel-table, .pf-part, .voice-timing, .kb-ctx, .fs-fold) > summary { list-style: none; }
+    .dl-rel-table, .pf-part, .voice-timing, .kb-ctx, .fs-fold) > summary { list-style: none;
+  position: relative; }
+/* A one-line summary is 17px; its hit box reaches 4px above and below it,
+   so it is 24px without moving anything. */
+:is(.explain, .mc-fold, .cat-fam, .cat-opts, .chat-gpu-setup-said, .req-card, .lab-details,
+    .mf-fold, .chain-json, .wiz-err, .login-fold, .snippets, .bk-pull-log, .vl-prov,
+    .dl-rel-table, .pf-part, .voice-timing, .kb-ctx, .fs-fold) > summary::after {
+  content: ""; position: absolute; inset: -4px 0; }
 :is(.explain, .mc-fold, .cat-fam, .cat-opts, .chat-gpu-setup-said, .req-card, .lab-details,
     .mf-fold, .chain-json, .wiz-err, .login-fold, .snippets, .bk-pull-log, .vl-prov,
     .dl-rel-table, .pf-part, .voice-timing, .kb-ctx, .fs-fold) > summary::-webkit-details-marker {
@@ -262,7 +313,9 @@ svg.i.menu-btn-lead, .btn svg.i.menu-btn-lead { margin-left: -2px; }
 .sec:not(.closed) > .sec-head .caret-icon { transform: rotate(90deg); }
 .sec-head .count { margin-left: 0; }
 .sec-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--text-3); font-size: var(--fs-sm); }
+  white-space: nowrap; color: var(--text-3); font-size: var(--fs-sm);
+  /* room for a link's ring inside the clip, the text where it was */
+  padding: 3px; margin: -3px; }
 .sec-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px;
   align-items: center; justify-content: flex-end; }
 
@@ -285,27 +338,26 @@ body:has(.page-foot) .toast-host { bottom: max(64px, var(--toast-bottom, 0px)); 
 body:has(.save-toast.show) .toast-host { bottom: max(76px, var(--toast-bottom, 0px)); }
 /* --toast-shift moves the host beside an app's sidebar; the app sets it. */
 .toast-clear { align-self: center; border: 0; border-radius: 999px;
-  background: var(--toast); color: var(--toast-ink); font: 500 12px var(--sans);
+  background: var(--toast); color: var(--toast-ink); font: 500 var(--fs-mini) var(--sans);
   padding: 4px 12px; cursor: pointer; box-shadow: 0 6px 24px rgba(0,0,0,.3); opacity: .9; }
 .toast-clear:hover { opacity: 1; }
 .toast { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 16px;
   min-height: 40px; border-radius: 20px; background: var(--toast); color: var(--toast-ink);
-  box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13.5px; line-height: 1.35; }
+  box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: var(--fs); line-height: 1.35; }
 .toast::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
-  background: #4cc26b; }
+  background: var(--toast-ok); }
 /* A message wraps inside the host's width, however long its words: a 64-hex
    ID or a path must not widen the toast past the host, which would then
    scroll sideways and cut the message's start off. `anywhere` (unlike
    `break-word`) also lowers the text's min-content width, which is what lets
    the flex item shrink at all. */
 .toast { overflow-wrap: anywhere; }
-/* The toast is dark in both themes: the kinds take the dark theme's hues. */
-.toast.warn::before { background: #e8a33d; }
-.toast.err::before { background: #f0625a; }
+.toast.warn::before { background: var(--toast-warn); }
+.toast.err::before { background: var(--toast-err); }
 .toast-x { flex: none; width: 26px; height: 26px; margin-left: auto; padding: 0; border: 0;
-  border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.08);
+  border-radius: 50%; display: grid; place-items: center; background: var(--toast-tint);
   color: var(--toast-ink); cursor: pointer; }
-.toast-x:hover { background: rgba(255,255,255,.16); }
+.toast-x:hover { background: var(--toast-tint-hi); }
 .toast-x svg.i { width: 12px; height: 12px; stroke-width: 2.2; }
 
 .copy-btn { color: var(--text-3); margin-block: -4px; }
@@ -336,9 +388,12 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .modal-panel.wide:has(> .modal-body.fill), .modal-panel.full { height: calc(100vh - 32px); }
 .modal-head { flex: none; display: flex; align-items: center; justify-content: space-between;
   gap: 10px; min-height: var(--head-h); padding: 6px 8px 6px 18px; }
-.modal-head h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.modal-head h2 { font-size: var(--fs-title); font-weight: 600; margin: 0; }
 .modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px 18px 16px; }
 .modal-body > .pref-group:last-child { margin-bottom: 0; }
+/* The delete question: a long name without spaces wraps rather than
+   scrolling the dialog sideways. */
+.confirm-q { overflow-wrap: anywhere; }
 /* fill: the body holds one flexing pane (a fill-pane, a preview frame) */
 .modal-body.fill { overflow: hidden; display: flex; flex-direction: column; }
 .modal-body.fill > :not(.fill-pane) { flex: none; }
@@ -346,12 +401,25 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
   flex-wrap: wrap; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--divider); }
 /* destructive actions sit apart, at the far left */
 .modal-foot .foot-danger { margin-right: auto; display: inline-flex; gap: 8px; }
+/* A guarded dialog with unsaved input says so at the start of its foot,
+   after a destructive action set apart there, with a changed row's dot; on a
+   narrow foot the buttons wrap under it rather than squeeze. */
+.modal-foot .foot-danger { order: -2; }
+.foot-dirty { order: -1; margin-right: auto; display: inline-flex; align-items: center;
+  gap: 7px; font-size: var(--fs-sm); color: var(--text-2); }
+.foot-dirty::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); }
+.modal-foot:has(> .foot-dirty) .foot-danger { margin-right: 0; }
 /* a ModalFooter rendered outside any modal: a plain right-aligned row */
 .modal-foot.inline { border-top: 0; padding: 14px 0 0; }
+/* A foot button busy with its own press ("Deleting…", "Saving…") keeps the
+   focus: it is aria-disabled, not disabled, and looks as a disabled one. */
+.modal-foot .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.modal-foot .btn:is(.primary, .suggested)[aria-disabled="true"] { background: var(--ctl); color: var(--text); }
 /* Unsaved input and a close request: asked in place, under the title. */
 .modal-ask { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 18px 8px;
   padding: 6px 8px 6px 12px; border: 1px solid var(--amber); border-radius: 10px;
-  background: var(--amber-bg); color: var(--amber); font-size: var(--fs-sm, 12px);
+  background: var(--amber-bg); color: var(--amber-text); font-size: var(--fs-sm);
   font-weight: 500; }
 .modal-ask .spacer { flex: 1; }
 /* Errors raised while the modal is up, repeated above its foot: the toast
@@ -359,13 +427,59 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .modal-errs { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 18px 0; }
 .modal-err { display: flex; align-items: center; gap: 10px; padding: 7px 10px;
   border: 1px solid var(--err); border-radius: 10px; background: var(--err-bg);
-  color: var(--err); font-size: 13px; }
+  color: var(--err-text); font-size: 13px; }
 .modal-err .toast-x { margin-left: auto; }
-.preview-frame { flex: 1; width: 100%; border: 1px solid var(--border);
-  border-radius: 8px; background: #fff; }
-.preview-lang { align-self: flex-start; font-size: 10px; letter-spacing: .06em;
-  text-transform: uppercase; color: var(--text-3); border: 1px solid var(--border);
-  border-radius: 999px; padding: 1px 8px; margin: 0 0 8px; }
+.preview-frame { flex: 1; width: 100%; border: 0; box-shadow: 0 0 0 1px var(--card-line);
+  border-radius: var(--r-item); background: #fff; }
+.preview-lang { align-self: flex-start; font-size: var(--fs-xs); color: var(--text-3); border: 0;
+  box-shadow: 0 0 0 1px var(--card-line); border-radius: var(--r-item); padding: 1px 8px;
+  margin: 0 0 8px; }
+
+/* ---------- a failed read (widgets/load_error.rs LoadError) ----------
+   The neutral notice box with a red icon leading it, never a tint; the same
+   values as the dashboard's `.notice.err`, so a host without its stylesheet
+   draws it the same. Retry sits at the end of the line. */
+.load-error { position: relative; display: flex; align-items: center; gap: 10px;
+  border: 0; border-radius: var(--r-box); background: var(--surface);
+  box-shadow: 0 0 0 1px var(--card-line), var(--card-shadow);
+  padding: 10px 14px 10px 38px; font-size: var(--fs-sm); line-height: 1.55;
+  color: var(--err-text); white-space: pre-wrap; word-break: break-word; }
+.load-error::before { content: ""; position: absolute; left: 13px; top: 12px;
+  width: 16px; height: 16px; background: currentColor; color: var(--err);
+  -webkit-mask: var(--err-mask) center / contain no-repeat;
+  mask: var(--err-mask) center / contain no-repeat; }
+.load-error-text { flex: 1 1 auto; min-width: 0; }
+.load-error-stale { display: block; color: var(--text-2); }
+.load-error > .btn { flex: none; }
+
+/* ---------- loading line (widgets/loading.rs Loading) ----------
+   Quiet words, no spinner. Hidden for its first 200 ms, so a fast answer
+   never shows it: by visibility, never opacity (WebKitGTK blanks an element
+   one frame after an opacity change ends). */
+.loading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 12px 16px; font-size: var(--fs); color: var(--text-3);
+  visibility: hidden; animation: loading-show 0s linear .2s forwards; }
+@keyframes loading-show { to { visibility: visible; } }
+/* a pane's only content: in its middle */
+.loading.center { margin: auto; justify-content: center; text-align: center; }
+.loading:focus { outline: none; }
+/* inside a line that has its own padding and size (a list's empty line, a
+   field's hint) it is that line's words */
+:is(.pop-empty, .field-hint, .mcp-tools) > .loading { padding: 0; font-size: inherit; }
+
+/* ---------- status page (widgets/status_page.rs StatusPage) ----------
+   A whole pane with nothing to show: the accent tile, a title, a sentence and
+   the ways on, centred in what the pane has left. */
+.status-page { margin: auto; display: flex; flex-direction: column; align-items: center;
+  gap: 12px; padding: 32px 24px; text-align: center; }
+.sp-tile { width: 48px; height: 48px; flex: none; border-radius: var(--r-box);
+  display: grid; place-items: center; background: var(--accent-bg); color: var(--accent); }
+.sp-tile svg.i { width: 24px; height: 24px; }
+.status-page .sp-title { margin: 0; font-size: var(--fs-hero); font-weight: 600;
+  line-height: 1.25; color: var(--text); overflow-wrap: anywhere; }
+.status-page .sp-text { margin: 0; max-width: 46ch; font-size: var(--fs-row);
+  line-height: 1.45; color: var(--text-2); text-wrap: balance; }
+.sp-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 /* ---------- popover (widgets/popover.rs) ----------
    A panel in the top layer, placed from its anchor's rectangle by the widget
@@ -375,7 +489,7 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .pop { position: fixed; inset: auto; margin: 0; padding: 6px; overflow: hidden;
   display: flex; flex-direction: column; background: var(--popover);
   color: var(--text); border: 0; border-radius: var(--r-box);
-  box-shadow: var(--pop-shadow); font: 400 var(--fs, 13.5px) var(--sans);
+  box-shadow: var(--pop-shadow); font: 400 var(--fs) var(--sans);
   /* It inherits from where it sits in the DOM (an actions cell is right-
      aligned, an eyebrow uppercase), not from where it is drawn. */
   text-align: left; text-transform: none; letter-spacing: normal;
@@ -387,8 +501,8 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
   display: flex; flex-direction: column; }
 .pop-filter { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 2px 6px; }
 .pop-filter .input { flex: 1; height: 30px; }
-.pop-count { font: 500 11px var(--mono); color: var(--text-3); white-space: nowrap; }
-.pop-empty { padding: 8px 10px; color: var(--text-3); font-size: var(--fs-sm, 12px); }
+.pop-count { font: 500 var(--fs-xs) var(--mono); color: var(--text-3); white-space: nowrap; }
+.pop-empty { padding: 8px 10px; color: var(--text-3); font-size: var(--fs-sm); }
 
 /* custom select (WebKitGTK can't style native popups) */
 .select { position: relative; display: inline-block; }
@@ -417,7 +531,7 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .mp-val { display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono); font-size: var(--fs-sm); }
-.mp-src { flex: none; font: 500 10.5px var(--mono); color: var(--text-3); white-space: nowrap; }
+.mp-src { flex: none; font: 500 var(--fs-xs) var(--mono); color: var(--text-3); white-space: nowrap; }
 /* The alias wins the room (a long alias was clipped
    beside its source label in a narrow Settings column): the source label gives way first,
    ellipsized to nothing in a narrow box, and the name is cut only when it
@@ -427,7 +541,7 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 /* an empty picker says "pick a model" in the text face, not as a model id */
 .model-picker .mp-btn > .mp-val.mp-empty { font-family: var(--sans); font-size: inherit; }
 .mp-btn > .mp-src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.mp-src.warn { color: var(--amber); }
+.mp-src.warn { color: var(--amber-text); }
 /* the source's identity swatch, the model-chip convention */
 .mp-dot { flex: none; width: 8px; height: 8px; border-radius: 3px;
   background: oklch(0.68 0.14 var(--hue)); }
@@ -436,17 +550,19 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .mp { gap: 0; }
 .mp-top { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 6px;
   border-bottom: 1px solid var(--divider); }
-.mp-q { width: 100%; height: 32px; }
+.mp-q { width: 100%; height: var(--ctl-h); }
 .mp-facets { display: flex; flex-wrap: wrap; gap: 4px; }
 .mp-facets .facet { height: 22px; padding: 0 8px; }
-.mp-count { font: 500 11px var(--mono); color: var(--text-3); }
-.mp-count .mp-err { color: var(--err); }
-.mp-count .link-btn { font: 500 11px var(--mono); color: var(--accent); }
-.mp-list { padding: 4px; }
-/* group heads stay at the top of the list while their rows scroll under */
+.mp-count { font: 500 var(--fs-xs) var(--mono); color: var(--text-3); }
+.mp-count .mp-err { color: var(--err-text); }
+.mp-count .link-btn { font: 500 var(--fs-xs) var(--mono); color: var(--accent); }
+.mp-list { padding: 4px; --mp-none-h: 40px; }
+/* group heads stay at the top of the list while their rows scroll under,
+   below the empty choice where the list has one */
 .mp-head { flex: none; position: sticky; top: -4px; z-index: 1; display: flex;
   align-items: center; gap: 6px; padding: 8px 8px 4px; margin: 0 -4px; cursor: pointer;
-  background: var(--popover); color: var(--text-3); font: 600 12px var(--sans); }
+  background: var(--popover); color: var(--text-3); font: 600 var(--fs-mini) var(--sans); }
+.mp-list.mp-has-none > .mp-head { top: calc(var(--mp-none-h) - 4px); }
 .mp-head:hover, .mp-head.active { color: var(--text); }
 .mp-head[aria-expanded="true"] .caret-icon { transform: rotate(90deg); }
 .mp-head .count { margin-left: 0; letter-spacing: 0; text-transform: none; }
@@ -460,14 +576,32 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .mp-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono); font-size: var(--fs-sm); color: var(--text); }
 .mp-meta { flex: none; display: inline-flex; align-items: center; gap: 6px;
-  font: 400 11px var(--mono); color: var(--text-3); }
+  font: 400 var(--fs-xs) var(--mono); color: var(--text-3); }
 .mp-badge { padding: 0 4px; border: 1px solid transparent; background: var(--ctl); border-radius: 4px;
-  font-size: 10px; line-height: 14px; }
+  font-size: var(--fs-xs); line-height: 14px; }
 .mp-ctx { min-width: 4ch; text-align: right; }
 .mp-price { color: var(--text-2); }
 .mp-custom { color: var(--text-2); }
 /* the typed text sits between its quotes, not pushed to the far edge */
 .mp-custom .mp-id { flex: 0 1 auto; }
+/* The empty choice ("No fallback", "Off", "inherit"): an action, not a
+   model. The first row, in the quiet colour of the other rows that are no
+   model, in the interface's face, a line under it. It stays at the top of
+   the list however far it scrolls (a list opened on a model far down still
+   shows it): opaque across the list's padding, so no row shows through
+   above or beside it, its highlight drawn inside it. */
+.mp-row.mp-none { position: sticky; top: -4px; z-index: 2; height: var(--mp-none-h);
+  margin: -4px -4px 0; padding: 4px 12px 6px; border-radius: 0;
+  background: var(--popover); color: var(--text-2); }
+.mp-row.mp-none::before { content: ""; position: absolute; inset: 4px 4px 6px;
+  border-radius: 7px; z-index: -1; pointer-events: none; }
+.mp-row.mp-none.active, .mp-row.mp-none.sel { background: var(--popover); }
+.mp-row.mp-none.active::before { background: var(--hover); }
+.mp-row.mp-none.sel::before { background: var(--select); }
+.mp-row.mp-none::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0;
+  border-bottom: 1px solid var(--divider); pointer-events: none; }
+.mp-none-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-row.mp-none.sel { font-weight: 600; }
 
 /* ---------- split pane (widgets/split.rs) ----------
    A side panel beside a main pane. Its width is the one dragged on its
@@ -491,7 +625,7 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .dock-head { flex: none; display: flex; align-items: center; gap: 6px; height: 38px;
   padding: 0 4px 0 14px; }
 .dock-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: 600 12.5px var(--sans); color: var(--text-2); }
+  font: 600 var(--fs-sm) var(--sans); color: var(--text-2); }
 .dock-head .count { margin-left: 0; }
 .dock-fold { margin-left: auto; flex: none; width: 28px; height: 28px; border: 0;
   border-radius: 7px; background: none; color: var(--text-2); cursor: pointer;
@@ -502,7 +636,9 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .dock-actions + .dock-fold { margin-left: 0; }
 /* Rows ellipsize rather than widen the panel; hidden is the guard for a
    rounding pixel, which the app's classic scrollbars would show as a bar. */
-.dock-body { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.dock-body { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  /* a control the focus scrolls into view stops short of the edge by its ring */
+  scroll-padding-block: 4px; }
 /* The handle on the open panel's inner edge: the border is its line, lit in
    the accent on hover, focus and drag. Its 8px hit area lies over the
    border and away from the scrollbar beside it — into the main pane for a
@@ -528,8 +664,10 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .dock.resizing iframe { pointer-events: none; }
 .dock-rail { flex: none; width: 28px; display: flex; flex-direction: column;
   align-items: center; gap: 8px; padding: 8px 0; border: 0; background: var(--bg1);
-  color: var(--text-2); cursor: pointer; font: 600 12px var(--sans); }
+  color: var(--text-2); cursor: pointer; font: 600 var(--fs-mini) var(--sans); }
 .dock-rail:hover, .dock-rail[aria-expanded="true"] { color: var(--text); background: var(--hover); }
+/* the rail runs the pane's full height at its edge: its ring is drawn inside */
+.dock-rail:focus-visible { outline-offset: -2px; }
 .dock-glyph { display: grid; place-items: center; color: var(--text-3); }
 .dock-fold svg.i, .dock-glyph svg.i { width: 16px; height: 16px; }
 .dock-rail-label, .dock-rail .count { writing-mode: vertical-rl; white-space: nowrap; }
@@ -551,22 +689,24 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .mcp-pick { padding: 3px 0; }
 /* a checkbox row, not a field's block label */
 .mcp-pick label.row { display: flex; margin-bottom: 0; }
-.mcp-pick .mono { font-size: 12.5px; }
+.mcp-pick .mono { font-size: var(--fs-sm); }
 .mcp-tools { display: flex; flex-wrap: wrap; gap: 4px 14px;
   margin: 2px 0 6px 22px; }
 /* A source's approval rule, under its row. */
 .mcp-approval { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
-  margin: 2px 0 2px 22px; font-size: 12px; }
+  margin: 2px 0 2px 22px; font-size: var(--fs-mini); }
 .tool-pick { display: inline-flex; align-items: center; gap: 6px; }
-.tool-pick .ask-tick { font-size: 11.5px; }
-/* A small segmented switch (the approval rule's; the Chat's PDF Text | Pages). */
-.seg-mini { display: inline-flex; border: 0; border-radius: 6px; background: var(--ctl);
-  padding: 1px; gap: 1px; overflow: hidden; flex: none; }
-.seg-mini .seg-btn { border: 0; background: none; color: var(--text-2); font-size: 11px;
-  padding: 0 7px; height: 18px; cursor: pointer; }
-.seg-mini .seg-btn { border-radius: 5px; }
-.seg-mini .seg-btn:hover { color: var(--text); }
-.seg-mini .seg-btn.on { background: var(--ctl-on); color: var(--text); }
+.tool-pick .ask-tick { font-size: var(--fs-xs); }
+/* The small toggle group (the approval rule's `.seg.sm`; the Chat's PDF
+   Text | Pages, still `.seg-mini`): the dashboard's `.seg.sm`, drawn here too
+   for a host without the dashboard's sheet. */
+:is(.seg.sm, .seg-mini) { display: inline-flex; border: 0; border-radius: 7px; background: var(--ctl);
+  padding: 2px; gap: 2px; overflow: hidden; flex: none; }
+:is(.seg.sm, .seg-mini) .seg-btn { border: 0; background: none; color: var(--text-2); font: 500 var(--fs-mini) var(--sans);
+  padding: 0 8px; height: 20px; cursor: pointer; border-radius: 6px; }
+:is(.seg.sm, .seg-mini) .seg-btn:hover:not([aria-pressed="true"], .on) { color: var(--text); background: var(--hover); }
+:is(.seg.sm, .seg-mini) .seg-btn:is([aria-pressed="true"], .on) { background: var(--ctl-on); color: var(--text);
+  box-shadow: 0 1px 2px rgba(0,0,0,.18); }
 
 
 /* Running text folded to its first --lines lines (widgets/clamp.rs). The
@@ -588,28 +728,41 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .pref-group { margin: 0 0 22px; break-inside: avoid; }
 .pref-head { display: flex; align-items: center; gap: 8px; margin: 0 0 7px 2px; min-height: 20px; }
 .pref-head h2 { font-size: 13px; font-weight: 600; margin: 0; }
-.pref-count { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.pref-count { font-size: var(--fs-mini); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .pref-suffix { margin-left: auto; display: inline-flex; gap: 6px; align-items: center; }
-.pref-desc { font-size: 12.5px; color: var(--text-2); margin: -3px 0 8px 2px; line-height: 1.45; }
+.pref-desc { font-size: var(--fs-sm); color: var(--text-2); margin: -3px 0 8px 2px; line-height: 1.45; }
 .boxed { background: var(--surface); border-radius: var(--r-box);
   box-shadow: 0 0 0 1px var(--card-line), var(--card-shadow); overflow: hidden; }
+/* The box clips its rows to its corners, so a ring drawn outside something
+   that reaches its edge would be cut: a row that is itself the action, a
+   list or a field that fills the box and a button in its corner draw the
+   ring inside. A control inside a padded row keeps its ring outside, where
+   it shows on an accent fill too. (overflow-clip-margin, which would let
+   them out, is not in WebKitGTK.) */
+.boxed > :is(a, button, summary, textarea, input, [tabindex]):focus-visible,
+.boxed :is(.prow.action, .mlist, .mc-head > .btn):focus-visible { outline-offset: -2px; }
 .prow { min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 8px 14px;
-  font-size: 14px; }
+  font-size: var(--fs-row); }
 .prow + .prow { border-top: 1px solid var(--divider); }
 .prow-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
-.prow-title { font-size: 14px; }
-.prow-sub { font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
+/* Text-bearing kit controls name their line height: `normal` comes out
+   0.4px apart in WebKitGTK and Chrome. These are Chrome's values. */
+.prow-title { font-size: var(--fs-row); line-height: calc(1em + 3px); }
+/* a title in the monospace face (Downloads' file names): that face's line is
+   a pixel taller */
+.prow-title.dl-name { line-height: calc(1em + 4px); }
+.prow-sub { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.4; max-width: 90ch; }
 /* a request field's wire name after the title (WireName): secondary detail */
-.prow-title .fname { font: normal 400 11px var(--mono); color: var(--text-3);
+.prow-title .fname { font: normal 400 var(--fs-xs) var(--mono); color: var(--text-3);
   overflow-wrap: break-word; }
 .prow-title i.fname { display: block; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 100%; }
 /* a block row's own controls fill it */
 .prow-block { flex: 1 1 100%; min-width: 0; }
 .prow-end { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.prow-value { flex: none; color: var(--text-2); font-size: 13.5px; max-width: 60%;
+.prow-value { flex: none; color: var(--text-2); font-size: var(--fs); max-width: 60%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.prow-value.mono { font-family: var(--mono); font-size: 12.5px; }
+.prow-value.mono { font-family: var(--mono); font-size: var(--fs-sm); }
 /* a sentence wraps to the right; ids and paths (mono) keep the one-line ellipsis */
 .prow-value:not(.mono) { white-space: normal; overflow-wrap: break-word; text-align: right; }
 .prow.action { cursor: pointer; }
@@ -618,7 +771,7 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .prow.action:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .prow.off { opacity: .55; cursor: default; }
 .prow.off:hover { background: none; }
-.prow.danger .prow-title { color: var(--err); }
+.prow.danger .prow-title { color: var(--err-text); }
 .prow-chevron { color: var(--text-3); }
 /* A dropdown in a row is flat until hovered (libadwaita's combo row). */
 .prow.combo .select-btn { background: none; max-width: 270px; }
@@ -634,38 +787,111 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
   transition: background-color .15s; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
   border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgba(0,0,0,.3);
-  transition: left .15s; }
+  transition: transform .15s; }
 .switch.on { background: var(--accent); }
-.switch.on::after { left: 21px; }
+/* off, the track alone would read as a field: an edge says it is a switch */
+.switch:not(.on) { box-shadow: inset 0 0 0 1px var(--ctl-ring); }
+.switch.on::after { transform: translateX(18px); }
 .switch:disabled { opacity: .5; cursor: default; }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
 
 /* the spin button: the field, its unit, − and + */
 .spin { display: flex; align-items: center; gap: 4px; flex: none; }
-.spin-field { width: 96px; height: 32px; border-radius: var(--r-item); border: 0;
+.spin-field { width: 96px; height: var(--ctl-h); border-radius: var(--r-item); border: 1px solid transparent;
+  box-sizing: border-box;
   background: var(--field); color: var(--text); text-align: right; padding: 0 10px;
-  font: 400 14px var(--sans); font-variant-numeric: tabular-nums; outline: none; }
+  font: 400 var(--fs) var(--sans); font-variant-numeric: tabular-nums; outline: none; }
 .spin-field:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
-.spin-unit { color: var(--text-3); font-size: 12.5px; min-width: 24px; }
+.spin-unit { color: var(--text-3); font-size: var(--fs-sm); min-width: 24px; }
 .spin-btn { width: 30px; height: 30px; flex: none; border: 0; padding: 0; border-radius: 50%;
   background: var(--ctl); color: var(--text); display: grid; place-items: center; cursor: pointer; }
 .spin-btn:hover:not(:disabled) { background: var(--ctl-hover); }
 .spin-btn:disabled { opacity: .4; cursor: default; }
 .spin-btn svg.i { width: 13px; height: 13px; stroke-width: 2.2; }
+/* A field or a picker a row does not let you change looks it, as a disabled
+   button does: dimmed, and no text cursor. */
+:is(.prow-entry, .prow-area, .spin-field):disabled { opacity: .5; cursor: default; }
+
+/* ---------- the engine's own controls, drawn by the kit ----------
+   WebKitGTK ignores accent-color and draws a range as a grey GTK slider and
+   a number field with a stepper that never hides, so the app window would
+   differ from a browser. A range is a thin track with the part before the
+   knob in the accent (its owner sets --p, that part as a percentage) and a
+   round knob; a number field is a plain field (its arrow keys still step). */
+input[type="range"] { -webkit-appearance: none; appearance: none; height: 16px; margin: 0;
+  padding: 0; background: none; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 999px;
+  background: linear-gradient(var(--accent) 0 0) 0 / var(--p, 0%) 100% no-repeat, var(--ctl-hover); }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 999px;
+  background: linear-gradient(var(--accent) 0 0) 0 / var(--p, 0%) 100% no-repeat, var(--ctl-hover); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%;
+  background: var(--knob); box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%;
+  background: var(--knob); box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+/* in light the white knob sits on a white row: it takes the control edge */
+[data-theme="light"] input[type="range"]::-webkit-slider-thumb {
+  box-shadow: 0 0 0 1px var(--ctl-ring), 0 1px 2px rgba(0,0,0,.2); }
+[data-theme="light"] input[type="range"]::-moz-range-thumb {
+  box-shadow: 0 0 0 1px var(--ctl-ring), 0 1px 2px rgba(0,0,0,.2); }
+input[type="range"]:disabled { opacity: .5; cursor: default; }
+input[type="range"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px;
+  border-radius: 999px; }
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* ---------- forced colours (a high-contrast theme) ----------
+   The engine replaces every background with the system's Canvas, so what is
+   drawn by a fill alone (a switch, a soft field, a checkbox, the picked row
+   or segment) gets an edge or an outline in the system's colours instead. */
+@media (forced-colors: active) {
+  .switch { forced-color-adjust: none; background: Canvas; border: 1px solid ButtonText;
+    box-shadow: none; }
+  .switch::after { top: 2px; left: 2px; background: ButtonText; box-shadow: none; }
+  .switch.on { background: Highlight; border-color: Highlight; }
+  .switch.on::after { background: HighlightText; }
+  :is(.input, .select-btn, .spin-field, .prow-entry, .prow-area, textarea, .msearch,
+    .thread-search, .composer, input[type="checkbox"], input[type="radio"]) {
+    border: 1px solid ButtonText; }
+  .composer textarea { border: 0; }
+  /* :root: the dashboard's box rule (border: 0) comes later at the same weight */
+  :root input:is([type="checkbox"], [type="radio"]) { border: 1px solid ButtonText; }
+  :is(input[type="checkbox"]:is(:checked, :indeterminate), input[type="radio"]:checked) {
+    forced-color-adjust: none; background: Highlight; border-color: Highlight; }
+  input[type="checkbox"]:checked::after { border-color: HighlightText; }
+  input[type="checkbox"]:indeterminate::after, input[type="radio"]:checked::after {
+    background: HighlightText; }
+  :is([aria-selected="true"], .lrow.sel, .thread-row.open, .seg-btn.active, .seg-btn.on,
+    .seg-btn[aria-pressed="true"], .seg-btn[aria-current="page"], .nav-item[aria-current="page"]) {
+    outline: 2px solid Highlight; outline-offset: -2px; }
+  .dot { forced-color-adjust: none; }
+  /* a range is a track and a knob drawn by fills: both in system colours */
+  input[type="range"] { forced-color-adjust: none; }
+  input[type="range"]::-webkit-slider-runnable-track {
+    background: linear-gradient(Highlight 0 0) 0 / var(--p, 0%) 100% no-repeat, GrayText; }
+  input[type="range"]::-moz-range-track {
+    background: linear-gradient(Highlight 0 0) 0 / var(--p, 0%) 100% no-repeat, GrayText; }
+  input[type="range"]::-webkit-slider-thumb { background: ButtonText; box-shadow: none; }
+  input[type="range"]::-moz-range-thumb { background: ButtonText; box-shadow: none; }
+}
 /* Typed text a row refuses: said under its title, the field outlined. A
    spin never moves what was typed to its bound. */
-.prow-err { font-size: 12px; color: var(--err); line-height: 1.4; overflow-wrap: anywhere; }
+.prow-err { font-size: var(--fs-mini); color: var(--err-text); line-height: 1.4; overflow-wrap: anywhere; }
 .spin-field.invalid, .prow.invalid :is(.prow-entry, .prow-area) {
   outline: 2px solid color-mix(in srgb, var(--err) 70%, transparent); outline-offset: -1px; }
-.spin-field::placeholder, .prow-entry::placeholder, .prow-area::placeholder { color: var(--text-3); }
+.spin-field::placeholder, .prow-entry::placeholder, .prow-area::placeholder { color: var(--text-2); }
 
 /* rows of typed text (widgets/prefs/entry.rs): the field at the row's end,
    or, `stack`, under the title across the row */
 .prow.entry .prow-end { flex: 1 1 200px; min-width: 0; max-width: 340px; justify-content: flex-end; }
-.prow-entry { flex: 1 1 auto; min-width: 0; width: 100%; height: 32px; border: 0;
+.prow-entry { flex: 1 1 auto; min-width: 0; width: 100%; height: var(--ctl-h);
+  border: 1px solid transparent; box-sizing: border-box;
   border-radius: var(--r-item); background: var(--field); color: var(--text);
-  padding: 0 10px; font: 400 14px var(--sans); outline: none; }
-.prow-entry.mono, .prow-area.mono { font: 400 12.5px var(--mono); }
+  padding: 0 10px; font: 400 var(--fs) var(--sans); outline: none; }
+.prow-entry.mono, .prow-area.mono { font: 400 var(--fs-sm) var(--mono); }
+/* on a sans field's baseline (as input.input.mono in the dashboard) */
+.prow-entry.mono { padding-top: 2px; }
 .prow-entry:focus, .prow-area:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 /* a row with a description wraps its field under the words when the row
    itself is narrow; wider rows keep one distribution, so the fields of a
@@ -679,11 +905,11 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .prow.stack { flex-wrap: wrap; row-gap: 8px; padding-block: 10px 12px; }
 .prow.stack > .prow-text { flex-basis: 100%; }
 .prow.stack > .prow-end { flex: 1 1 100%; max-width: none; }
-.prow-extra { flex-basis: 100%; font-size: 12.5px; color: var(--text-2); margin-top: -6px; }
+.prow-extra { flex-basis: 100%; font-size: var(--fs-sm); color: var(--text-2); margin-top: -6px; }
 .prow-extra.prow-after { margin-top: 0; }
 .prow-area { flex: 1 1 100%; min-height: 76px; resize: vertical; border: 0;
   border-radius: var(--r-item); background: var(--field); color: var(--text);
-  padding: 8px 10px; font: 400 13.5px/1.45 var(--sans); outline: none; }
+  padding: 8px 10px; font: 400 var(--fs)/1.45 var(--sans); outline: none; }
 
 /* ---------- state dots and the two-line list row ---------- */
 .dot { display: inline-block; width: 7px; height: 7px; flex: none; border-radius: 50%;
@@ -699,16 +925,17 @@ dialog.modal::backdrop { background: rgba(0,0,0,.4); }
 .lrow:hover { background: var(--hover); }
 .lrow.sel { background: var(--select); }
 /* The selection takes the accent's tint while its list has the focus. */
-:focus-within > .lrow.sel, .lrow.sel:focus-visible { background: var(--accent-soft); }
+:focus-within > .lrow.sel, .lrow.sel:focus-visible { background: var(--accent-bg); }
 .lrow-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
+  white-space: nowrap; line-height: calc(1em + 3px); }
 .lrow-name.quiet { color: var(--text-2); }
-.lrow-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+.lrow-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-mini);
   color: var(--text-2); white-space: nowrap; }
 svg.i.lrow-state-ico { width: 12px; height: 12px; }
 .lrow-state:empty { display: none; }
 .lrow-state-wrap { display: inline-flex; align-items: center; }
-.lrow-meta { grid-column: 1 / -1; font-size: 12.5px; color: var(--text-2); min-width: 0;
+.lrow-meta { grid-column: 1 / -1; font-size: var(--fs-sm); line-height: calc(1em + 2.5px);
+  color: var(--text-2); min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow.off :is(.lrow-name, .lrow-meta) { color: var(--text-3); }
 /* with an icon before the name, the icon spans both lines */
@@ -719,44 +946,81 @@ svg.i.lrow-state-ico { width: 12px; height: 12px; }
 .lrow.sel .lrow-ico { color: var(--text); }
 /* A list's group heading, sticky over its rows. */
 .list-head { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px;
-  padding: 12px 10px 5px; font-size: 12px; font-weight: 600; color: var(--text-3);
+  padding: 12px 10px 5px; font-size: var(--fs-mini); font-weight: 600; color: var(--text-3);
   background: inherit; }
 .list-head .n { font-weight: 400; }
 
 /* ---------- the save toast (widgets/prefs.rs SaveToast) ----------
    A dark pill at the bottom of its pane while something is unsaved; the
    pane positions it (position: relative on the pane). */
+/* Hidden, it slides down and only then goes (visibility, after the slide):
+   no opacity transition, which WebKitGTK blanks one frame after it ends. */
 .save-toast { position: absolute; left: 50%; bottom: 22px; z-index: 5;
-  transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
+  transform: translate(-50%, 16px); visibility: hidden; pointer-events: none;
   display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 18px;
   border-radius: 22px; width: max-content; max-width: calc(100% - 32px);
   background: var(--toast); color: var(--toast-ink);
-  box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13.5px; white-space: nowrap;
-  transition: transform .18s ease, opacity .18s ease; }
-.save-toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-.save-toast .btn { height: 30px; border-radius: 999px; background: rgba(255,255,255,.1);
+  box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: var(--fs); white-space: nowrap;
+  transition: transform .18s ease, visibility 0s linear .18s; }
+.save-toast.show { visibility: visible; transform: translate(-50%, 0); pointer-events: auto;
+  transition: transform .18s ease, visibility 0s; }
+.save-toast .btn { height: 30px; border-radius: 999px; background: var(--toast-tint);
   color: var(--toast-ink); }
-.save-toast .btn:hover:not(:disabled) { background: rgba(255,255,255,.17); }
+.save-toast .btn:hover:not(:disabled) { background: var(--toast-tint-hi); }
 .save-toast .btn.suggested { background: var(--accent); color: var(--accent-ink); }
 .save-toast-err { max-width: 60ch; white-space: normal; overflow-wrap: anywhere;
-  line-height: 1.3; padding: 3px 0; color: #f0625a; }
-@media (prefers-reduced-motion: reduce) { .save-toast { transition: none; } }
+  line-height: 1.3; padding: 3px 0; color: var(--toast-err); }
+/* A line that leads to what it is about ("2 fields to fix", a refusal about
+   one field; the save bar's too): its words as a button, underlined under
+   the pointer, cut with "…" where the pill runs out of room (its tooltip
+   holds the whole). */
+.save-link { min-width: 0; max-width: 100%; padding: 0; border: 0; background: none;
+  font: inherit; text-align: start; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save-link:hover { text-decoration: underline; }
+.save-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.save-toast-text:has(> .save-link) { display: inline-flex; min-width: 0; }
+.save-toast-text > .save-link { color: inherit; }
+@media (prefers-reduced-motion: reduce) { .save-toast, .save-toast.show { transition: none; } }
+
+/* ---------- toast anchor (widgets/toast_anchor.rs) ----------
+   Over a page's registered detail pane the stack stands centred on it, above
+   its save pill: the host sets where (--ta-x the pane's centre, --ta-b from
+   the window's bottom, --ta-w its widest), following the pane and the pill,
+   and the rule here wins over the lifts above (the doubled class and the
+   `html body` outrank `body:has(…) .toast-host`). No transition: it jumps
+   with the pane rather than sliding after it. */
+html body .toast-host.anchored.anchored { left: var(--ta-x); bottom: var(--ta-b);
+  max-width: var(--ta-w); }
 
 /* ---------- the detail flow ----------
    A detail page's groups in one column of 660px, or, in a pane wider than
    1000px, in two balanced columns (a container query on the scroller), so
-   a wide window shows more instead of a gutter. `.detail-hero` spans both. */
-.detail-scroll { container-type: inline-size; }
+   a wide window shows more instead of a gutter. `.detail-hero` spans both.
+   In the dashboard's page frame (`.page`) a short flow stays one column
+   there, 820px and centred: two columns would only set its groups side by
+   side. A flow is short when it holds one or two groups (a hero and one
+   group counting as one) and none of them is an embedded class editor
+   (`.embedded`: a whole form, the longest pages, spanning both columns and
+   laying itself out in the wide flow). Another host's flow (Kai's settings
+   window, whose groups are Sections in a wrapper of its own) keeps the two
+   columns. (:where keeps that rule as weak as `.detail-flow`, so a page's
+   own column rule wins.) */
+.detail-scroll { container-type: inline-size;
+  /* a control the focus scrolls into view stops short of the edge by its ring */
+  scroll-padding-block: 4px; }
 .detail-flow { max-width: 660px; margin: 0 auto; padding: 8px 28px 96px; }
 @container (min-width: 1000px) {
   .detail-flow { max-width: 1180px; columns: 2; column-gap: 28px; }
+  :where(.page) .detail-flow:where(:not(:has(> .pref-group ~ .pref-group ~ .pref-group, > .embedded))) {
+    max-width: 820px; columns: auto; }
   .detail-flow > .detail-hero { column-span: all; }
 }
 .detail-hero { display: flex; gap: 14px; align-items: flex-start; margin: 6px 0 22px; }
 .detail-hero .glyph { width: 44px; height: 44px; flex: none; border-radius: 11px;
-  display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+  display: grid; place-items: center; background: var(--accent-bg); color: var(--accent); }
 .detail-hero .glyph svg.i { width: 22px; height: 22px; }
-.detail-hero h1 { font-size: 20px; font-weight: 600; margin: 0 0 3px; line-height: 1.2;
+.detail-hero :is(h1, h2) { font-size: var(--fs-hero); font-weight: 600; margin: 0 0 3px; line-height: 1.2;
   overflow-wrap: anywhere; }
 .detail-hero .hero-text { min-width: 0; }
 .detail-hero .sub { color: var(--text-2); font-size: 13px; }
@@ -766,10 +1030,10 @@ svg.i.lrow-state-ico { width: 12px; height: 12px; }
    field-tone row; the browser's own controls are not used */
 .audio-player { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 520px;
   height: 36px; padding: 0 8px 0 2px; border-radius: var(--r-item); background: var(--field); }
-.audio-scrub { flex: 1 1 auto; min-width: 60px; accent-color: var(--accent); border-radius: 999px; }
+.audio-scrub { flex: 1 1 auto; min-width: 60px; border-radius: 999px; }
 .audio-player.failed .icon-btn:disabled { color: var(--err); opacity: 1; }
 .audio-scrub:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .audio-time { flex: none; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .audio-player.failed .audio-scrub { display: none; }
-.audio-player.failed .audio-time { flex: 1 1 auto; min-width: 0; color: var(--err);
+.audio-player.failed .audio-time { flex: 1 1 auto; min-width: 0; color: var(--err-text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

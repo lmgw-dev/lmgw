@@ -29,9 +29,34 @@ use lmgw_api_types::lab_store::{
     LabExportFormat, LabGroupPage, LabGroupView, LabKind, LabRunView, LabUsage,
 };
 
+use super::super::lab_frame::Asking;
 use crate::api;
 use crate::scope::{Latest, Scope};
-use crate::widgets::{use_toasts, Toasts};
+use crate::widgets::{focus_selector_later, use_toasts, Toasts};
+
+/// The groups of `had` older than the first page `fresh` ends with, at most
+/// `older` of them (the server's count of what lies past that page): what a
+/// list read on keeps under a first page read again.
+fn older_tail(had: &[LabGroupView], fresh: &[LabGroupView], older: u64) -> Vec<LabGroupView> {
+    let Some(last) = fresh.last().map(|g| g.id) else {
+        return Vec::new();
+    };
+    had.iter()
+        .filter(|g| g.id < last)
+        .take(usize::try_from(older).unwrap_or(usize::MAX))
+        .cloned()
+        .collect()
+}
+
+/// The group shown after `id` once it is deleted: the next one down, or
+/// the one above it when it was the last; `None` when it was the only one.
+fn neighbour_of(groups: &[LabGroupView], id: i64) -> Option<i64> {
+    let i = groups.iter().position(|g| g.id == id)?;
+    groups
+        .get(i + 1)
+        .or_else(|| i.checked_sub(1).and_then(|j| groups.get(j)))
+        .map(|g| g.id)
+}
 
 /// How many groups one read of the history asks for. The server sets no
 /// maximum; the list reads on while older groups are left.
@@ -216,6 +241,9 @@ pub(in crate::pages) struct LabHistory {
     /// The groups older than the last one read.
     pub older: RwSignal<u64>,
     pub load: RwSignal<Load>,
+    /// A first page was read once: a reload after it (an outage's end, a
+    /// filter) does not make the count unknown again.
+    ever_ready: RwSignal<bool>,
     /// An older page is on its way.
     pub more: RwSignal<bool>,
     /// Why the last older page did not load. The list stops reading on and
@@ -227,6 +255,12 @@ pub(in crate::pages) struct LabHistory {
     /// Why a group of this page has no run, when the store cannot say: it
     /// was not kept, or the lab refused its request.
     pub notes: RwSignal<BTreeMap<i64, String>>,
+    /// The group a card's Delete asks about (its id and title), and that
+    /// dialog's delete.
+    pub delete_of: RwSignal<Option<(i64, String)>>,
+    pub deleting: Asking,
+    /// Clear's dialog and its delete.
+    pub clearing: Asking,
     /// The groups in flight being read again until they are not.
     following: StoredValue<BTreeSet<i64>>,
     scope: Scope,
@@ -247,11 +281,15 @@ impl LabHistory {
             total: RwSignal::new(0),
             older: RwSignal::new(0),
             load: RwSignal::new(Load::Loading),
+            ever_ready: RwSignal::new(false),
             more: RwSignal::new(false),
             older_failed: RwSignal::new(None),
             usage: RwSignal::new(None),
             model: RwSignal::new(None),
             notes: RwSignal::new(BTreeMap::new()),
+            delete_of: RwSignal::new(None),
+            deleting: Asking::new(),
+            clearing: Asking::new(),
             following: StoredValue::new(BTreeSet::new()),
             scope,
             generation: StoredValue::new(0),
@@ -260,7 +298,25 @@ impl LabHistory {
         };
         h.reload();
         h.refresh_usage();
+        // lmgw back after an outage: what failed meanwhile is read again.
+        let reconnect = crate::live::use_reconnect();
+        Effect::new(move |prev: Option<u64>| {
+            let n = reconnect.get();
+            if prev.is_some() {
+                h.read_first(true);
+                h.refresh_usage();
+            }
+            n
+        });
         h
+    }
+
+    /// The list is known: a first page was answered and the last read did
+    /// not fail. A read again (after an outage, a filter change) keeps the
+    /// count it had meanwhile.
+    pub fn read(self) -> Signal<bool> {
+        let (load, ever) = (self.load, self.ever_ready);
+        Signal::derive(move || ever.get() && load.with(|l| !matches!(l, Load::Failed(_))))
     }
 
     fn base(self) -> String {
@@ -282,6 +338,13 @@ impl LabHistory {
 
     /// The first page again, for the filter as it is now.
     pub fn reload(self) {
+        self.read_first(false);
+    }
+
+    /// The first page again; with `keep_tail` (lmgw back after an outage,
+    /// the same list as before) the older groups the list had read on stay
+    /// under it, rather than going back behind "N older".
+    fn read_first(self, keep_tail: bool) {
         let Some(ticket) = self.new_generation() else {
             return;
         };
@@ -295,15 +358,23 @@ impl LabHistory {
             match got {
                 Ok(p) => {
                     self.total.set(p.total);
-                    self.older.set(p.older);
                     let mut fresh = p.groups;
+                    let tail = if keep_tail {
+                        self.groups
+                            .with_untracked(|g| older_tail(g, &fresh, p.older))
+                    } else {
+                        Vec::new()
+                    };
+                    self.older.set(p.older.saturating_sub(tail.len() as u64));
                     let flying: Vec<i64> =
                         fresh.iter().filter(|g| g.in_flight).map(|g| g.id).collect();
                     self.groups.update(|g| {
                         keep_landed(g, &mut fresh);
+                        fresh.extend(tail);
                         *g = fresh;
                     });
                     self.load.set(Load::Ready);
+                    self.ever_ready.set(true);
                     for id in flying {
                         self.follow(id);
                     }
@@ -376,8 +447,10 @@ impl LabHistory {
             .with_untracked(|m| !shows_under(m.as_deref(), &g));
         if hidden {
             self.model.set(None);
-            self.toasts
-                .ok("model filter cleared: it would have hidden this ask");
+            self.toasts.ok_for(
+                "Clearing the model filter",
+                "Model filter cleared: it would have hidden this ask",
+            );
         }
         let mut new = false;
         self.groups.update(|v| new = placed(v, g));
@@ -477,8 +550,26 @@ impl LabHistory {
         });
     }
 
-    /// Delete one group, its runs and the files nothing else names.
+    /// Ask before group `id` is deleted (a card's Delete): the dialog
+    /// names it by its title.
+    pub fn ask_delete(self, id: i64) {
+        let title = self.groups.with_untracked(|v| {
+            v.iter()
+                .find(|g| g.id == id)
+                .map(|g| g.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+        });
+        self.delete_of
+            .set(Some((id, title.unwrap_or_else(|| format!("run {id}")))));
+        self.deleting.open.set(true);
+    }
+
+    /// Delete one group, its runs and the files nothing else names (the
+    /// dialog's answer).
     pub fn delete(self, id: i64) {
+        if !self.deleting.start() {
+            return;
+        }
         let href = format!("{}/groups/{id}/delete", self.base());
         let ticket = self.usage_reads.next();
         self.scope.spawn(async move {
@@ -488,6 +579,7 @@ impl LabHistory {
                     // A page read on its way may still hold the group: the
                     // list is a new one, and a first page read again.
                     let reading = self.load.get_untracked() == Load::Loading;
+                    let next = self.groups.with_untracked(|v| neighbour_of(v, id));
                     self.groups.update(|v| v.retain(|g| g.id != id));
                     self.total.update(|t| *t = t.saturating_sub(1));
                     if reading {
@@ -495,15 +587,26 @@ impl LabHistory {
                     } else {
                         self.new_generation();
                     }
-                    self.toasts.ok("group deleted");
+                    self.deleting.done("Deleting the run", Ok(()));
+                    // The card whose menu asked is gone: the focus goes on to
+                    // the next card's menu (the one above for the last), or
+                    // to the emptied list.
+                    focus_selector_later(match next {
+                        Some(n) => format!(".lh-item[data-group=\"{n}\"] .row-menu > button"),
+                        None => ".lab-results .results-list".to_string(),
+                    });
+                    self.toasts.ok_for("Deleting the run", "Run deleted");
                 }
-                Err(e) => self.toasts.err(format!("delete failed: {e}")),
+                Err(e) => self.deleting.done("Deleting the run", Err(e.to_string())),
             }
         });
     }
 
-    /// Delete the lab's whole history.
+    /// Delete the lab's whole history (Clear's dialog's answer).
     pub fn clear(self) {
+        if !self.clearing.start() {
+            return;
+        }
         let href = format!("{}/clear", self.base());
         let ticket = self.usage_reads.next();
         self.scope.spawn(async move {
@@ -515,9 +618,14 @@ impl LabHistory {
                     self.total.set(0);
                     self.older.set(0);
                     self.load.set(Load::Ready);
-                    self.toasts.ok("history cleared");
+                    self.ever_ready.set(true);
+                    self.clearing.done("Clearing the history", Ok(()));
+                    self.toasts
+                        .ok_for("Clearing the history", "History cleared");
                 }
-                Err(e) => self.toasts.err(format!("clear failed: {e}")),
+                Err(e) => self
+                    .clearing
+                    .done("Clearing the history", Err(e.to_string())),
             }
         });
     }
@@ -530,11 +638,10 @@ impl LabHistory {
             match api::post::<LabUsage, _>(href, &()).await {
                 Ok(u) => {
                     self.usage_from(ticket, u);
-                    self.toasts.ok("orphan files removed");
+                    self.toasts
+                        .ok_for("Removing the orphan files", "Orphan files removed");
                 }
-                Err(e) => self
-                    .toasts
-                    .err(format!("removing the orphan files failed: {e}")),
+                Err(e) => self.toasts.err_for("Removing the orphan files", e),
             }
         });
     }
@@ -640,6 +747,34 @@ mod tests {
             item: None,
             in_flight: false,
         }
+    }
+
+    #[test]
+    fn a_first_page_read_again_keeps_the_older_groups_read_on() {
+        let had: Vec<_> = (1..=6).rev().map(|id| group(id, &[])).collect();
+        let fresh = vec![group(7, &[]), group(6, &[]), group(5, &[])];
+        let ids = |v: Vec<LabGroupView>| v.into_iter().map(|g| g.id).collect::<Vec<_>>();
+        assert_eq!(ids(older_tail(&had, &fresh, 9)), [4, 3, 2, 1]);
+        assert_eq!(
+            ids(older_tail(&had, &fresh, 2)),
+            [4, 3],
+            "no more than lie past it"
+        );
+        assert!(
+            older_tail(&had, &fresh, 0).is_empty(),
+            "nothing older is left"
+        );
+        assert!(older_tail(&had, &[], 5).is_empty());
+    }
+
+    #[test]
+    fn a_deleted_card_hands_on_to_the_next_then_the_one_above() {
+        let gs = vec![group(3, &[]), group(2, &[]), group(1, &[])];
+        assert_eq!(neighbour_of(&gs, 3), Some(2));
+        assert_eq!(neighbour_of(&gs, 2), Some(1));
+        assert_eq!(neighbour_of(&gs, 1), Some(2), "the last: the one above");
+        assert_eq!(neighbour_of(&gs[..1], 3), None, "the only one");
+        assert_eq!(neighbour_of(&gs, 9), None, "not shown");
     }
 
     #[test]

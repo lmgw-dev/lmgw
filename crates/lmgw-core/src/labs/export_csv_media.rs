@@ -1,4 +1,5 @@
-//! The Image and Audio labs' flat tables (labs-store design §1.7, §5): one
+//! The Image, Audio and Video labs' flat tables (labs-store design §1.7, §5;
+//! video-generation design §5): one
 //! row per run, the form's few fields that say what was asked, and the
 //! files a run made by count, size and id (the files themselves are the
 //! JSONL export's zip). A group with no run (a stopped ask) has no row.
@@ -6,6 +7,7 @@
 use lmgw_api_types::audio_lab::AudioLabForm;
 use lmgw_api_types::image_lab::ImageLabForm;
 use lmgw_api_types::lab_store::{LabGroupView, LabRunView};
+use lmgw_api_types::video_lab::{VideoLabForm, VideoLabResult};
 use serde::Deserialize;
 
 use super::csv::csv_line;
@@ -52,6 +54,27 @@ pub const AUDIO_COLUMNS: [&str; 8] = [
     "artifact_ids",
 ];
 
+/// The Video lab's own columns, after the run's. `frame_count`, `clip_fps`
+/// and `job_ms` are the answer's (what the clip is, after the model aligned
+/// its length), the others the form's.
+pub const VIDEO_COLUMNS: [&str; 15] = [
+    "prompt",
+    "negative_prompt",
+    "size",
+    "frames",
+    "fps",
+    "steps",
+    "cfg_scale",
+    "seed",
+    "output_format",
+    "frame_count",
+    "clip_fps",
+    "job_ms",
+    "files",
+    "file_bytes",
+    "artifact_ids",
+];
+
 fn opt<T: ToString>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_default()
 }
@@ -68,6 +91,10 @@ pub fn image_header() -> String {
 
 pub fn audio_header() -> String {
     header(&AUDIO_COLUMNS)
+}
+
+pub fn video_header() -> String {
+    header(&VIDEO_COLUMNS)
 }
 
 /// The run's own columns.
@@ -117,6 +144,46 @@ pub fn image_rows(g: &LabGroupView) -> String {
             f.steps.clone(),
             f.seed.clone(),
             f.output_format.clone(),
+        ]);
+        fields.extend(file_fields(r));
+        out.push_str(&csv_line(&fields));
+    }
+    out
+}
+
+/// The records of a Video lab group: one per run.
+pub fn video_rows(g: &LabGroupView) -> String {
+    let form = serde_json::from_value::<VideoLabForm>(g.form.clone()).unwrap_or_default();
+    let f = &form.form;
+    let size = match (f.width.trim(), f.height.trim()) {
+        ("", "") => String::new(),
+        (w, h) => format!("{w}x{h}"),
+    };
+    let mut out = String::new();
+    for r in &g.runs {
+        // The answer of a clip that was made; a failure has none.
+        let made = r
+            .response
+            .as_deref()
+            .filter(|_| (200..300).contains(&r.http_status))
+            .and_then(|t| serde_json::from_str::<VideoLabResult>(t).ok());
+        let mut fields = run_fields(g, r);
+        fields.extend([
+            f.prompt.clone(),
+            f.negative_prompt.clone(),
+            size.clone(),
+            f.frames.clone(),
+            f.fps.clone(),
+            f.steps.clone(),
+            f.cfg_scale.clone(),
+            f.seed.clone(),
+            made.as_ref()
+                .map(|m| m.output_format.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| f.output_format.clone()),
+            opt(made.as_ref().and_then(|m| m.frame_count)),
+            opt(made.as_ref().and_then(|m| m.fps)),
+            opt(made.as_ref().and_then(|m| m.job_ms)),
         ]);
         fields.extend(file_fields(r));
         out.push_str(&csv_line(&fields));
@@ -177,5 +244,11 @@ mod tests {
         assert!(h.ends_with("images,image_bytes,artifact_ids\r\n"), "{h}");
         let h = audio_header();
         assert!(h.ends_with("text,files,file_bytes,artifact_ids\r\n"), "{h}");
+        let h = video_header();
+        assert!(h.starts_with("group_id,run_id,created_at,endpoint,"), "{h}");
+        assert!(
+            h.ends_with("frame_count,clip_fps,job_ms,files,file_bytes,artifact_ids\r\n"),
+            "{h}"
+        );
     }
 }

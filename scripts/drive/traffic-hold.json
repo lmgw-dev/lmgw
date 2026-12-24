@@ -1,0 +1,235 @@
+[
+ {
+  "js": "'Traffic holds its live tail still while it is read: requests the page itself sends in a loop to the mock alias hold-mock (scripts/drive/traffic-hold-setup.sh makes it and the client key) wait behind an \"N new\" chip while the pointer rests on the rows, the row under the pointer stays where it is, and leaving the rows, a click on the chip and Enter on it put exactly the N held rows in, sorted, each once. A search typed and cleared under a hold reads the list afresh each time: the chip then counts only what the last read does not hold, and the release brings exactly that many rows, with no id twice. Writes only requests to the mock through the copy. Run: scripts/drive/traffic-hold-setup.sh <dir>.token <keyfile> http://<addr> <mock port>, then scripts/ui-drive.py scripts/drive/traffic-hold.json --var KEY=$(cat <keyfile>) --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+ },
+ {
+  "nav": "/traffic"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "until": "document.querySelectorAll('.mlist .lrow').length > 0",
+  "timeout": 15
+ },
+ {
+  "js": "window.__n = 0; window.__out = 0; window.__send = () => { window.__out++; return fetch('/v1/chat/completions', {method: 'POST', headers: {'Authorization': 'Bearer @KEY@', 'Content-Type': 'application/json'}, body: JSON.stringify({model: 'hold-mock', messages: [{role: 'user', content: 'hold ' + (++window.__n)}]})}).then(r => r.text()).finally(() => window.__out--); }; window.__start = () => { window.__stop(); window.__loop = setInterval(window.__send, 350); return true; }; window.__stop = () => { clearInterval(window.__loop); window.__loop = null; return true; }; window.__chip = () => { const b = document.querySelector('.tr-held-btn'); return b ? parseInt(b.textContent.replace(/\\D/g, ''), 10) : 0; }; window.__ids = () => [...document.querySelectorAll('.mlist .lrow')].map(r => +String(r.dataset.key || '').split('/').pop()); window.__dups = () => { const k = __ids(); return k.length - new Set(k).size; }; window.__sorted = () => { const k = __ids(); return k.every((v, i) => i == 0 || k[i - 1] > v); }; window.__status = () => { const s = [...document.querySelectorAll('.mlist-head, .mlist-foot, .detail-hero .sub, .sub')].map(e => e.textContent).find(t => /\\d+ rows?\\b/.test(t)); return s ? parseInt(s.replace(/,/g, '').match(/(\\d+) rows?\\b/)[1], 10) : null; }; window.__y = id => { const r = [...document.querySelectorAll('.mlist .lrow')].find(r => String(r.dataset.key || '').endsWith('/' + id)); return r ? Math.round(r.getBoundingClientRect().top) : null; }; window.__mark = () => { window.__before = new Set(__ids()); return true; }; window.__added = () => __ids().filter(i => !window.__before.has(i)); window.__state = () => JSON.stringify({chip: __chip(), drawn: __ids().length, status: __status(), dups: __dups(), sorted: __sorted(), top: __ids().slice(0, 6)}); 'helpers'"
+ },
+ {
+  "expect": "__status() !== null && __status() === __ids().length",
+  "label": "the status counts the rows drawn"
+ },
+ {
+  "js": "__start()"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "hover": ".mlist .lrow",
+  "nth": 2
+ },
+ {
+  "js": "window.__under = __ids()[2]; window.__under_y = __y(__under); __mark(); __state()"
+ },
+ {
+  "until": "__chip() >= 3",
+  "timeout": 15,
+  "label": "pointer on the rows: new requests wait behind the chip"
+ },
+ {
+  "expect": "__y(__under) === __under_y && __added().length === 0",
+  "label": "the row under the pointer stays where it was, nothing was put in"
+ },
+ {
+  "js": "__stop()"
+ },
+ {
+  "until": "__out === 0",
+  "timeout": 15
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "js": "window.__held = __chip(); __mark(); __state()"
+ },
+ {
+  "hover_at": [
+   4,
+   300
+  ]
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "__state()"
+ },
+ {
+  "expect": "__chip() === 0 && __added().length === __held && __dups() === 0 && __sorted() && __status() === __ids().length",
+  "label": "the pointer leaving puts in exactly the held rows, each once, sorted"
+ },
+ {
+  "js": "__start()"
+ },
+ {
+  "hover": ".mlist .lrow",
+  "nth": 2
+ },
+ {
+  "until": "__chip() >= 2",
+  "timeout": 15
+ },
+ {
+  "js": "__stop()"
+ },
+ {
+  "until": "__out === 0",
+  "timeout": 15
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "js": "window.__held = __chip(); __mark(); __state()"
+ },
+ {
+  "click": ".tr-held-btn"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "__state()"
+ },
+ {
+  "expect": "__chip() === 0 && __added().length === __held && __dups() === 0 && __sorted() && __status() === __ids().length",
+  "label": "a click on the chip puts in exactly the held rows, each once"
+ },
+ {
+  "hover_at": [
+   4,
+   300
+  ]
+ },
+ {
+  "focus": ".mlist[role=listbox]"
+ },
+ {
+  "js": "__start()"
+ },
+ {
+  "until": "__chip() >= 2",
+  "timeout": 15,
+  "label": "the keyboard in the list holds too"
+ },
+ {
+  "js": "__stop()"
+ },
+ {
+  "until": "__out === 0",
+  "timeout": 15
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "js": "window.__held = __chip(); __mark(); __state()"
+ },
+ {
+  "focus": ".tr-held-btn"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "JSON.stringify({s: JSON.parse(__state()), active: document.activeElement && (document.activeElement.getAttribute('role') || document.activeElement.className)})"
+ },
+ {
+  "expect": "__chip() === 0 && __added().length === __held && __dups() === 0 && __sorted()",
+  "label": "Enter on the chip puts in exactly the held rows, each once"
+ },
+ {
+  "expect": "document.activeElement && document.activeElement.closest('[role=listbox]') !== null",
+  "label": "the focus goes on to the list, not to the page"
+ },
+ {
+  "hover": ".mlist .lrow",
+  "nth": 2
+ },
+ {
+  "js": "__start()"
+ },
+ {
+  "until": "__chip() >= 3",
+  "timeout": 15
+ },
+ {
+  "js": "__state()"
+ },
+ {
+  "focus": ".msearch input"
+ },
+ {
+  "type": "hold"
+ },
+ {
+  "wait": 2.5
+ },
+ {
+  "js": "__state()"
+ },
+ {
+  "expect": "__dups() === 0 && __ids().every(i => i > 0)",
+  "label": "a search typed under a hold reads the list afresh, no id twice"
+ },
+ {
+  "key": "Escape"
+ },
+ {
+  "wait": 2.5
+ },
+ {
+  "js": "window.__under = __ids()[2]; window.__under_y = __y(__under); true"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "expect": "__y(__under) === __under_y",
+  "label": "after the re-read the row under the pointer stays where it is"
+ },
+ {
+  "js": "__stop()"
+ },
+ {
+  "until": "__out === 0",
+  "timeout": 15
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "js": "window.__held = __chip(); __mark(); __state()"
+ },
+ {
+  "hover_at": [
+   4,
+   300
+  ]
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "__state()"
+ },
+ {
+  "expect": "__chip() === 0 && __added().length === __held && __dups() === 0 && __sorted() && __status() === __ids().length",
+  "label": "after a search typed and cleared under a hold the release brings exactly the chip's number of rows, none twice"
+ }
+]

@@ -6,21 +6,40 @@
 
 use leptos::html;
 use leptos::prelude::*;
+use leptos::reactive::owner::WeakOwner;
 
 /// A tool source's `require_approval` as the tool picker edits it.
 pub mod approval_rule;
 /// The audio player row: Play/Pause, a scrubber and the time.
 pub mod audio_player;
+/// A pressed button that keeps the focus while its action runs.
+pub mod busy;
 /// Running text folded to its first lines, with "more".
 pub mod clamp;
 /// A destructive action that takes two clicks.
 pub mod confirm;
+/// The one dialog that asks before something is deleted.
+pub mod confirm_delete;
+/// Which open dialog an error toast belongs to.
+mod dialog_errs;
 /// Leaving a page with unsaved edits asks first.
 pub mod dirty_guard;
+/// Enter in a one-line field of a pane's form presses its Save.
+mod enter_saves;
+/// What ties a field's label, hint and error to its control.
+pub mod field_ctx;
+/// Pointing at the field a refused save was about.
+mod field_fix;
+/// Handing the focus on when an action removes the control that held it.
+pub mod focus;
 /// Forms that know what changed: FormState, Field, SaveBar, Explain.
 pub mod form;
 /// Monochrome symbolic icons.
 pub mod icon;
+/// "The main read failed", with Retry; the dash of an unread figure.
+pub mod load_error;
+/// The quiet line a read shows until it answers, and says when it is stuck.
+pub mod loading;
 /// The `<dialog>` modal: sizes, a pinned foot, a guard on unsaved input.
 pub mod modal;
 /// The model picker over the shared catalog.
@@ -30,6 +49,8 @@ pub mod popover;
 /// Boxed preference groups and their rows, the two-line list row, the save
 /// toast.
 pub mod prefs;
+/// Required fields: "Needed" at the field, counted by the save pill.
+pub mod required;
 /// The "⋯" row menu: a row's secondary actions in a popover.
 pub mod row_menu;
 /// A collapsible page section with its count and folded summary.
@@ -38,30 +59,44 @@ pub mod section;
 pub mod slash;
 /// A side panel beside a main pane, folding to a labelled rail.
 pub mod split;
+/// A whole pane with nothing to show yet: tile, title, sentence, buttons.
+pub mod status_page;
+/// Where the toast stack stands: over the registered detail pane.
+pub mod toast_anchor;
 /// The tool picker shared by the Chat's thread settings and the key editor.
 pub mod tool_picker;
 /// A voice of a text-to-speech model, offered the model's voice list.
 pub mod voice_picker;
 
 pub use audio_player::AudioPlayer;
+pub use busy::Busy;
 pub use clamp::ClampText;
 pub use confirm::ConfirmButton;
+pub use confirm_delete::ConfirmDelete;
 pub use dirty_guard::DirtyGuardHost;
 pub use dirty_guard::{use_dirty_guard, DirtyGuard};
+pub use enter_saves::enter_saves;
+pub use field_ctx::{use_field, FieldCtx};
+pub use focus::{focus_el, focus_later, focus_lost, focus_selector_later};
 pub use form::{flatten, use_touched, Explain, Field, FormState, Kind, SaveBar};
 pub use icon::{Ico, Icon};
+pub use load_error::{fig_or_dash, LoadError};
+pub use loading::Loading;
 pub use modal::{use_modal, Modal, ModalFooter, ModalSize};
 pub use model_picker::ModelPicker;
 pub use popover::Popover;
 pub use prefs::{
-    ActionRow, ComboRow, Dot, EntryRow, InfoRow, ListRow, NumberRow, PrefGroup, SaveToast, Spin,
-    SpinButton, SpinError, SpinRow, StackRow, StateChip, StateDot, Switch, SwitchRow, TextRow,
-    WireName,
+    number_error, ActionRow, ComboRow, Dot, EntryRow, InfoRow, ListRow, NumberField, NumberRow,
+    PrefGroup, SaveToast, Spin, SpinButton, SpinError, SpinRow, StackRow, StateChip, StateDot,
+    Switch, SwitchRow, TextRow, WireName,
 };
+pub use required::reveal_required_all;
 pub use row_menu::{MenuItem, RowMenu};
 pub use section::Section;
 pub use slash::use_slash_focus;
 pub use split::{Drawer, Side, SplitPane};
+pub use status_page::StatusPage;
+pub use toast_anchor::{use_toast_anchor, ToastAnchor};
 
 // ---------------------------------------------------------------------------
 // Toasts
@@ -92,12 +127,63 @@ struct Toast {
     id: u64,
     kind: ToastKind,
     msg: String,
+    /// What it is the word on: a newer toast with the same key takes its
+    /// place ([`Toasts::ok_for`]).
+    key: String,
 }
 
+/// The key of a toast raised for `action` ([`Toasts::ok_for`] and the like).
+fn action_key(action: &str) -> String {
+    format!("a:{}", action.trim())
+}
+
+/// The key of a plain toast: its words, so the same message twice shows once.
+fn text_key(msg: &str) -> String {
+    format!("t:{msg}")
+}
+
+/// The toast stack, as a handle. While a [`Modal`] is open, an error raised
+/// through a handle taken in its body (a component rendered inside it) shows
+/// in the dialog, not on the stack under its backdrop. Every other error is a
+/// toast, also while a dialog is open (a page's poll failing through the
+/// page's handle), and stays after it closes. An action the dialog's own
+/// buttons run from the component that renders it reports its failure
+/// through the dialog's `error` signal instead ([`Modal`], [`ConfirmDelete`]).
+///
+/// One toast per action: [`Toasts::ok_for`], [`Toasts::warn_for`] and
+/// [`Toasts::err_for`] key a toast by its action ("Saving the upstream"), and
+/// a newer one of the same action, of any kind, takes the older one's place
+/// (on the stack and in a dialog). A plain [`Toasts::ok`], `warn` or `err` is
+/// keyed by its words: the same message twice shows once.
+///
+/// ```ignore
+/// Ok(_) => toasts.ok_for("Saving the upstream", "Saved openai."),   // replaces the error below
+/// Err(e) => toasts.err_for("Saving the upstream", e),
+/// ```
+///
+/// ```ignore
+/// #[component]
+/// fn RenameForm() -> impl IntoView {   // rendered inside a Modal's body
+///     let toasts = use_toasts();
+///     let rename = move |_| spawn_local(async move {
+///         if let Err(e) = send().await { toasts.err_for("Renaming", e) } // shows in the dialog
+///     });
+///     view! { …<button on:click=rename>"Rename"</button>… }
+/// }
+/// ```
 #[derive(Clone, Copy)]
 pub struct Toasts {
     list: RwSignal<Vec<Toast>>,
     next_id: RwSignal<u64>,
+    /// How many success toasts were raised: a modal that shows an error
+    /// takes the next one as the step that went through.
+    oks: RwSignal<u64>,
+    /// The reactive owner the handle was taken under ([`use_toasts`]): the
+    /// dialog an error belongs to is found from it (`dialog_errs`).
+    origin: Option<StoredValue<Option<WeakOwner>, LocalStorage>>,
+    /// Errors shown in a dialog rather than on the stack, by id, with their
+    /// keys: a newer toast of the same key takes them out there too.
+    sunk: RwSignal<Vec<(u64, String)>>,
 }
 
 impl Default for Toasts {
@@ -113,19 +199,59 @@ impl Toasts {
         Self {
             list: RwSignal::new(Vec::new()),
             next_id: RwSignal::new(0),
+            oks: RwSignal::new(0),
+            origin: None,
+            sunk: RwSignal::new(Vec::new()),
         }
     }
 
     pub fn ok(&self, msg: impl Into<String>) {
-        self.push(ToastKind::Ok, msg.into());
+        let msg = msg.into();
+        self.push(ToastKind::Ok, text_key(&msg), msg);
     }
 
     pub fn warn(&self, msg: impl Into<String>) {
-        self.push(ToastKind::Warn, msg.into());
+        let msg = msg.into();
+        self.push(ToastKind::Warn, text_key(&msg), msg);
     }
 
     pub fn err(&self, msg: impl Into<String>) {
-        self.push(ToastKind::Err, msg.into());
+        let msg = msg.into();
+        self.push(ToastKind::Err, text_key(&msg), msg);
+    }
+
+    /// The success of `action`, in place of any earlier toast of it.
+    ///
+    /// ```ignore
+    /// Ok(_) => toasts.ok_for("Saving the upstream", "Saved openai."),
+    /// ```
+    pub fn ok_for(&self, action: &str, msg: impl Into<String>) {
+        self.push(ToastKind::Ok, action_key(action), msg.into());
+    }
+
+    /// A word of warning about `action`, in place of any earlier toast of it.
+    ///
+    /// ```ignore
+    /// toasts.warn_for("Opening the conversation", "Its MCP server 'files' is missing.");
+    /// ```
+    pub fn warn_for(&self, action: &str, msg: impl Into<String>) {
+        self.push(ToastKind::Warn, action_key(action), msg.into());
+    }
+
+    /// A failed action's error toast, worded by [`err_line`]: "<Action>
+    /// failed: <message>".
+    ///
+    /// ```ignore
+    /// Err(e) => toasts.err_for("Test", e),                // "Test failed: Count must be 1 or more"
+    /// Err(e) => toasts.err_for("Saving the upstream", e), // "Saving the upstream failed: …"
+    /// ```
+    pub fn err_for(&self, action: &str, e: impl std::fmt::Display) {
+        self.push(ToastKind::Err, action_key(action), err_line(action, e));
+    }
+
+    /// How many success toasts were raised so far (tracked).
+    pub fn ok_count(&self) -> u64 {
+        self.oks.get()
     }
 
     /// A success toast the page shows after the reload it is about to do
@@ -141,32 +267,52 @@ impl Toasts {
         }
     }
 
+    /// Take every toast keyed `key` away, on the stack and in the dialogs.
+    fn replace(&self, key: &str) {
+        if self.list.with_untracked(|l| l.iter().any(|t| t.key == key)) {
+            self.list.update(|l| l.retain(|t| t.key != key));
+        }
+        let (gone, kept): (Vec<_>, Vec<_>) = self
+            .sunk
+            .get_untracked()
+            .into_iter()
+            // An error of a dialog that closed is gone already.
+            .filter(|(id, _)| dialog_errs::holds(*id))
+            .partition(|(_, k)| k == key);
+        if !gone.is_empty() {
+            let ids: Vec<u64> = gone.iter().map(|(id, _)| *id).collect();
+            dialog_errs::forget(&ids);
+        }
+        if self.sunk.with_untracked(Vec::len) != kept.len() {
+            self.sunk.set(kept);
+        }
+    }
+
     pub fn dismiss(&self, id: u64) {
         self.list.update(|l| l.retain(|t| t.id != id));
     }
 
-    /// The id the next toast will get: remember it, and
-    /// [`Self::errors_from`] it later lists what failed since.
-    pub fn mark(&self) -> u64 {
-        self.next_id.get_untracked()
-    }
-
-    /// The error toasts raised since `mark` that are still up (tracked). A
-    /// modal repeats them inside itself: the toast host sits under a modal's
-    /// backdrop, where an error can be seen but not dismissed.
-    pub fn errors_from(&self, mark: u64) -> Vec<(u64, String)> {
-        self.list.with(|l| {
-            l.iter()
-                .filter(|t| t.kind == ToastKind::Err && t.id >= mark)
-                .map(|t| (t.id, t.msg.clone()))
-                .collect()
-        })
-    }
-
-    fn push(&self, kind: ToastKind, msg: String) {
+    fn push(&self, kind: ToastKind, key: String, msg: String) {
         let id = self.next_id.get_untracked();
         self.next_id.set(id + 1);
-        self.list.update(|l| l.push(Toast { id, kind, msg }));
+        self.replace(&key);
+        if kind == ToastKind::Ok {
+            self.oks.update(|n| *n += 1);
+        }
+        if kind == ToastKind::Err {
+            // A dialog's own error shows in that dialog while it is open.
+            let sink = self
+                .origin
+                .and_then(|o| o.try_with_value(|w| w.as_ref().and_then(WeakOwner::upgrade)))
+                .flatten()
+                .and_then(|owner| dialog_errs::sink_for(&owner));
+            if let Some(sink) = sink {
+                sink.try_update(|e| e.push((id, msg)));
+                self.sunk.update(|s| s.push((id, key)));
+                return;
+            }
+        }
+        self.list.update(|l| l.push(Toast { id, kind, msg, key }));
         // An error stays until it is dismissed: it is the one toast that has
         // to be read, and six seconds is not always when the owner looks.
         if kind == ToastKind::Err {
@@ -182,6 +328,29 @@ impl Toasts {
     }
 }
 
+/// A failed action's line: "<Action> failed: <message>", the server's
+/// message as written. A message that already starts with the action's own
+/// words (a full sentence about it) is shown as it is.
+///
+/// ```ignore
+/// err_line("Test", e)                       // "Test failed: Count must be 1 or more"
+/// err_line("Saving the upstream", e)        // "Saving the upstream failed: Name is taken"
+/// err_line("Deleting the file", "Deleting the file failed: it is in use") // as it is
+/// ```
+pub fn err_line(action: &str, e: impl std::fmt::Display) -> String {
+    let msg = e.to_string();
+    let msg = msg.trim();
+    let action = action.trim();
+    let theirs = msg
+        .get(..action.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(action));
+    if theirs || action.is_empty() {
+        msg.to_string()
+    } else {
+        format!("{action} failed: {msg}")
+    }
+}
+
 /// The `sessionStorage` key of [`Toasts::ok_after_reload`]'s message.
 const AFTER_RELOAD_KEY: &str = "lmgw-toast-after-reload";
 
@@ -193,7 +362,23 @@ const DISMISS_ALL_FROM: usize = 3;
 pub fn ToastHost() -> impl IntoView {
     let toasts = Toasts::new();
     provide_context(toasts);
+    let anchor = ToastAnchor::new();
+    provide_context(anchor);
+    let host: NodeRef<html::Div> = NodeRef::new();
+    let placed = toast_anchor::host_style(
+        anchor,
+        host,
+        Signal::derive(move || toasts.list.with(Vec::len)),
+    );
     listen_downloads(toasts);
+    // A refusal for the missing session goes once signed in again.
+    Effect::new(move |_| {
+        let stale =
+            |t: &Toast| t.kind == ToastKind::Err && crate::http::stale_session_error(&t.msg);
+        if toasts.list.with(|l| l.iter().any(stale)) {
+            toasts.list.update(|l| l.retain(|t| !stale(t)));
+        }
+    });
     if let Ok(Some(store)) = window().session_storage() {
         if let Ok(Some(msg)) = store.get_item(AFTER_RELOAD_KEY) {
             let _ = store.remove_item(AFTER_RELOAD_KEY);
@@ -202,7 +387,18 @@ pub fn ToastHost() -> impl IntoView {
     }
     let many = move || toasts.list.with(Vec::len) >= DISMISS_ALL_FROM;
     view! {
-        <div class="toast-host">
+        // A live region that is there before its toasts: one created
+        // together with its content is announced unreliably.
+        // Over the registered detail pane (`ToastAnchor`), else at the
+        // bottom of the window.
+        <div
+            class="toast-host"
+            node_ref=host
+            class:anchored=move || placed.with(Option::is_some)
+            style=move || placed.get()
+            aria-live="polite"
+            aria-relevant="additions"
+        >
             <Show when=many>
                 <button
                     type="button"
@@ -213,7 +409,7 @@ pub fn ToastHost() -> impl IntoView {
                 </button>
             </Show>
             <For each=move || toasts.list.get() key=|t| t.id let:t>
-                <div class=t.kind.class() role=if t.kind == ToastKind::Err { "alert" } else { "status" }>
+                <div class=t.kind.class() role=(t.kind == ToastKind::Err).then_some("alert")>
                     {t.msg.clone()}
                     <button
                         class="toast-x"
@@ -252,8 +448,27 @@ fn listen_downloads(toasts: Toasts) {
     });
 }
 
+/// The toast stack, as a handle that belongs to where it is taken: in a
+/// [`Modal`]'s body, its errors are that dialog's while it is open
+/// ([`Toasts`] says which).
 pub fn use_toasts() -> Toasts {
-    expect_context::<Toasts>()
+    Toasts {
+        origin: Some(StoredValue::new_local(
+            Owner::current().map(|o| o.downgrade()),
+        )),
+        ..expect_context::<Toasts>()
+    }
+}
+
+/// [`use_toasts`] where a toast host may not be installed (a kit widget a
+/// host can mount without one): `None` there.
+pub fn try_use_toasts() -> Option<Toasts> {
+    use_context::<Toasts>().map(|t| Toasts {
+        origin: Some(StoredValue::new_local(
+            Owner::current().map(|o| o.downgrade()),
+        )),
+        ..t
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +542,15 @@ const TYPEAHEAD_MS: f64 = 700.0;
 ///
 /// A pick fires a bubbling `change` from the button, so `use_touched` and a
 /// guarded modal notice it like any native control.
+///
+/// Its accessible name is "<field>: <value>": the field is `label` when given,
+/// else the title of the [`FieldCtx`] it renders in ([`ComboRow`], [`Field`]).
+/// A Select with neither is named by its value alone, so a bare one passes
+/// `label`:
+///
+/// ```ignore
+/// <Select value=kind options=kinds label="Kind"/>   // "Kind: Client key, button"
+/// ```
 #[component]
 pub fn Select(
     value: RwSignal<String>,
@@ -339,7 +563,15 @@ pub fn Select(
     /// Force the filter box on or off; by default it is on past 12 options.
     #[prop(optional)]
     filter: Option<bool>,
+    /// What the choice is ("Theme"), for its accessible name; inside a row or
+    /// a Field the title says it.
+    #[prop(optional, into)]
+    label: Option<TextProp>,
 ) -> impl IntoView {
+    let field = use_field();
+    let value_id = StoredValue::new(field_ctx::unique_id("sel-v"));
+    let list_id = StoredValue::new(field_ctx::unique_id("sel-l"));
+    let opt_id = move |i: usize| format!("{}-{i}", list_id.get_value());
     let open = RwSignal::new(false);
     let btn: NodeRef<html::Button> = NodeRef::new();
     let list: NodeRef<html::Div> = NodeRef::new();
@@ -367,7 +599,7 @@ pub fn Select(
         })
     });
 
-    let label = move || {
+    let label_text = move || {
         let v = value.get();
         options.with(|opts| match opts.iter().find(|(val, _)| *val == v) {
             Some((_, l)) => (l.clone(), false),
@@ -464,6 +696,21 @@ pub fn Select(
         ev.prevent_default();
     };
 
+    // Which option the keyboard is on, for the element that has the focus.
+    let active_desc = move || (!shown.with(Vec::is_empty)).then(|| opt_id(active.get()));
+    let labelled_by = match (&label, &field) {
+        (None, Some(f)) => Some(format!("{} {}", f.title_id, value_id.get_value())),
+        _ => None,
+    };
+    let aria_label = label.map(|l| {
+        move || {
+            let (text, _) = label_text();
+            format!("{}: {text}", l.get())
+        }
+    });
+    let described = field.as_ref().map(FieldCtx::described_by);
+    let invalid = field.as_ref().map(FieldCtx::aria_invalid);
+
     view! {
         <div class="select">
             <button
@@ -472,6 +719,10 @@ pub fn Select(
                 node_ref=btn
                 aria-haspopup="listbox"
                 aria-expanded=move || open.get().to_string()
+                aria-labelledby=labelled_by
+                aria-label=aria_label
+                aria-describedby=described
+                aria-invalid=move || invalid.as_ref().and_then(|i| i())
                 disabled=move || disabled.get()
                 on:pointerdown=move |_| was_open.set_value(open.get_untracked())
                 on:click=move |_| {
@@ -493,10 +744,10 @@ pub fn Select(
                 }
             >
                 {move || {
-                    let (text, dim) = label();
-                    view! { <span class:dim=dim>{text}</span> }
+                    let (text, dim) = label_text();
+                    view! { <span id=value_id.get_value() class:dim=dim>{text}</span> }
                 }}
-                <span class="select-arrow">"▾"</span>
+                <span class="select-arrow" aria-hidden="true">"▾"</span>
             </button>
             <Popover open=open anchor=btn class="select-pop">
                 <div class="pop-inner" on:keydown=on_key>
@@ -508,6 +759,12 @@ pub fn Select(
                                 placeholder="Filter"
                                 autocomplete="off"
                                 spellcheck="false"
+                                role="combobox"
+                                aria-label="Filter"
+                                aria-autocomplete="list"
+                                aria-expanded="true"
+                                aria-controls=list_id.get_value()
+                                aria-activedescendant=active_desc
                                 data-autofocus
                                 data-untracked
                                 prop:value=move || query.get()
@@ -532,8 +789,10 @@ pub fn Select(
                     <div
                         class="pop-list"
                         role="listbox"
+                        id=list_id.get_value()
                         tabindex="-1"
                         node_ref=list
+                        aria-activedescendant=active_desc
                         data-autofocus=move || (!with_filter()).then_some("")
                     >
                         <For
@@ -550,6 +809,7 @@ pub fn Select(
                                 view! {
                                     <div
                                         class="select-opt"
+                                        id=opt_id(i)
                                         class:sel=sel.clone()
                                         class:active=move || active.get() == i
                                         role="option"
@@ -644,6 +904,31 @@ mod tests {
         let o = opts(&["alpha", "beta", "bravo", "charlie"]);
         assert_eq!(typeahead(&o, 1, "bb"), Some(2));
         assert_eq!(typeahead(&o, 2, "bbb"), Some(1));
+    }
+
+    #[test]
+    fn a_failed_action_says_which_action_failed() {
+        assert_eq!(
+            err_line("Test", "Count must be 1 or more"),
+            "Test failed: Count must be 1 or more"
+        );
+        assert_eq!(
+            err_line("Saving the upstream", " Name is taken "),
+            "Saving the upstream failed: Name is taken"
+        );
+        // Already a sentence about the action: as it is.
+        assert_eq!(
+            err_line(
+                "Deleting the file",
+                "deleting the file failed: it is in use"
+            ),
+            "deleting the file failed: it is in use"
+        );
+        // The server's casing is kept.
+        assert_eq!(
+            err_line("Test", "count must be 1"),
+            "Test failed: count must be 1"
+        );
     }
 
     #[test]

@@ -209,11 +209,12 @@ impl DecisionForm {
     /// to refuse.
     pub fn check(&self) -> Result<(), String> {
         if self.state.trim().is_empty() {
-            return Err("state: write what the questions are about".into());
+            return Err("The state is needed: write what the questions are about".into());
         }
         if self.state_mode == StateMode::Json {
-            serde_json::from_str::<IgnoredAny>(&self.state)
-                .map_err(|e| format!("state: not JSON ({e}); switch to Text to send it as text"))?;
+            serde_json::from_str::<IgnoredAny>(&self.state).map_err(|e| {
+                format!("The state is not JSON ({e}): switch to Text to send it as text")
+            })?;
         }
         check_questions(&self.questions)
     }
@@ -225,7 +226,7 @@ impl DecisionForm {
             StateMode::Text => Ok(quote(&self.state)),
             StateMode::Json => {
                 serde_json::from_str::<IgnoredAny>(&self.state)
-                    .map_err(|e| format!("state: not JSON ({e})"))?;
+                    .map_err(|e| format!("The state is not JSON: {e}"))?;
                 Ok(self.state.clone())
             }
         }
@@ -238,31 +239,38 @@ impl DecisionForm {
 /// levels. The message names the field.
 pub fn check_questions(questions: &[QuestionDraft]) -> Result<(), String> {
     if questions.is_empty() {
-        return Err("questions: add at least one".into());
+        return Err("At least one question is needed".into());
     }
     let mut seen: Vec<&str> = Vec::new();
     for (i, q) in questions.iter().enumerate() {
-        let at = format!("question {}", i + 1);
+        let n = i + 1;
         if q.id.trim().is_empty() {
-            return Err(format!("{at}: give it an id"));
+            return Err(format!("Question {n} needs an id"));
         }
         if seen.contains(&q.id.as_str()) {
-            return Err(format!("{at}: the id '{}' is used twice", q.id));
+            return Err(format!(
+                "Question {n} has the id '{}' of an earlier question: give each question its own",
+                q.id
+            ));
         }
         seen.push(&q.id);
-        let at = format!("question '{}'", q.id);
+        let at = format!("Question '{}'", q.id);
         match &q.kind {
             QuestionKind::Choice { options } => {
                 if options.is_empty() {
-                    return Err(format!("{at}: a choice needs at least one option"));
+                    return Err(format!("{at} is a choice and needs at least one option"));
                 }
                 let mut names: Vec<&str> = Vec::new();
                 for (j, o) in options.iter().enumerate() {
                     if o.name.trim().is_empty() {
-                        return Err(format!("{at}: option {} has no name", j + 1));
+                        return Err(format!(
+                            "Option {} of question '{}' has no name",
+                            j + 1,
+                            q.id
+                        ));
                     }
                     if names.contains(&o.name.as_str()) {
-                        return Err(format!("{at}: the option '{}' is offered twice", o.name));
+                        return Err(format!("{at} offers the option '{}' twice", o.name));
                     }
                     names.push(&o.name);
                 }
@@ -270,7 +278,7 @@ pub fn check_questions(questions: &[QuestionDraft]) -> Result<(), String> {
             QuestionKind::Score { levels } => {
                 if !SCORE_LEVELS.contains(&levels.len()) {
                     return Err(format!(
-                        "{at}: a score has {} to {} levels, not {}",
+                        "{at} is a score and has {} to {} levels, not {}",
                         SCORE_LEVELS.start(),
                         SCORE_LEVELS.end(),
                         levels.len()

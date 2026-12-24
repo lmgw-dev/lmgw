@@ -71,12 +71,10 @@ pub(super) struct MediaView(Memo<Option<MediaDefaultsView>>);
 
 /// Read the view for the page, again whenever the saved settings change.
 pub(super) fn provide(page_data: RwSignal<Option<serde_json::Value>>) {
+    // Nothing is read before the settings are in: their arrival would
+    // change `again` and throw the first answer away.
     let again = Signal::derive(move || {
-        page_data.with(|d| {
-            d.as_ref()
-                .map(|v| v["chat_media_defaults"].to_string())
-                .unwrap_or_default()
-        })
+        page_data.with(|d| d.as_ref().map(|v| v["chat_media_defaults"].to_string()))
     });
     provide_context(MediaView(use_view(Signal::stored(String::new()), again)));
 }
@@ -97,17 +95,20 @@ pub(super) fn MediaDefaultField(
     let Some(MediaView(view)) = use_context::<MediaView>() else {
         return ().into_any();
     };
-    let control = if field == MediaField::Voice {
-        let speak = Signal::derive(move || form.text("chat_media_defaults.speak"));
-        view! { <MediaVoiceBox value=value speak=speak view=view inherit=false bare=true/> }
-            .into_any()
-    } else {
-        view! { <MediaModelBox value=value field=field view=view inherit=false bare=true/> }
-            .into_any()
+    // Built inside the row, so the picker is named by the row's title.
+    let control = move || {
+        if field == MediaField::Voice {
+            let speak = Signal::derive(move || form.text("chat_media_defaults.speak"));
+            view! { <MediaVoiceBox value=value speak=speak view=view inherit=false bare=true/> }
+                .into_any()
+        } else {
+            view! { <MediaModelBox value=value field=field view=view inherit=false bare=true/> }
+                .into_any()
+        }
     };
     view! {
-        <Field label=d.label unit=d.unit hint=d.hint dirty=dirty error=error id=id hidden=hidden>
-            {control}
+        <Field label=d.label unit=d.unit hint=d.hint dirty=dirty error=error id=id hidden=hidden field=d.key>
+            {control()}
         </Field>
     }
     .into_any()

@@ -9,6 +9,7 @@ use lmgw_api_types::chat_media::{PreviewMode, PromptStyle};
 use crate::config::{HopKey, ImageModel, Snapshot};
 use crate::detached::detached;
 use crate::hf;
+use crate::principal::Refusal;
 use crate::runtime::{lifecycle, Class};
 use crate::state::SharedState;
 use crate::store::{self};
@@ -51,7 +52,7 @@ impl KeyMap {
                 for (k, v) in m {
                     let key = crate::sdcpp_caps::canonical_key(k);
                     if key.is_empty() {
-                        return Err("a files/args key must not be empty".into());
+                        return Err("A file or argument name must not be empty".into());
                     }
                     out.insert(key, v.clone());
                 }
@@ -198,7 +199,7 @@ impl ImageModelPatch {
             Some("clear") => Ok(None),
             Some(s) => PromptStyle::parse(s).map(Some).ok_or_else(|| {
                 format!(
-                    "prompt_style '{s}' is not one of {} (or clear)",
+                    "The prompt style '{s}' is not one of {} (or clear)",
                     PromptStyle::ALL.map(PromptStyle::as_str).join(", ")
                 )
             }),
@@ -213,7 +214,7 @@ impl ImageModelPatch {
             Some("clear") => Ok(None),
             Some(s) => PreviewMode::parse(s).map(Some).ok_or_else(|| {
                 format!(
-                    "preview_mode '{s}' is not one of {} (or clear)",
+                    "The preview mode '{s}' is not one of {} (or clear)",
                     PreviewMode::ALL.map(PreviewMode::as_str).join(", ")
                 )
             }),
@@ -239,14 +240,14 @@ impl ImageModelPatch {
                 | "gpu_pin" => {}
                 "files" => {
                     return Err(
-                        "clear: 'files' is not clearable — a row with no files names no \
+                        "The files cannot be cleared — a row with no files names no \
                          pipeline, so an empty map could only ever be refused at save time. \
                          Send the files map you want instead; it replaces the stored one \
                          wholesale."
                             .into(),
                     )
                 }
-                other => return Err(format!("clear: '{other}' is not a clearable field name")),
+                other => return Err(format!("The field '{other}' cannot be cleared")),
             }
         }
         Ok(())
@@ -392,7 +393,7 @@ fn check_image_row(
     match (named("model"), named("diffusion_model")) {
         (true, true) => {
             return Err(
-                "files names both 'model' and 'diffusion_model' — an all-in-one checkpoint and \
+                "The files name both 'model' and 'diffusion_model' — an all-in-one checkpoint and \
                  a standalone diffusion model are alternatives, not a pair. Keep the one this \
                  pipeline ships."
                     .into(),
@@ -400,7 +401,7 @@ fn check_image_row(
         }
         (false, false) => {
             return Err(
-                "files names neither 'model' (an all-in-one checkpoint) nor 'diffusion_model' \
+                "The files name neither 'model' (an all-in-one checkpoint) nor 'diffusion_model' \
                  (a standalone diffusion model) — one of the two is what loads the pipeline, \
                  and everything else (vae, clip_l, t5xxl, llm, …) hangs off it."
                     .into(),
@@ -414,7 +415,7 @@ fn check_image_row(
         let resolved = caps.resolve_key(key);
         let Some(rel) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
             return Err(format!(
-                "files key '{key}' must be a non-empty path relative to the image models dir"
+                "The file '{key}' must be a non-empty path relative to the image models dir"
             ));
         };
         check_rel_path(rel, "image models dir")?;
@@ -425,7 +426,7 @@ fn check_image_row(
         }
         if models_dir.trim().is_empty() {
             return Err(format!(
-                "the image models directory is not set, so '{rel}' cannot be resolved — choose \
+                "The image models directory is not set, so '{rel}' cannot be resolved — choose \
                  where image models are stored first: {}. Every files value is relative to \
                  that directory.",
                 crate::hf::models_dir_location("image")
@@ -500,7 +501,7 @@ fn merged_map(
 pub async fn image_model_set(
     state: &SharedState,
     p: ImageModelPatch,
-) -> Result<dto::ImageModelSaved, String> {
+) -> Result<dto::ImageModelSaved, Refusal> {
     let pin = super::gpu_pin::patched(&p.action, &p.gpu_pin, p.clear.as_deref());
     let saved = image_model_save(state, p).await?;
     super::gpu_pin::write(state, crate::runtime::Class::Image, saved.id, pin).await?;
@@ -511,7 +512,7 @@ pub async fn image_model_set(
 async fn image_model_save(
     state: &SharedState,
     p: ImageModelPatch,
-) -> Result<dto::ImageModelSaved, String> {
+) -> Result<dto::ImageModelSaved, Refusal> {
     // From the snapshot the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
     let snap = state.snapshot();
@@ -522,15 +523,15 @@ async fn image_model_save(
                 .iter()
                 .find(|m| m.id == id)
                 .cloned()
-                .ok_or_else(|| format!("no image model with id {id}"));
+                .ok_or_else(|| format!("No image model with id {id}"));
         }
-        let mid = opt(&p.model_id).ok_or("this action requires id or model_id")?;
+        let mid = opt(&p.model_id).ok_or("This action needs an id or a model id")?;
         all.iter()
             .find(|m| m.model_id == mid)
             .cloned()
             .ok_or_else(|| {
                 format!(
-                    "no image model with model_id '{mid}'; configured: {}",
+                    "No image model with id '{mid}'; configured: {}",
                     if all.is_empty() {
                         "(none)".to_string()
                     } else {
@@ -552,14 +553,23 @@ async fn image_model_save(
                 ("files", p.files.is_some()),
             ])?;
             let model_id = opt(&p.model_id).expect("checked above");
-            refuse_if_candidate_alias_name(&snap, &snap.image_public_name(&model_id))?;
+            refuse_if_candidate_alias_name(&snap, &snap.image_public_name(&model_id))
+                .map_err(|m| Refusal::taken("model_id", m))?;
+            model_id_taken(
+                snap.image_models
+                    .iter()
+                    .map(|m| (m.id, m.model_id.as_str())),
+                &model_id,
+                None,
+            )?;
             let mut files = merged_map(&p.files, false, &Map::new())?;
             normalize_image_files(&mut files);
             let args = merged_map(&p.args, false, &Map::new())?;
             let (caps, vocab_note) =
                 image_vocabulary(state, &effective_image_image(state, &opt(&p.image))).await;
             check_image_row(&caps, &models_dir, &files, &args)?;
-            let row_fallback = super::fallback::patched(p.clear.as_deref(), &p.fallback, None)?;
+            let row_fallback = super::fallback::patched(p.clear.as_deref(), &p.fallback, None)
+                .map_err(|m| Refusal::invalid("fallback", m))?;
             let mut fallback_notes = Vec::new();
             if let Some(f) = &row_fallback {
                 let owner = super::fallback::Owner::typed(
@@ -567,7 +577,9 @@ async fn image_model_save(
                     snap.image_public_name(&model_id),
                     super::fallback::ModelType::image(),
                 );
-                fallback_notes = super::fallback::validate(state, &owner, f).await?;
+                fallback_notes = super::fallback::validate(state, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             let new = store::NewImageModel {
                 model_id: model_id.clone(),
@@ -634,18 +646,7 @@ async fn image_model_save(
                     warnings: Some(warnings),
                     public_name: Some(snap.image_public_name(&model_id)),
                     command_line: Some(command_line_preview(state, Class::Image, &model_id)),
-                    message: format!(
-                        "image model '{model_id}' created — clients request it as '{}' on \
-                         /v1/images/generations{}; run lmgw__local_model_test model_id={model_id} \
-                         target=image to prove it loads and draws (its container starts on the \
-                         first request)",
-                        snap.image_public_name(&model_id),
-                        if new.edit {
-                            " and /v1/images/edits"
-                        } else {
-                            ""
-                        },
-                    ),
+                    message: created_message(&model_id, &snap.image_public_name(&model_id), &new),
                     fallback_notes,
                     ..Default::default()
                 })
@@ -683,7 +684,8 @@ async fn image_model_save(
             };
             let extra_run_args = run_args_override(extra_run_args);
             let row_fallback =
-                super::fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())?;
+                super::fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             let new_image_model_id = match (p.id, opt(&p.model_id)) {
                 (Some(_), Some(m)) => m,
                 _ => cur.model_id.clone(),
@@ -691,9 +693,14 @@ async fn image_model_save(
             // Same rename guard as `model_set`/`local_model_set` (review
             // finding X4).
             if new_image_model_id != cur.model_id {
-                refuse_if_candidate_alias_name(
-                    &snap,
-                    &snap.image_public_name(&new_image_model_id),
+                refuse_if_candidate_alias_name(&snap, &snap.image_public_name(&new_image_model_id))
+                    .map_err(|m| Refusal::taken("model_id", m))?;
+                model_id_taken(
+                    snap.image_models
+                        .iter()
+                        .map(|m| (m.id, m.model_id.as_str())),
+                    &new_image_model_id,
+                    Some(cur.id),
                 )?;
             }
             let key = HopKey::Local(Class::Image, cur.model_id.clone());
@@ -709,7 +716,9 @@ async fn image_model_save(
                     super::fallback::ModelType::image(),
                 )
                 .renamed_from(Some(old_name.clone()));
-                fallback_notes = super::fallback::validate(state, &owner, f).await?;
+                fallback_notes = super::fallback::validate(state, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             // A rename never breaks a chain (decision 27).
             let rewrites = match new_name != old_name {
@@ -830,21 +839,16 @@ async fn image_model_save(
                 // and flag, so stopping it is the whole apply — the next start
                 // renders the new row. A rename is a drop, because the container
                 // belongs to a model that no longer exists.
-                let note = if new.model_id != cur.model_id {
+                // Whether a container was there to stop: a dropped one is
+                // "stopped and removed" only then.
+                let had_container = state.runtime().contains(Class::Image, &cur.model_id);
+                let renamed = new.model_id != cur.model_id;
+                let dropped = renamed || !enabled;
+                let note = if dropped {
                     lifecycle::drop_model(state, Class::Image, &cur.model_id).await;
-                    Some(format!(
-                        "it was renamed from '{}', so that container was stopped and removed — the \
-                         next request starts '{}' fresh",
-                        cur.model_id, new.model_id
-                    ))
-                } else if enabled {
-                    lifecycle::stop_for_apply(state, Class::Image, &cur.model_id).await
+                    None
                 } else {
-                    lifecycle::drop_model(state, Class::Image, &cur.model_id).await;
-                    Some(format!(
-                        "'{}' is disabled — its container was stopped and removed",
-                        cur.model_id
-                    ))
+                    lifecycle::stop_for_apply(state, Class::Image, &cur.model_id).await
                 };
                 let peak_note = if peak_reset {
                     format!(
@@ -863,6 +867,13 @@ async fn image_model_save(
                     peak_reset: Some(peak_reset),
                     command_line: Some(command_line_preview(state, Class::Image, &new.model_id)),
                     message: match note {
+                        _ if dropped => super::dropped_words::dropped(
+                            verb,
+                            &new.model_id,
+                            had_container,
+                            renamed.then_some(cur.model_id.as_str()),
+                            &peak_note,
+                        ),
                         Some(note) => {
                             format!(
                                 "image model '{}' {} — {note}{peak_note}",
@@ -904,13 +915,17 @@ async fn image_model_save(
                     .map_err(|e| e.to_string())?;
                 state.mcp.notify_tools_changed();
                 // §3.4: immediately, not at the next boot.
+                let had_container = state.runtime().contains(Class::Image, &cur.model_id);
                 lifecycle::drop_model(state, Class::Image, &cur.model_id).await;
                 Ok(dto::ImageModelSaved {
                     ok: true,
                     id: cur.id,
-                    message: format!(
-                        "image model '{}' deleted — its container was stopped and removed",
-                        cur.model_id
+                    message: super::dropped_words::dropped(
+                        "deleted",
+                        &cur.model_id,
+                        had_container,
+                        None,
+                        "",
                     ),
                     fallback_notes,
                     ..Default::default()
@@ -919,10 +934,41 @@ async fn image_model_save(
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable)"
-        )),
+        other => {
+            Err(format!("Unknown action '{other}' (create|update|delete|enable|disable)").into())
+        }
     }
+}
+
+/// What a create says of the new row: the routes clients reach it on and the
+/// test that proves it. A row that makes video and no still has no `/v1`
+/// route (video-generation design §3), so its message names the Video lab.
+fn created_message(model_id: &str, public: &str, new: &store::NewImageModel) -> String {
+    let row = as_image_model(new);
+    if row.video_only() {
+        return format!(
+            "image model '{model_id}' created as '{public}': its pipeline makes video and no \
+             still picture, so no /v1 route serves it; its clips are made in the dashboard's \
+             Video lab. Run lmgw__local_model_test model_id={model_id} target=image to prove \
+             it loads and makes a short clip (its container starts on the first request)"
+        );
+    }
+    format!(
+        "image model '{model_id}' created — clients request it as '{public}' on \
+         /v1/images/generations{}{}; run lmgw__local_model_test model_id={model_id} \
+         target=image to prove it loads and draws (its container starts on the \
+         first request)",
+        if new.edit {
+            " and /v1/images/edits"
+        } else {
+            ""
+        },
+        if row.makes_video() {
+            ", and the dashboard's Video lab makes its clips"
+        } else {
+            ""
+        },
+    )
 }
 
 /// A [`store::NewImageModel`] as the row it would become, for the checks that
@@ -966,7 +1012,7 @@ pub(super) async fn image_model_get(
     let found = match (id, model_id) {
         (Some(id), _) => snap.image_models.iter().find(|m| m.id == id),
         (None, Some(mid)) => snap.image_models.iter().find(|m| m.model_id == mid),
-        (None, None) => return Err("pass id or model_id".into()),
+        (None, None) => return Err("This action needs an id or a model id".into()),
     };
     let Some(m) = found else {
         return Ok(None);
@@ -999,7 +1045,11 @@ pub(super) async fn image_model_get(
         args: m.args.clone(),
         modes: m.modes(),
         edit: m.edit,
-        endpoints: if m.edit {
+        // A row that makes video and no still has no /v1 route
+        // (video-generation design §3).
+        endpoints: if m.video_only() {
+            Vec::new()
+        } else if m.edit {
             vec![
                 "/v1/images/generations".to_string(),
                 "/v1/images/edits".to_string(),

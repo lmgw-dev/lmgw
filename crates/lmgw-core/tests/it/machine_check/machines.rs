@@ -382,7 +382,7 @@ async fn an_amd_card_with_nvidia_settings_does_not_fit() {
     assert_eq!(fit.cause, Some(MachineCause::SettingsForNvidia));
     assert!(
         fit.detail.iter().any(|l| l.starts_with(
-            "Settings → Runtimes → Chat → Extra podman run args: --device nvidia.com/gpu=all"
+            "Settings → Model containers → Chat → Extra podman run args: --device nvidia.com/gpu=all"
         )),
         "{:?}",
         fit.detail

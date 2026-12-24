@@ -7,6 +7,7 @@ use lmgw_api_types as dto;
 
 use crate::config::{AuxKind, AuxModel, HopKey};
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::runtime::{lifecycle, Class};
 use crate::state::SharedState;
 use crate::store::{self, NewAuxModel};
@@ -153,7 +154,7 @@ pub fn check_aux_flags(
     };
     if has(other) {
         return Err(format!(
-            "remove --{other} from the extra flags: this is a '{}' model, so lmgw writes \
+            "Remove --{other} from the extra flags: this is a '{}' model, so lmgw writes \
              `{own} = true` for it and the two flags contradict each other. A section serving \
              embeddings with reranking on answers every request with an all-zero vector.",
             kind.as_str()
@@ -162,7 +163,7 @@ pub fn check_aux_flags(
     if let Some(p) = pooling.filter(|p| !p.is_empty()) {
         if !POOLING_VALUES.contains(&p) {
             return Err(format!(
-                "unknown pooling '{p}' (expected one of {})",
+                "Unknown pooling '{p}' (expected one of {})",
                 POOLING_VALUES.join(", ")
             ));
         }
@@ -172,14 +173,14 @@ pub fn check_aux_flags(
     }
     if pooling.is_some_and(|p| !p.is_empty()) {
         return Err(
-            "rerank models take no pooling — `reranking = true` selects rank pooling itself, \
+            "Rerank models take no pooling — `reranking = true` selects rank pooling itself, \
              and setting pooling as well stops reranking working"
                 .into(),
         );
     }
     if has("pooling") {
         return Err(
-            "remove --pooling from the extra flags: a rerank section must carry no pooling key"
+            "Remove --pooling from the extra flags: a rerank section must carry no pooling key"
                 .into(),
         );
     }
@@ -367,7 +368,7 @@ pub(super) async fn aux_model_get(
     let found = match (id, model_id) {
         (Some(id), _) => snap.aux_models.iter().find(|m| m.id == id),
         (None, Some(mid)) => snap.aux_models.iter().find(|m| m.model_id == mid),
-        (None, None) => return Err("pass id or model_id".into()),
+        (None, None) => return Err("This action needs an id or a model id".into()),
     };
     let Some(m) = found else {
         return Ok(None);
@@ -441,7 +442,7 @@ pub(super) async fn aux_model_get(
 pub async fn aux_model_set(
     state: &SharedState,
     p: AuxModelPatch,
-) -> Result<dto::AuxModelSaved, String> {
+) -> Result<dto::AuxModelSaved, Refusal> {
     // From the snapshot the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
     let pin = super::gpu_pin::patched(&p.action, &p.gpu_pin, p.clear.as_deref());
@@ -458,7 +459,7 @@ pub async fn aux_model_set_holding(
     state: &SharedState,
     routing: tokio::sync::OwnedMutexGuard<()>,
     p: AuxModelPatch,
-) -> Result<dto::AuxModelSaved, String> {
+) -> Result<dto::AuxModelSaved, Refusal> {
     let snap = state.snapshot();
     let all = snap.aux_models.clone();
     let find = || -> Result<AuxModel, String> {
@@ -467,13 +468,13 @@ pub async fn aux_model_set_holding(
                 .iter()
                 .find(|m| m.id == id)
                 .cloned()
-                .ok_or_else(|| format!("no aux model with id {id}"));
+                .ok_or_else(|| format!("No aux model with id {id}"));
         }
-        let mid = opt(&p.model_id).ok_or("this action requires id or model_id")?;
+        let mid = opt(&p.model_id).ok_or("This action needs an id or a model id")?;
         all.iter()
             .find(|m| m.model_id == mid)
             .cloned()
-            .ok_or_else(|| format!("no aux model with model_id '{mid}'"))
+            .ok_or_else(|| format!("No aux model with id '{mid}'"))
     };
     let models_dir = snap.settings.aux_router.models_dir.clone();
     let check_path = |rel: &str| -> Result<(), String> {
@@ -485,7 +486,7 @@ pub async fn aux_model_set_holding(
             return Ok(());
         }
         Err(format!(
-            "gguf_path '{rel}' is not under the aux models directory ({models_dir}). Use \
+            "Model file '{rel}' is not under the aux models directory ({models_dir}). Use \
              lmgw__gguf_files target=aux to see what is there, or lmgw__hf_add target=aux to \
              download it from Hugging Face. (The chat models directory is a different tree — \
              an aux row cannot address a file there.)"
@@ -493,7 +494,7 @@ pub async fn aux_model_set_holding(
     };
     let parse_kind = |s: &str| {
         AuxKind::parse(s.trim())
-            .ok_or_else(|| format!("unknown kind '{s}' (embed|rerank|decision)"))
+            .ok_or_else(|| format!("Unknown kind '{s}' (embed, rerank or decision)"))
     };
 
     match p.action.as_str() {
@@ -504,29 +505,45 @@ pub async fn aux_model_set_holding(
             ])?;
             let model_id = opt(&p.model_id).expect("checked above");
             let kind = match opt(&p.kind) {
-                Some(k) => parse_kind(&k)?,
+                Some(k) => parse_kind(&k).map_err(|m| Refusal::invalid("kind", m))?,
                 None => AuxKind::Embed,
             };
             // The kind picks the prefix (decision-models design §3.10).
             let public_name = snap.aux_name_for(kind, &model_id);
-            refuse_if_candidate_alias_name(&snap, &public_name)?;
+            refuse_if_candidate_alias_name(&snap, &public_name)
+                .map_err(|m| Refusal::taken("model_id", m))?;
+            model_id_taken(
+                snap.aux_models.iter().map(|m| (m.id, m.model_id.as_str())),
+                &model_id,
+                None,
+            )?;
             let gguf_path = strip_models_prefix(&opt(&p.gguf_path).expect("checked above"));
-            check_path(&gguf_path)?;
+            check_path(&gguf_path).map_err(|m| Refusal::invalid("gguf_path", m))?;
             let pooling = opt(&p.pooling);
             let args = match &p.extra_args {
                 Some(a) => arg_list(a)?,
                 None => vec![],
             };
             check_aux_flags(kind, pooling.as_deref(), &args)?;
-            let row_fallback = super::fallback::patched(p.clear.as_deref(), &p.fallback, None)?;
+            let row_fallback = super::fallback::patched(p.clear.as_deref(), &p.fallback, None)
+                .map_err(|m| Refusal::invalid("fallback", m))?;
             let mut fallback_notes = Vec::new();
             if let Some(f) = &row_fallback {
+                let width = match kind {
+                    AuxKind::Embed => {
+                        super::fallback::width_of_file(state, &models_dir, &gguf_path).await
+                    }
+                    _ => None,
+                };
                 let owner = super::fallback::Owner::typed(
                     None,
                     public_name.clone(),
                     super::fallback::ModelType::aux(kind),
-                );
-                fallback_notes = super::fallback::validate(state, &owner, f).await?;
+                )
+                .with_width(width);
+                fallback_notes = super::fallback::validate(state, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             fallback::check_decision_fallback(state, &snap, kind, row_fallback.as_deref()).await?;
             let f = fields::patched(&p, None)?;
@@ -620,9 +637,9 @@ pub async fn aux_model_set_holding(
                 Some(g) => strip_models_prefix(&g),
                 None => cur.gguf_path.clone(),
             };
-            check_path(&gguf_path)?;
+            check_path(&gguf_path).map_err(|m| Refusal::invalid("gguf_path", m))?;
             let kind = match opt(&p.kind) {
-                Some(k) => parse_kind(&k)?,
+                Some(k) => parse_kind(&k).map_err(|m| Refusal::invalid("kind", m))?,
                 None => cur.kind,
             };
             // An empty string clears, like the dashboard's editor sends it.
@@ -654,7 +671,8 @@ pub async fn aux_model_set_holding(
             };
             let extra_run_args = run_args_override(extra_run_args);
             let row_fallback =
-                super::fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())?;
+                super::fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             let new_aux_model_id = match (p.id, opt(&p.model_id)) {
                 (Some(_), Some(m)) => m,
                 _ => cur.model_id.clone(),
@@ -665,8 +683,14 @@ pub async fn aux_model_set_holding(
             let old_public_name = snap.aux_public_name(&cur);
             let new_public_name = snap.aux_name_for(kind, &new_aux_model_id);
             if new_public_name != old_public_name {
-                refuse_if_candidate_alias_name(&snap, &new_public_name)?;
+                refuse_if_candidate_alias_name(&snap, &new_public_name)
+                    .map_err(|m| Refusal::taken("model_id", m))?;
             }
+            model_id_taken(
+                snap.aux_models.iter().map(|m| (m.id, m.model_id.as_str())),
+                &new_aux_model_id,
+                Some(cur.id),
+            )?;
             // A fallback is checked when it changes, and when the row's kind
             // does (its type changes with it, §14.2 item 4). A row turned into
             // a decision row keeps no fallback that cannot answer System One
@@ -677,13 +701,22 @@ pub async fn aux_model_set_holding(
             let fallback_changed = kind != cur.kind || row_fallback != cur.fallback;
             if fallback_changed {
                 if let Some(f) = &row_fallback {
+                    let width = match kind {
+                        AuxKind::Embed => {
+                            super::fallback::width_of_file(state, &models_dir, &gguf_path).await
+                        }
+                        _ => None,
+                    };
                     let owner = super::fallback::Owner::typed(
                         Some(key.clone()),
                         new_public_name.clone(),
                         super::fallback::ModelType::aux(kind),
                     )
-                    .renamed_from(Some(old_public_name.clone()));
-                    fallback_notes = super::fallback::validate(state, &owner, f).await?;
+                    .renamed_from(Some(old_public_name.clone()))
+                    .with_width(width);
+                    fallback_notes = super::fallback::validate(state, &owner, f)
+                        .await
+                        .map_err(|m| Refusal::invalid("fallback", m))?;
                 }
                 fallback::check_decision_fallback(state, &snap, kind, row_fallback.as_deref())
                     .await?;
@@ -773,34 +806,29 @@ pub async fn aux_model_set_holding(
                 // the *current* model id so a rename stops the container that
                 // exists — see the chat path in `local_model_set` for why a
                 // rename is a drop rather than a stop.
-                let note = if new.model_id != cur.model_id {
+                // Whether a container was there to stop: a dropped one is
+                // "stopped and removed" only then.
+                let had_container = state.runtime().contains(Class::Aux, &cur.model_id);
+                let renamed = new.model_id != cur.model_id;
+                let message = if renamed || !enabled {
                     lifecycle::drop_model(state, Class::Aux, &cur.model_id).await;
-                    Some(format!(
-                        "it was renamed from '{}', so that container was stopped and removed — the \
-                         next request starts '{}' fresh",
-                        cur.model_id, new.model_id
-                    ))
-                } else if enabled {
-                    lifecycle::stop_for_apply(state, Class::Aux, &cur.model_id).await
+                    let from = renamed.then_some(cur.model_id.as_str());
+                    super::dropped_words::dropped(verb, &new.model_id, had_container, from, "")
                 } else {
-                    lifecycle::drop_model(state, Class::Aux, &cur.model_id).await;
-                    Some(format!(
-                        "'{}' is disabled — its container was stopped and removed",
-                        cur.model_id
-                    ))
-                };
-                Ok(dto::AuxModelSaved {
-                    ok: true,
-                    id: cur.id,
-                    warnings: Some(warnings),
-                    message: match note {
+                    match lifecycle::stop_for_apply(state, Class::Aux, &cur.model_id).await {
                         Some(note) => format!("aux model '{}' {} — {note}", new.model_id, verb),
                         None => format!(
                             "aux model '{}' {} — it is not running, so the next request \
                              starts it with the new configuration",
                             new.model_id, verb
                         ),
-                    },
+                    }
+                };
+                Ok(dto::AuxModelSaved {
+                    ok: true,
+                    id: cur.id,
+                    warnings: Some(warnings),
+                    message,
                     fallback_notes,
                     ..Default::default()
                 })
@@ -829,13 +857,17 @@ pub async fn aux_model_set_holding(
                     .await
                     .map_err(|e| e.to_string())?;
                 // §3.4: immediately, not at the next boot.
+                let had_container = state.runtime().contains(Class::Aux, &cur.model_id);
                 lifecycle::drop_model(state, Class::Aux, &cur.model_id).await;
                 Ok(dto::AuxModelSaved {
                     ok: true,
                     id: cur.id,
-                    message: format!(
-                        "aux model '{}' deleted — its container was stopped and removed",
-                        cur.model_id
+                    message: super::dropped_words::dropped(
+                        "deleted",
+                        &cur.model_id,
+                        had_container,
+                        None,
+                        "",
                     ),
                     fallback_notes,
                     ..Default::default()
@@ -844,9 +876,9 @@ pub async fn aux_model_set_holding(
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable)"
-        )),
+        other => {
+            Err(format!("Unknown action '{other}' (create|update|delete|enable|disable)").into())
+        }
     }
 }
 

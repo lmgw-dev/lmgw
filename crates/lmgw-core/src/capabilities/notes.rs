@@ -27,7 +27,9 @@ use super::{ModelCapabilities, ProjectorStatus, ReasoningCaps};
 /// just built — `None` when the GGUF could not be read, which is itself the
 /// first thing the notes say. `signals` are the template heuristics behind it,
 /// for the facts the published object deliberately leaves out (which effort
-/// variable the template reads at all).
+/// variable the template reads at all). `off_as_none`: the row's llama-server
+/// said its template takes `none` as an effort of its own, so an off reaches
+/// it as that (design §3.7, §5.3).
 pub fn notes_for_local(
     model: &LocalModel,
     caps: Option<&ModelCapabilities>,
@@ -35,6 +37,7 @@ pub fn notes_for_local(
     max_output_tokens: Option<u64>,
     projector: ProjectorStatus<'_>,
     projector_summary: Option<&ModelSummary>,
+    off_as_none: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
     let p = &model.params;
@@ -53,14 +56,29 @@ pub fn notes_for_local(
         return out;
     };
 
+    let sw = super::row_switches::row_switches(p, &model.args);
     if let Some(r) = caps.reasoning.as_ref() {
-        out.extend(local_reasoning_notes(r, p, signals));
-        if let Some(note) = unreachable_effort_note(signals) {
+        out.extend(local_reasoning_notes(r, p, &sw, signals, off_as_none));
+        if let Some(note) = unreachable_effort_note(signals).filter(|_| !sw.no_jinja) {
             out.push(note);
         }
         if may_think(r) {
             out.push(trace_note(p.reasoning_format.as_deref()));
         }
+    }
+    // A template the server renders that lmgw did not read (design §3.2).
+    // Under `--no-jinja` it renders none, and the reasoning note says what
+    // the flag does there.
+    if let Some(flag) = sw.template_flag.as_deref().filter(|_| !sw.no_jinja) {
+        let read = match p.chat_template_file.as_deref().filter(|f| !f.is_empty()) {
+            Some(f) => format!("the row's chat template file {f}"),
+            None => "the chat template in the model file".to_string(),
+        };
+        out.push(format!(
+            "This row's extra llama-server flags set {flag}, so llama-server renders that \
+             template; lmgw does not read it yet, and the reasoning and tool calls published \
+             here are read from {read}."
+        ));
     }
 
     if let Some(m) = caps.input_modalities.as_ref() {
@@ -132,11 +150,13 @@ fn may_think(r: &ReasoningCaps) -> bool {
 fn local_reasoning_notes(
     r: &ReasoningCaps,
     p: &LlamaParams,
+    sw: &super::row_switches::RowSwitches,
     signals: Option<&TemplateSignals>,
+    off_as_none: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
     let state = if r.enabled == Some(true) { "ON" } else { "OFF" };
-    let flags = configured_flags(p);
+    let flags = configured_flags(p, sw);
     let flags_clause = flags.map(|f| format!(" ({f})")).unwrap_or_default();
 
     match r.kind.as_str() {
@@ -171,6 +191,24 @@ fn local_reasoning_notes(
              variable."
         )),
         "toggle" => out.push(format!("Reasoning is {state} by default{flags_clause}.")),
+        // `--no-jinja`: the template the signals came from is not rendered.
+        _ if sw.no_jinja => out.push(match sw.template_flag.as_deref() {
+            None => "Thinking is off on this row: its extra llama-server flags include \
+                     --no-jinja, so llama-server does not render the model's chat template (it \
+                     formats the turns from its own built-in list) and hands the model no \
+                     thinking switch, and no request can turn one on. Only a model that thinks \
+                     unprompted still produces a trace."
+                .to_string(),
+            // llama-server's own startup error suggests `--chat-template
+            // chatml` beside `--no-jinja`: it picks the built-in format.
+            Some(flag) => format!(
+                "Thinking is off on this row: its extra llama-server flags include --no-jinja \
+                 and {flag}, so llama-server renders no chat template; it formats the turns in \
+                 the built-in format it matches to that {flag}, hands the model no thinking \
+                 switch, and no request can turn one on. Only a model that thinks unprompted \
+                 still produces a trace."
+            ),
+        }),
         // `fixed` with a thinking template: the row either always thinks, or
         // has had its only brake (a zero budget) pulled.
         _ if r.enabled == Some(true) => out.push(format!(
@@ -178,11 +216,14 @@ fn local_reasoning_notes(
              unconditionally and reads no switch lmgw can set, so no per-request control turns \
              it off — only --reasoning-budget 0 on the model row does."
         )),
-        _ if p.reasoning_budget == Some(0) => out.push(
-            "Thinking is switched off on this row by --reasoning-budget 0, and this chat \
-             template offers no per-request switch to turn it back on."
-                .to_string(),
-        ),
+        // The budget in effect, typed or freeform, as `enabled` reads it.
+        _ if sw.budget_off => out.push(format!(
+            "Thinking is switched off on this row by {}, and this chat template offers no \
+             per-request switch to turn it back on.",
+            sw.budget_flag
+                .as_deref()
+                .unwrap_or("a thinking budget of 0")
+        )),
         _ => out.push(
             "This model does not reason: its chat template renders no thinking trace and \
              reads no thinking variable, so the reasoning headers do nothing on it."
@@ -190,13 +231,70 @@ fn local_reasoning_notes(
         ),
     }
 
-    if r.kind != "fixed" && r.can_disable == Some(false) {
+    // Two settings that disagree (the Reasoning setting and the kwarg, the
+    // usual case): the published value is the later one's, as the server's.
+    if let Some(o) = sw.overridden.as_deref().filter(|_| r.kind != "fixed") {
+        out.push(format!(
+            "The row sets thinking both ways: llama-server reads {o}, and the later one decides."
+        ));
+    }
+
+    // A reader of the template would expect the opposite of the state above:
+    // llama-server hands every render an `enable_thinking` of its own, so the
+    // template's default never applies (design §3.2). Said wherever the row
+    // leaves the switch to the engine (`auto` and an effort included), with
+    // the ways to switch it off in the editor's and the API's words. A zero
+    // budget is not one of them: the server still hands the template `true`
+    // and the budget sampler ends the trace, which is why it publishes off.
+    if r.kind != "fixed"
+        && r.enabled == Some(true)
+        && sw.thinking.is_none()
+        && !sw.budget_off
+        && sw.bad_kwarg.is_none()
+        && signals.is_some_and(|s| s.enable_thinking_default == Some(false))
+    {
         out.push(
-            "Switching thinking off per request is not possible on this model: its chat \
-             template does not read enable_thinking, which is the only switch llama-server \
-             has to set."
+            "Its chat template's own default for enable_thinking is false, but that default \
+             never applies: llama-server hands this template enable_thinking true. The \
+             template's thinking goes off with the model's Reasoning setting off, or per \
+             request with the header x-lmgw-reasoning: off or the body chat_template_kwargs \
+             {\"enable_thinking\": false}. A Thinking budget of 0 leaves that switch on and \
+             ends every trace at once, which lmgw publishes as off."
                 .to_string(),
         );
+    }
+
+    if r.kind != "fixed" && r.can_disable == Some(false) {
+        out.push(match off_as_none {
+            // The server said its template takes `none` as an effort of its
+            // own (design §3.7): an off goes out as that too (§5.3).
+            true => "This model has no switch for thinking: its chat template does not read \
+                     enable_thinking. An off (x-lmgw-reasoning: off, or reasoning_effort: \
+                     \"none\") reaches it as the effort \"none\", the lowest its template \
+                     takes; whether it then still thinks is the model's own."
+                .to_string(),
+            false => "Switching thinking off per request is not possible on this model: its \
+                      chat template does not read enable_thinking, which is the only switch \
+                      llama-server has to set."
+                .to_string(),
+        });
+    }
+
+    // What the server will not take is read as if it were not there
+    // (`row_switches`), and said so.
+    for item in &sw.refused {
+        out.push(format!(
+            "llama-server will not start with {item}; the reasoning published here reads the \
+             row as if that flag were not there."
+        ));
+    }
+    if let Some(bad) = sw.bad_kwarg.as_deref() {
+        out.push(format!(
+            "The kwarg {bad} is not true or false: llama-server answers every request that does \
+             not set enable_thinking itself (as x-lmgw-reasoning: on|off does) with 400 \
+             (invalid type), and the reasoning published here reads the row as if that kwarg \
+             were not there."
+        ));
     }
     out
 }
@@ -218,10 +316,16 @@ fn unreachable_effort_note(signals: Option<&TemplateSignals>) -> Option<String> 
 }
 
 /// The row's own reasoning flags, verbatim, so the stated default is
-/// traceable to a setting rather than asserted.
-fn configured_flags(p: &LlamaParams) -> Option<String> {
+/// traceable to a setting rather than asserted: the typed ones, then the
+/// freeform ones llama-server takes (`row_switches`), said to be there.
+fn configured_flags(p: &LlamaParams, sw: &super::row_switches::RowSwitches) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(v) = p.reasoning.as_deref() {
+    // A word llama-server refuses is in its own note instead.
+    if let Some(v) = p
+        .reasoning
+        .as_deref()
+        .filter(|v| super::row_switches::engine_word(v).is_some())
+    {
         parts.push(format!("--reasoning {v}"));
     }
     if let Some(v) = p.reasoning_effort.as_deref() {
@@ -241,6 +345,12 @@ fn configured_flags(p: &LlamaParams) -> Option<String> {
         {
             parts.push(format!("chat_template_kwargs.{key} {v}"));
         }
+    }
+    if !sw.freeform.is_empty() {
+        parts.push(format!(
+            "{} in the extra llama-server flags",
+            sw.freeform.join(", ")
+        ));
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -547,6 +657,80 @@ fn arg_default(model: &ImageModel, key: &str) -> String {
 /// model's container is up and has answered its capabilities route — what the
 /// loaded pipeline itself accepts.
 pub fn notes_for_image(model: &ImageModel, probed: Option<&ImageCapabilities>) -> Vec<String> {
+    // A row that makes video and no still has none of the image routes'
+    // notes: they describe requests lmgw refuses for it.
+    if model.video_only() {
+        return video_notes(model, probed);
+    }
+    let mut out = still_notes(model, probed);
+    if model.makes_video() {
+        out.extend(video_notes(model, probed));
+    }
+    out
+}
+
+/// What a row that makes video says about it (video-generation design §3):
+/// that no `/v1` route serves it and where it is made instead, the clip
+/// defaults its flags set, and — while its container is up — what the loaded
+/// pipeline reports for `vid_gen`.
+fn video_notes(model: &ImageModel, probed: Option<&ImageCapabilities>) -> Vec<String> {
+    let mut out = vec![
+        "Video generation: no /v1 route serves it yet, so this model publishes no endpoint for \
+         it. lmgw makes its clips in the dashboard's Video lab, as a job on the image server's \
+         own POST /sdcpp/v1/vid_gen, and returns one encoded file (webm, animated webp, avi, or \
+         mp4 where the build has it)."
+            .to_string(),
+    ];
+    if model.video_only() {
+        out.push(
+            "This row's modes name vid_gen only, so lmgw refuses POST /v1/images/generations and \
+             /v1/images/edits for it before the request reaches the container: its pipeline \
+             draws no still, and sd-server answers one with \"current model does not support \
+             img_gen\"."
+                .to_string(),
+        );
+    }
+    out.push(format!(
+        "Clip defaults this row starts sd-server with: width {}, height {}, video-frames {}, fps \
+         {}, steps {}, cfg-scale {}, flow-shift {} — \"server default\" means the row sets no \
+         such flag and sd-server's own default applies. The model aligns the frame count itself \
+         (Wan, HunyuanVideo and LingBot to 4n+1, LTX to 8n+1, MiniMax-H3 to 17n+5), so a clip can \
+         come back a few frames longer than asked.",
+        arg_default(model, "width"),
+        arg_default(model, "height"),
+        arg_default(model, "video_frames"),
+        arg_default(model, "fps"),
+        arg_default(model, "steps"),
+        arg_default(model, "cfg_scale"),
+        arg_default(model, "flow_shift"),
+    ));
+    if let Some(caps) = probed {
+        if caps.supported_modes.iter().any(|m| m == "vid_gen") {
+            let formats = caps.formats_of("vid_gen");
+            let features = caps.features_of("vid_gen");
+            let mut said = Vec::new();
+            if !formats.is_empty() {
+                said.push(format!(
+                    "clip formats {} (the first is its default)",
+                    formats.join(", ")
+                ));
+            }
+            if !features.is_empty() {
+                said.push(format!("video features {}", features.join(", ")));
+            }
+            if !said.is_empty() {
+                out.push(format!(
+                    "The pipeline currently loaded in this row's container reports {}.",
+                    said.join("; ")
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The image routes' notes of a row that draws stills.
+fn still_notes(model: &ImageModel, probed: Option<&ImageCapabilities>) -> Vec<String> {
     let mut out = vec![
         "Image generation: POST /v1/images/generations with {model, prompt} and optionally n, \
          size (WIDTHxHEIGHT), output_format (png|jpeg|webp) and output_compression (0-100). \

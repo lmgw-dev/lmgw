@@ -1,18 +1,20 @@
 //! The handlers WP4 added (document-conversion design §4.2): image files
 //! through text recognition ([`super::super::ocr`]), and legacy `.xls`,
-//! HTML, EPUB and e-mail, each parsed by lmgw's reader executable
+//! HTML, EPUB, e-mail and Outlook messages (`.msg`), each parsed by lmgw's
+//! reader executable
 //! ([`super::super::reader`]) on a slot of the tool pool and given to the
 //! conversion as a [`Read`]. Nothing of these files is parsed in this
 //! process: what arrives here is the reader's bounded answer (markdown,
 //! cells, a message's fields and its attachments' bytes).
 //!
-//! An e-mail's attachments are read through the capability table like files
-//! of their own (§4.2, "attachments recurse through the table"): each is
+//! An e-mail's attachments, and an Outlook message's, are read through the
+//! capability table like files of their own (§4.2, "attachments recurse through the table"): each is
 //! sniffed and resolved, read by its handler (in a slot of its own, by a
 //! child where its format needs one) and its parts follow the message's,
 //! named after the attachment; one that cannot be read is a `part_failed`
 //! warning and the rest is returned. A message attached to a message is
-//! read the same way, at most [`MAX_ATTACHMENT_DEPTH`] deep. What each
+//! read the same way (an `.eml` in an `.eml`, a `.msg` in a `.msg`, one in
+//! the other), at most [`MAX_ATTACHMENT_DEPTH`] deep. What each
 //! attachment converts to is charged to the request's output budget as it
 //! is read, so a message cannot hold more converted text than a request of
 //! plain files could: once the budget is spent, the attachments not yet
@@ -44,6 +46,29 @@ mod late;
 /// How deep messages attached to messages are read: 3 (a forward of a
 /// forward of a forward). A deeper one is named, not read.
 pub const MAX_ATTACHMENT_DEPTH: u32 = 3;
+
+/// What an Outlook message's reader may take out of the file beyond twice
+/// its size ([`msg_budget`]): 1 MiB, for the tables and the filled sectors
+/// of the compound files it writes attached messages out as.
+pub const MSG_BUDGET_SLACK_BYTES: u64 = 1 << 20;
+
+/// The bytes lmgw's reader may take out of an Outlook message of `len`
+/// bytes (`Op::Msg`'s budget): twice the file and
+/// [`MSG_BUDGET_SLACK_BYTES`], at most `MAX_UNCOMPRESSED_BYTES`.
+///
+/// A message's streams are in its file once, so reading each once takes no
+/// more than the file; an attached message is copied into a file of its
+/// own, and a signed message's attachments are held beside the part they
+/// were in, each at most the file again. A compound file can also name the
+/// same bytes from many streams, and then they come to far more than the
+/// file: an `.eml`'s attachments are bounded by the upload, and with this
+/// a `.msg`'s are too, at about twice it, whatever its directory says. The
+/// attachments past it are named and left (the reader's note).
+pub fn msg_budget(len: u64) -> u64 {
+    len.saturating_mul(2)
+        .saturating_add(MSG_BUDGET_SLACK_BYTES)
+        .min(MAX_UNCOMPRESSED_BYTES)
+}
 
 /// `md`'s blocks, docling's picture placeholder as a figure.
 fn blocks(md: &str) -> Vec<Block> {
@@ -393,29 +418,40 @@ pub(super) fn has_placeholder(body: &Body) -> bool {
     }
 }
 
-/// An e-mail message, its attachments read through the table (module doc).
+/// A message (`format`: an `.eml`, [`Format::Email`], or an Outlook
+/// `.msg`, [`Format::Msg`]), its attachments read through the table (module
+/// doc).
 pub(super) async fn email(
     bytes: Bytes,
+    format: Format,
     plan: &Plan,
     facts: &ToolFacts,
     budget: &Arc<OutputBudget>,
     depth: u32,
 ) -> Result<Read, Failure> {
-    // The body as a document, and the attachments, which decoding never
-    // makes larger than the message.
+    // The body as a document, and the attachments. Decoding never makes an
+    // e-mail's larger than the message; an Outlook message's are held to
+    // about twice the file by the reader's budget (`msg_budget`).
     let bound = MAX_UNCOMPRESSED_BYTES.saturating_add(bytes.len() as u64);
-    let frame = reader::read(facts, Op::Email, Input::Bytes(bytes), bound)
+    let op = if format == Format::Msg {
+        Op::Msg {
+            budget: msg_budget(bytes.len() as u64),
+        }
+    } else {
+        Op::Email
+    };
+    let frame = reader::read(facts, op, Input::Bytes(bytes), bound)
         .await
-        .map_err(|e| unread(Format::Email, e))?;
+        .map_err(|e| unread(format, e))?;
     let lens: Vec<u64> = match &frame.answer {
         Answer::Mail(m) => m.attachments.iter().map(|a| a.len).collect(),
-        _ => return Err(unread(Format::Email, reader::unexpected())),
+        _ => return Err(unread(format, reader::unexpected())),
     };
     let Some(blobs) = frame.blobs(&lens) else {
-        return Err(unread(Format::Email, reader::unexpected()));
+        return Err(unread(format, reader::unexpected()));
     };
     let Answer::Mail(mail) = frame.answer else {
-        return Err(unread(Format::Email, reader::unexpected()));
+        return Err(unread(format, reader::unexpected()));
     };
     let mut head = Vec::new();
     if let Some(s) = &mail.subject {
@@ -616,7 +652,7 @@ pub(super) async fn email(
         None => Body::Doc(doc),
     };
     Ok(Read {
-        format: Format::Email,
+        format,
         parts,
         by_source,
         body,

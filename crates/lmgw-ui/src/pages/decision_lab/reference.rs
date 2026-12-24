@@ -57,13 +57,13 @@ pub(super) fn Reference(lab: Lab) -> impl IntoView {
                                     </span>
                                 </div>
                                 <div class="caps-row">
-                                    <span class="k" title="ctx_size">"Context size"</span>
+                                    <span class="k" title="Set on the model's row">"Context size"</span>
                                     <span class="v mono-sm">
                                         {f.ctx_size.map(|c| c.to_string()).unwrap_or_else(|| "default".into())}
                                     </span>
                                 </div>
                                 <div class="caps-row">
-                                    <span class="k" title="n_ctx_slot, from the running server">"Context per slot"</span>
+                                    <span class="k" title="What the running server reports for one slot">"Context per slot"</span>
                                     <span class="v mono-sm">
                                         {f
                                             .n_ctx_slot
@@ -105,7 +105,7 @@ pub(super) fn Reference(lab: Lab) -> impl IntoView {
                         }
                     });
                 view! {
-                    <h3 class="lab-h3">"Limits"</h3>
+                    <h2 class="lab-h3">"Limits"</h2>
                     {if m.limits.is_empty() {
                         view! {
                             <p class="mini-note dim">
@@ -122,7 +122,7 @@ pub(super) fn Reference(lab: Lab) -> impl IntoView {
                 }
                     .into_any()
             }}
-            <h3 class="lab-h3">"Question types"</h3>
+            <h2 class="lab-h3">"Question types"</h2>
             <ul class="side-notes">
                 <li>
                     <b>"choice"</b>

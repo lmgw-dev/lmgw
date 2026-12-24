@@ -81,7 +81,7 @@ impl OngoingDraft {
             Some(
                 count(
                     &self.idle.get_untracked(),
-                    "New thread after (idle minutes)",
+                    "New conversation after (idle minutes)",
                 )?
                 .unwrap_or(0),
             )
@@ -142,27 +142,32 @@ fn global_text(days: Option<i64>, never: &str) -> String {
     }
 }
 
-/// "Ongoing conversation" and "Retention", for [`super::FolderSettingsForm`].
+/// "Ongoing chat" and "Retention", for [`super::FolderSettingsForm`].
 #[component]
 pub(super) fn OngoingFields(draft: OngoingDraft) -> impl IntoView {
     let g = globals();
     let global = move || g.get().flatten();
+    // Each label names its field.
+    let id = |what: &str| lmgw_ui_kit::widgets::field_ctx::unique_id(&format!("folder-{what}"));
+    let (idle_id, archive_id, purge_id) = (id("idle"), id("archive"), id("purge"));
+    let (archive_for, purge_for) = (archive_id.clone(), purge_id.clone());
     view! {
         <div class="field">
-            <label>"Ongoing conversation"</label>
+            <label>"Ongoing chat"</label>
             <label class="row" style="gap:6px">
                 <input
                     type="checkbox"
                     prop:checked=move || draft.on.get()
                     on:change=move |ev| draft.on.set(event_target_checked(&ev))
                 />
-                "One conversation: every client continues its current thread"
+                "One chat: every client continues its current conversation"
             </label>
             <Show when=move || draft.on.get()>
                 <div class="field-grid ongoing-grid" style="--field-min:220px">
                     <div class="field">
-                        <label>"New thread after (idle minutes)"</label>
+                        <label for=idle_id.clone()>"New conversation after (idle minutes)"</label>
                         <input
+                            id=idle_id.clone()
                             class="input mono"
                             inputmode="numeric"
                             placeholder="0"
@@ -172,7 +177,7 @@ pub(super) fn OngoingFields(draft: OngoingDraft) -> impl IntoView {
                     </div>
                 </div>
                 <p class="dim">
-                    "A new thread starts once the current one has had no message for this long; 0 starts one only when asked (New conversation)."
+                    "A new conversation starts once the current one has had no message for this long; 0 starts one only when asked (New conversation)."
                 </p>
             </Show>
         </div>
@@ -180,8 +185,9 @@ pub(super) fn OngoingFields(draft: OngoingDraft) -> impl IntoView {
             <label>"Retention"</label>
             <div class="field-grid" style="--field-min:200px">
                 <div class="field">
-                    <label>"Archive after (days idle)"</label>
+                    <label for=archive_for>"Archive after (days idle)"</label>
                     <input
+                        id=archive_id
                         class="input mono"
                         inputmode="numeric"
                         placeholder=move || global_text(global().map(|g| g.0), "never")
@@ -190,8 +196,9 @@ pub(super) fn OngoingFields(draft: OngoingDraft) -> impl IntoView {
                     />
                 </div>
                 <div class="field">
-                    <label>"Delete after (days archived)"</label>
+                    <label for=purge_for>"Delete after (days archived)"</label>
                     <input
+                        id=purge_id
                         class="input mono"
                         inputmode="numeric"
                         placeholder=move || global_text(global().map(|g| g.1), "keep")
@@ -201,7 +208,7 @@ pub(super) fn OngoingFields(draft: OngoingDraft) -> impl IntoView {
                 </div>
             </div>
             <p class="dim">
-                "For this folder's chats. Empty: the global setting (Settings → Retention). 0: never. A current thread is never archived."
+                "For this folder's conversations. Empty: the global setting (Settings → Retention). 0: never. A current conversation is never archived."
             </p>
         </div>
     }
@@ -218,7 +225,7 @@ pub(super) fn ApplyToCurrent(draft: OngoingDraft, has_current: bool) -> impl Int
                     prop:checked=move || draft.apply.get()
                     on:change=move |ev| draft.apply.set(event_target_checked(&ev))
                 />
-                "Also apply the changes to the current thread"
+                "Also apply the changes to the current conversation"
             </label>
         </Show>
     }

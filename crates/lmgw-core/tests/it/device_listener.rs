@@ -70,7 +70,7 @@ async fn turning_it_off_ends_its_feeds_and_leaves_the_plain_listener_s() {
     assert_eq!(status.requests, 1, "the feed is in flight: {status:?}");
 
     let answer = save(&gw.gw, json!({ "listener": false })).await;
-    assert!(answer.contains("the device listener is off"), "{answer}");
+    assert!(answer.contains("The device listener is off"), "{answer}");
     assert!(answer.contains("1 device connection ended"), "{answer}");
     assert!(
         ends_within(&mut device_feed, 10).await,
@@ -88,7 +88,7 @@ async fn turning_it_off_ends_its_feeds_and_leaves_the_plain_listener_s() {
     // On again: a new generation, which the stop before is not.
     let answer = save(&gw.gw, json!({ "listener": true })).await;
     assert!(
-        answer.contains("the device listener listens on https://127.0.0.1"),
+        answer.contains("The device listener listens on https://127.0.0.1"),
         "{answer}"
     );
     let r = gw
@@ -264,7 +264,7 @@ async fn a_failed_bind_leaves_the_plain_listener_serving_and_says_why() {
     drop(taken);
     let answer = save(&gw, json!({ "listen": "loopback", "port": free_port() })).await;
     assert!(
-        answer.contains("the device listener listens on"),
+        answer.contains("The device listener listens on"),
         "{answer}"
     );
 }

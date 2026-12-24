@@ -211,27 +211,30 @@ fn the_preview_with_payloads_restored_is_the_dispatched_body() {
 }
 
 #[test]
-fn the_check_names_the_field() {
+fn the_check_names_the_field_in_a_sentence() {
     let ok = ticket();
     assert_eq!(ok.check(), Ok(()));
     type Edit = Box<dyn Fn(&mut DecisionForm)>;
     let cases: Vec<(Edit, &str)> = vec![
-        (Box::new(|f| f.state = "  ".into()), "state:"),
+        (Box::new(|f| f.state = "  ".into()), "The state is needed:"),
         (
             Box::new(|f| {
                 f.state_mode = StateMode::Json;
                 f.state = "{oops".into()
             }),
-            "state: not JSON",
+            "The state is not JSON",
         ),
-        (Box::new(|f| f.questions.clear()), "questions: add"),
+        (
+            Box::new(|f| f.questions.clear()),
+            "At least one question is needed",
+        ),
         (
             Box::new(|f| f.questions[1].id = " ".into()),
-            "question 2: give it an id",
+            "Question 2 needs an id",
         ),
         (
             Box::new(|f| f.questions[2].id = "team".into()),
-            "question 3: the id 'team' is used twice",
+            "Question 3 has the id 'team' of an earlier question",
         ),
         (
             Box::new(|f| {
@@ -239,7 +242,7 @@ fn the_check_names_the_field() {
                     options: Vec::new(),
                 }
             }),
-            "question 'team': a choice needs at least one option",
+            "Question 'team' is a choice and needs at least one option",
         ),
         (
             Box::new(|f| {
@@ -247,7 +250,7 @@ fn the_check_names_the_field() {
                     options[2].name = "billing".into();
                 }
             }),
-            "question 'team': the option 'billing' is offered twice",
+            "Question 'team' offers the option 'billing' twice",
         ),
         (
             Box::new(|f| {
@@ -255,7 +258,7 @@ fn the_check_names_the_field() {
                     options[1].name = String::new();
                 }
             }),
-            "question 'team': option 2 has no name",
+            "Option 2 of question 'team' has no name",
         ),
         (
             Box::new(|f| {
@@ -263,7 +266,7 @@ fn the_check_names_the_field() {
                     levels: vec!["one".into()],
                 }
             }),
-            "question 'urgency': a score has 2 to 10 levels, not 1",
+            "Question 'urgency' is a score and has 2 to 10 levels, not 1",
         ),
     ];
     for (edit, want) in cases {

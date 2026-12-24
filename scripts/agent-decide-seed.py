@@ -13,21 +13,20 @@ into that set. A set of that name from an earlier seed is deleted first.
 
 There is no way to make an apply job of the mail labeler on a dev copy (no
 gws server), so the job goes into a SCRATCH database: DB must be a dev
-instance's lmgw.sqlite (it refuses the installed app's), and BASE a dev
-gateway on 127.0.0.1:8899 or :8898 (it refuses any other, the installed
-app's 8001 above all: the set would land there while the job went to the
+instance's lmgw.sqlite and BASE that instance's address (scripts/seed_guard.py:
+it refuses the installed app's database and port 8001, and a gateway whose
+data dir is not DB's, where the set would land while the job went to the
 scratch file). Fake data only: .example senders. Prints the job id.
 """
 import json
-import os
 import sqlite3
 import sys
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# The dev ports: scripts/dev-copy.sh's 8899, and 8898 (scripts/chat-drives.sh).
-DEV_GATEWAYS = {("127.0.0.1", 8899), ("127.0.0.1", 8898)}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from seed_guard import dev_target  # noqa: E402
+
 SET_NAME = "drive triage"
 OPTIONS = ["Newsletter", "Work", "Finance"]
 
@@ -53,24 +52,7 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     base, token, db = sys.argv[1:]
-    url = urllib.parse.urlsplit(base)
-    if (url.scheme != "http" or (url.hostname, url.port) not in DEV_GATEWAYS
-            or url.path not in ("", "/")):
-        print(f"refusing: {base} is not a dev gateway (http://127.0.0.1:8899 or :8898)",
-              file=sys.stderr)
-        return 1
-    base = base.rstrip("/")
-    # Production's dir under every name it has, as scripts/dev-copy.sh refuses it.
-    home_prod = Path.home() / ".local/share/lmgw"
-    xdg = os.environ.get("XDG_DATA_HOME")
-    prods = {home_prod.resolve()}
-    if xdg:
-        prods.add((Path(xdg) / "lmgw").resolve())
-    if os.environ.get("LMGW_PROD_DIR"):
-        prods.add(Path(os.environ["LMGW_PROD_DIR"]).resolve())
-    if Path(db).resolve().parent in prods:
-        print(f"refusing: {db} is the installed app's database", file=sys.stderr)
-        return 1
+    base = dev_target(base, token, db)
     # Opened and checked before the set is made on the gateway: a wrong path
     # leaves nothing behind (read-only open creates no sqlite file).
     try:

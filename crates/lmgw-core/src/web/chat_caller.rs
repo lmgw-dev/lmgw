@@ -363,7 +363,7 @@ impl Caller {
         };
         if !key.enabled {
             return Err(format!(
-                "key '{}', which started this turn, is disabled, and a resumed turn runs as the \
+                "The key '{}', which started this turn, is disabled, and a resumed turn runs as the \
                  principal that started it",
                 key.name
             ));
@@ -434,6 +434,7 @@ impl Caller {
                 code: Some("revoked".into()),
                 kind: Some(said.kind),
                 server_label: None,
+                facts: None,
             };
             Some(Ok(TurnFrame::of("error", &frame).into_sse()))
         });

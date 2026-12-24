@@ -17,7 +17,7 @@ pub struct RequestSummary {
     pub log_id: i64,
     /// Wall-clock time, RFC3339 UTC.
     pub ts: String,
-    /// Name of the gateway API key that made the call (never the key itself);
+    /// Name of the client key that made the call (never the key itself);
     /// `None` when auth is disabled or the call was in-process.
     pub client_key: Option<String>,
     pub ingress_proto: String,
@@ -70,6 +70,11 @@ pub struct RequestSummary {
     /// design §5.3), so a live row reads like a reloaded one.
     pub service_tier: Option<String>,
     pub price_note: Option<String>,
+    /// The stored Chat thread the request was a turn of — the stored row's
+    /// `chat_thread_id`, so a live row can open its conversation as a
+    /// reloaded one does. Absent when the row has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_thread_id: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,7 +95,9 @@ pub enum Event {
     /// Every per-model container lmgw believes is up (per-model-containers
     /// §3.2/§3.4) — the successor of the shared router-mode `Router` frame §7
     /// deleted. Whole-list, like `Mcp`/`Jobs` — a model disappearing from it
-    /// *is* the "it was stopped" signal.
+    /// *is* the "it was stopped" signal. Sent at every change of a model's
+    /// state in the registry and by the status tick, only when the list
+    /// differs from the last one sent (`state/runtime_frame.rs`).
     Runtime(Vec<crate::runtime::registry::RuntimeView>),
     /// The Backends nav badge's numbers (container-builds §8): builds with
     /// an update, registry images with a newer digest. Pushed when they can
@@ -389,6 +396,13 @@ pub const RERANK_PROTO: &str = "quickdoc-rerank";
 /// aggregates — and named apart from them so Logs shows which surface asked.
 pub const CHAT_TOOL_PROTO: &str = "chat-tool";
 
+/// `ingress_proto` for the request the Chat makes on its own after a stored
+/// conversation's first reply, for its title (`web::chat::model_title`).
+/// Real LLM traffic with real tokens, so it counts and is priced like any
+/// other call, charged to the Chat's identity; named apart from `"chat"` so
+/// Traffic and Usage tell it from the turns a person sent.
+pub const CHAT_TITLE_PROTO: &str = "chat-title";
+
 /// `ingress_proto` for a model turn made by an agent run (agent-catalog §4.2):
 /// a batch run's per-item classify call, and the model turns inside an apply
 /// turn's tool loop. Real LLM traffic with real tokens, so it counts — a run
@@ -423,7 +437,7 @@ pub const REALTIME_TOOL_PROTO: &str = "realtime-tool";
 /// key, or no key at all when auth is off.
 pub fn internal_identity(ingress_proto: &str) -> Option<&'static str> {
     Some(match ingress_proto {
-        "chat" | CHAT_TOOL_PROTO => "internal:chat",
+        "chat" | CHAT_TITLE_PROTO | CHAT_TOOL_PROTO => "internal:chat",
         ADMIN_PROTO | ADMIN_TOOL_PROTO => "internal:admin-chat",
         RESPONSES_PROTO | RESPONSES_TOOL_PROTO => "internal:responses",
         INGEST_PROTO => "internal:quickdoc-ingest",
@@ -745,6 +759,7 @@ mod tests {
             images_out: None,
             service_tier: None,
             price_note: None,
+            chat_thread_id: None,
         });
         let s = bus.stats_at(t0 + ms(500));
         assert_eq!(s.completion_tokens, 400);

@@ -30,11 +30,11 @@ pub(super) const COMMON: &[Def] = &[
         "network",
         "access",
         "auth_enabled",
-        "Require gateway API keys on /v1",
+        "Require a client key on /v1",
         Ctl::Bool,
     )
-    .hint("off: any caller that reaches the bind address may use /v1")
-    .terms("auth authentication bearer"),
+    .hint("off: anyone who reaches lmgw's address can use /v1 without a key")
+    .terms("auth authentication bearer client key api key gateway"),
     f(
         "network",
         "access",
@@ -42,7 +42,7 @@ pub(super) const COMMON: &[Def] = &[
         "Self-admin tools (lmgw__*)",
         Ctl::Choice(SELF_ADMIN),
     )
-    .hint("The self-admin credential is managed on Usage → Keys.")
+    .hint("The self-admin credential is managed on Usage → Keys")
     .terms("mcp admin self-admin"),
     f(
         "network",
@@ -124,8 +124,8 @@ pub(super) const COMMON: &[Def] = &[
     .s()
     .unit("days")
     .hint(
-        "0 = never auto-archive; pinned threads and an ongoing conversation's current thread \
-         are exempt; a folder's own retention overrides this",
+        "0 = never auto-archive; pinned conversations and the current conversation of an \
+         ongoing chat are exempt; a folder's own retention overrides this",
     )
     .terms("chat thread conversation idle archive"),
     f(
@@ -138,8 +138,8 @@ pub(super) const COMMON: &[Def] = &[
     .s()
     .unit("days")
     .hint(
-        "0 = keep archived threads forever; pinned threads are exempt; a folder's own \
-         retention overrides this",
+        "0 = keep archived conversations forever; pinned conversations are exempt; a folder's \
+         own retention overrides this",
     )
     .terms("chat thread conversation purge delete"),
     f(
@@ -227,7 +227,7 @@ pub(super) const COMMON: &[Def] = &[
         Ctl::Model(
             &["chat"],
             Some("the comparison is against a cloud price"),
-            "none — the panel says no reference is configured",
+            "No reference model",
         ),
     )
     .terms("counterfactual cloud reference alias"),
@@ -283,8 +283,8 @@ pub(super) const COMMON: &[Def] = &[
         labels::ARBITRATE_GPU_MEMORY,
         Ctl::Bool,
     )
-    .hint("off = forward everything unchanged")
-    .terms("vram admission"),
+    .hint("off: send every request without checking")
+    .terms("vram admission check fit arbitrate"),
     f(
         "gpu",
         "admission",
@@ -293,8 +293,9 @@ pub(super) const COMMON: &[Def] = &[
         Ctl::Choice(HEADROOM_MODES),
     )
     .hint(
-        "room kept free for other programs on each card: auto keeps a floor and the room they \
-         used beyond what they hold now, given up last; fixed keeps the floor as written",
+        "room kept free on each card for other programs. Auto keeps a floor plus the room they \
+         used in the last 7 days, and gives that extra room to a model only when nothing else \
+         fits; fixed keeps the floor as written.",
     )
     .terms("vram auto fixed headroom learned room"),
     f(
@@ -398,7 +399,7 @@ pub(super) const COMMON: &[Def] = &[
     )
     .terms("external vram fallback apu shared memory"),
     f("gpu", "hold", "hold.active", "GPU hold", Ctl::Hold)
-        .hint("Held models answer with their own fallback, where one is set (each model's editor).")
+        .hint("Held models answer with their own fallback, where one is set (each model's editor)")
         .terms("pause gaming engage release gpu_hold fallback"),
     // Runtimes
     f(
@@ -453,7 +454,7 @@ pub(super) const AUDIO: &[Def] = &[
         Ctl::Model(
             &["asr"],
             None,
-            "none — a clip is transcribed only when you ask",
+            "Only when you ask",
         ),
     )
     .l()
@@ -533,7 +534,7 @@ pub(super) const AUDIO: &[Def] = &[
         "runtimes",
         "audio",
         "audio.idle_unload_ms",
-        "Idle unload",
+        "Unload when idle",
         Ctl::Int(0),
     )
     .s()
@@ -639,7 +640,7 @@ pub(super) const REST: &[Def] = &[
         Ctl::Prompt("/chat_system_prompt_builtin"),
     )
     .hint(
-        "what a new chat thread starts with, as its own copy — existing threads keep theirs; \
+        "what a new conversation starts with, as its own copy — existing conversations keep theirs; \
          empty starts them without one",
     )
     .terms("chat default system prompt instructions persona new thread conversation"),
@@ -647,14 +648,27 @@ pub(super) const REST: &[Def] = &[
         "chat",
         "prompt",
         "chat_profile",
-        "Profile for new threads",
+        "Profile for new conversations",
         Ctl::Profile,
     )
     .hint(
-        "the personality profile a new chat thread starts with, unless its folder names one; \
+        "the personality profile a new conversation starts with, unless its folder names one; \
          Default is none. Edit profiles on the Chat profiles page",
     )
     .terms("chat personality profile persona concise voice new thread default"),
+    f(
+        "chat",
+        "prompt",
+        "chat_titles_from_cloud",
+        "Titles from cloud models",
+        Ctl::Bool,
+    )
+    .hint(
+        "off: only a conversation on a local model gets a title from its model; on, one on a \
+         cloud model gets one too, at one extra small request to the model that answered, \
+         after its first reply",
+    )
+    .terms("chat title titles name cloud conversation thread new"),
     f(
         "chat",
         "attachments",
@@ -676,7 +690,7 @@ pub(super) const REST: &[Def] = &[
     )
     .s()
     .unit("tokens")
-    .hint("knowledge-base excerpts one turn may carry; a thread can override it; above 0")
+    .hint("knowledge-base excerpts one turn may carry; a conversation can override it; above 0")
     .terms("chat knowledge base kb rag retrieval budget"),
     // The change feed client apps follow (client-apps design §2).
     f(
@@ -872,7 +886,7 @@ pub(super) const REST: &[Def] = &[
         Ctl::Model(
             &["rerank"],
             None,
-            "auto — the aux router's enabled rerank model",
+            "Automatic: the enabled rerank model",
         ),
     )
     .terms("quickdoc"),

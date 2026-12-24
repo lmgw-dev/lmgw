@@ -65,7 +65,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        let id = chats.append_reply(t.id, &reply).unwrap();
+        let id = chats
+            .append_reply_by(t.id, &reply, &crate::store::Decider::gateway())
+            .unwrap();
         assert!(chats.cut_reply(t.id, id, "It is late.", &MessageVoice::default()));
         let row = chats.message(t.id, id).unwrap();
         assert_eq!(row.content, "It is late.");

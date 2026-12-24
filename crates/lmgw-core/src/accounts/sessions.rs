@@ -228,6 +228,7 @@ impl SessionDesk {
 pub fn superseded() -> Refusal {
     Refusal {
         status: axum::http::StatusCode::CONFLICT,
+        field: None,
         code: "sign_in_superseded",
         message: "the account changed while this sign-in was checked (its password was changed, \
                   it was disabled, or its sessions were ended); sign in again"

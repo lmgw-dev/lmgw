@@ -22,7 +22,9 @@
 //! `auto_collapse_below`, the panel folds to its rail whatever was stored,
 //! and the rail then lays the panel *over* the main pane for a look instead
 //! of squeezing it further. A click back in the main pane, Esc, or picking
-//! something marked `data-dock-pick` inside the panel puts it away. The look
+//! something marked `data-dock-pick` inside the panel puts it away (an Esc
+//! that closes a dialog, a pop or a confirm inside the panel closes only
+//! that, see `esc`). The look
 //! has no handle: it is there because the window has no room for the panel,
 //! and a width set over the page would not be one the split could keep. The
 //! threshold is measured (a ResizeObserver on the split, see
@@ -59,6 +61,8 @@ use wasm_bindgen::JsCast;
 
 use super::icon::{Ico, Icon};
 use crate::element_size::use_element_size;
+
+mod esc;
 
 /// The panel as a drawer in place of its rail (module doc): `active` while
 /// the caller's column has no room for a rail, `open` while the drawer is
@@ -268,12 +272,20 @@ pub fn SplitPane(
         }
     });
 
+    // The pressed button goes with the fold or the unfold: the focus moves to
+    // the one that takes its place (the rail's, the panel's fold button) once
+    // that is mounted.
+    let fold_btn: NodeRef<html::Button> = NodeRef::new();
     let open = move || {
         if narrow.get_untracked() {
             peek.update(|p| *p = !*p);
+            if !peek.get_untracked() {
+                return;
+            }
         } else {
             stored.set(true);
         }
+        super::focus::focus_later(fold_btn);
     };
     let fold = move || {
         if narrow.get_untracked() {
@@ -283,6 +295,7 @@ pub fn SplitPane(
             }
         } else {
             stored.set(false);
+            super::focus::focus_later(rail);
         }
     };
 
@@ -315,7 +328,7 @@ pub fn SplitPane(
         // it moves to the rail's open button once that is mounted.
         if too_narrow(size.get_untracked().0, width, below, None) {
             request_animation_frame(move || {
-                if let Some(r) = rail.get_untracked() {
+                if let Some(r) = rail.try_get_untracked().flatten() {
                     let _ = r.focus();
                 }
             });
@@ -482,7 +495,13 @@ pub fn SplitPane(
                     class="dock-side"
                     node_ref=aside
                     on:keydown=move |ev| {
-                        if ev.key() == "Escape" && peeking.get_untracked() {
+                        // Only an Esc nothing in the panel took: one in a
+                        // dialog, a pop or a confirm inside closes that.
+                        if peeking.get_untracked()
+                            && aside
+                                .get_untracked()
+                                .is_some_and(|a| esc::folds_look(&ev, &a))
+                        {
                             ev.stop_propagation();
                             fold();
                         }
@@ -509,6 +528,7 @@ pub fn SplitPane(
                         <button
                             type="button"
                             class="dock-fold"
+                            node_ref=fold_btn
                             title={
                                 let l = l2.clone();
                                 move || format!("Fold {}", l.get())

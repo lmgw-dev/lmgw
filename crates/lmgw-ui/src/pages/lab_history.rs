@@ -17,4 +17,4 @@ mod usage_line;
 pub(super) use client::{export_href, runless, ExportScope, LabHistory, Runless};
 pub(super) use export_menu::ExportMenu;
 pub(super) use list::HistoryList;
-pub(super) use usage_line::{clear_confirm, kept_note, kept_title};
+pub(super) use usage_line::{clear_consequence, kept_note, kept_title};

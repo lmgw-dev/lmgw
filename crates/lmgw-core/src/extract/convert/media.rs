@@ -1,5 +1,5 @@
 //! Audio and video (document-conversion design §3, §4.2, WP7): transcribed
-//! by the speech-to-text model chosen under Settings › Documents
+//! by the speech-to-text model chosen under Settings › Document conversion
 //! (`documents.asr_alias`), a video's sound first taken out by ffmpeg
 //! ([`ffmpeg`]) as 16 kHz mono WAV.
 //!
@@ -86,13 +86,13 @@ pub fn not_chosen() -> (ErrorCode, String) {
     (
         ErrorCode::ModelNotChosen,
         "no speech-to-text model is chosen for conversions: choose one under Settings → \
-         Documents (\"Transcribe audio with\", documents_asr_alias) to transcribe audio and \
+         Document conversion (\"Transcribe audio with\", documents_asr_alias) to transcribe audio and \
          video files"
             .to_string(),
     )
 }
 
-/// What Settings › Documents says beside audio and video while no model is
+/// What Settings › Document conversion says beside audio and video while no model is
 /// chosen: the same check the conversion makes ([`not_chosen`]).
 pub fn page_note(caps: &mut lmgw_api_types::documents::DocCaps, alias: &str) {
     use lmgw_api_types::documents::Quality;

@@ -226,12 +226,54 @@ fn debounce_key(key: Memo<Option<String>>) -> Signal<Option<String>> {
     out.into()
 }
 
+/// The weights' trained context (`<arch>.context_length`), read from the
+/// GGUF header through the rung plan, once the path stops changing; `None`
+/// while there is no path, before the read and when it fails (the field
+/// works as before then).
+pub(super) fn trained_context(gguf_path: RwSignal<String>) -> Signal<Option<u64>> {
+    let key = Memo::new(move |_| {
+        let shared = LadderShared {
+            cache_type_k: String::new(),
+            cache_type_v: String::new(),
+            mmproj_path: String::new(),
+            draft_gguf_path: String::new(),
+            n_gpu_layers: String::new(),
+            n_cpu_moe: String::new(),
+            moe_cache_mib: String::new(),
+            parallel: String::new(),
+            n_predict: String::new(),
+        };
+        rung_plan_query(&gguf_path.get(), "4096", &shared)
+    });
+    let key = debounce_key(key);
+    let plan = LocalResource::new(move || {
+        let q = key.get();
+        async move {
+            match q {
+                Some(q) => crate::api::get::<RungPlan>(format!("/api/ladder-rung-plan?{q}"))
+                    .await
+                    .ok(),
+                None => None,
+            }
+        }
+    });
+    Signal::derive(move || plan.get().flatten().and_then(|p| p.trained_context))
+}
+
 /// "Browse" and its modal over `/api/gguf-files`: the files in the models
-/// dir, those whose name looks like `role` first. A pick writes the path
-/// into `value`. Beside every file field of the editor and each rung's.
+/// dir, those whose name looks like `role` first, each part in name order
+/// whatever the case, under a filter field (every word must match). A pick
+/// writes the path into `value`. Beside every file field of the editor and
+/// each rung's.
 #[component]
 pub(super) fn GgufBrowse(value: RwSignal<String>, role: &'static str) -> impl IntoView {
     let open = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if !open.get() {
+            query.set(String::new());
+        }
+    });
     let files = LocalResource::new(move || {
         let want = open.get();
         async move {
@@ -245,7 +287,21 @@ pub(super) fn GgufBrowse(value: RwSignal<String>, role: &'static str) -> impl In
         <button type="button" class="btn" on:click=move |_| open.set(true)>
             "Browse"
         </button>
-        <Modal open=open title="GGUF files in the models dir" fill=true>
+        <Modal open=open title="GGUF files in the models directory" fill=true>
+            <label class="msearch gguf-filter">
+                <crate::widgets::Icon ico=crate::widgets::Ico::Search/>
+                <input
+                    type="search"
+                    placeholder="Filter files — every word must match"
+                    aria-label="Filter files"
+                    spellcheck="false"
+                    autocomplete="off"
+                    data-autofocus
+                    data-untracked
+                    prop:value=move || query.get()
+                    on:input=move |ev| query.set(event_target_value(&ev))
+                />
+            </label>
             {move || match files.get().flatten() {
                 None => view! { <div class="dim">"Scanning…"</div> }.into_any(),
                 Some(gf) => {
@@ -253,11 +309,33 @@ pub(super) fn GgufBrowse(value: RwSignal<String>, role: &'static str) -> impl In
                     fs.sort_by(|a, b| {
                         (a.role_guess != role)
                             .cmp(&(b.role_guess != role))
-                            .then(a.path.cmp(&b.path))
+                            .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
                     });
+                    let fs = StoredValue::new(fs);
+                    let shown = move || {
+                        let words = crate::widgets::filter_words(&query.get());
+                        fs.with_value(|fs| {
+                            fs.iter()
+                                .filter(|f| {
+                                    let hay = f.path.to_lowercase();
+                                    words.iter().all(|w| hay.contains(w.as_str()))
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                    };
                     view! {
                         <div class="wiz-files fill-pane">
-                            <For each=move || fs.clone() key=|f| f.path.clone() let:f>
+                            <Show when=move || {
+                                !query.with(|q| q.trim().is_empty())
+                                    && fs.with_value(|f| !f.is_empty())
+                                    && shown().is_empty()
+                            }>
+                                <div class="dim">
+                                    {move || format!("No file matches “{}”", query.get().trim())}
+                                </div>
+                            </Show>
+                            <For each=shown key=|f| f.path.clone() let:f>
                                 <button
                                     class="wiz-file"
                                     on:click={

@@ -11,7 +11,7 @@ use lmgw_api_types::{ContainerAnswer, HoldSet};
 use serde_json::json;
 
 use crate::ops_state::{model_key, use_ops, OpsState};
-use crate::widgets::{use_toasts, Modal, ModalSize, Toasts};
+use crate::widgets::{use_toasts, Busy, Modal, ModalSize, Toasts};
 
 /// Engage or release the GPU hold (gpu-hold design §3.1, §6) through
 /// `ops::hold_set` — the op the tray, the sidebar's GPU pill and Settings →
@@ -28,8 +28,8 @@ pub fn hold_set(toasts: Toasts, busy: RwSignal<bool>, active: bool) {
             crate::api::post::<HoldSet, _>("/api/op/hold_set", &json!({ "active": active })).await;
         busy.set(false);
         match res {
-            Ok(v) => toasts.ok(v.message),
-            Err(e) => toasts.err(e.to_string()),
+            Ok(v) => toasts.ok_for("Changing the GPU hold", v.message),
+            Err(e) => toasts.err_for("Changing the GPU hold", e),
         }
     });
 }
@@ -39,6 +39,14 @@ pub fn hold_set(toasts: Toasts, busy: RwSignal<bool>, active: bool) {
 /// same model is already under an op is a silent no-op — the button driving
 /// it should already be `disabled` in that state, this is the re-entrancy
 /// backstop.
+///
+/// A start, restart, apply or stop that the gateway did is still busy until
+/// the live `runtime` frame agrees (the model ready, or gone), at most
+/// [`SETTLE_MS`]: the answer can come before the frame that shows it, and in
+/// between the row would say the old state. A start, restart or apply that
+/// failed says "failed" (its row "Failed to start") until the frame has no
+/// container for it any more, which is when the gateway's account of the
+/// failure can be read; any other refusal ends it at once.
 fn fire(
     ops: OpsState,
     class: &'static str,
@@ -52,8 +60,10 @@ fn fire(
     if !ops.start(&key) {
         return;
     }
+    ops.doing_now(&key, action);
+    let runtime = ops.runtime();
     spawn_local(async move {
-        let mut body = json!({ "target": class, "model": model_id, "action": action });
+        let mut body = json!({ "target": class, "model": model_id.clone(), "action": action });
         if force {
             body["override"] = json!(true);
         }
@@ -61,37 +71,125 @@ fn fire(
             body["tail"] = json!(t);
         }
         let res = crate::api::post::<ContainerAnswer, _>("/api/op/container", &body).await;
-        ops.finish(&key);
+        let wait_for = match (&res, action) {
+            (Ok(v), "start" | "restart" | "apply") if v.ok() => Some(true),
+            (Ok(v), "stop") if v.ok() => Some(false),
+            (Err(_), "start" | "restart" | "apply") => {
+                ops.doing_now(&key, "failed");
+                Some(false)
+            }
+            _ => None,
+        };
+        match (wait_for, runtime) {
+            (Some(up), Some(rt)) => settle(ops, key, rt, class, model_id, up, now_ms() + SETTLE_MS),
+            _ => ops.finish(&key),
+        }
         then(res);
     });
 }
 
+/// The longest a container op stays busy after its answer, waiting for the
+/// live frame to agree.
+const SETTLE_MS: f64 = 30_000.0;
+
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+/// Keep `key` busy until the runtime frame shows the model ready (`up`) or
+/// gone, or until `deadline`.
+fn settle(
+    ops: OpsState,
+    key: String,
+    rt: ReadSignal<Option<Vec<lmgw_api_types::RuntimeStatus>>>,
+    class: &'static str,
+    model_id: String,
+    up: bool,
+    deadline: f64,
+) {
+    let agrees = rt
+        .try_with_untracked(|rows| {
+            let state = rows.as_deref().and_then(|rows| {
+                rows.iter()
+                    .find(|r| r.class == class && r.model_id == model_id)
+                    .map(|r| r.state.clone())
+            });
+            if up {
+                state.as_deref() == Some("ready")
+            } else {
+                state.is_none()
+            }
+        })
+        .unwrap_or(true);
+    if agrees || now_ms() >= deadline {
+        ops.finish(&key);
+        return;
+    }
+    set_timeout(
+        move || settle(ops, key, rt, class, model_id, up, deadline),
+        std::time::Duration::from_millis(200),
+    );
+}
+
+/// The press an op's answer reports on, as its toast names it.
+fn action_word(done: &str) -> &'static str {
+    match done {
+        "started" => "Starting",
+        "stopped" => "Stopping",
+        "restarted" => "Restarting",
+        "applied" => "Applying",
+        _ => "The container action",
+    }
+}
+
+/// The answer's toast, keyed by its action: a later answer of the same
+/// action (a Stop after a Start's "is running") stands in its place. A start
+/// the GPU hold refused is the hold, said as a warning, not a failure.
 fn toast_message(toasts: Toasts, res: crate::api::Result<ContainerAnswer>, fallback: &str) {
+    let action = action_word(fallback);
     match res {
         Ok(v) => {
-            let msg = v.message().unwrap_or(fallback).to_string();
+            let msg = v
+                .message()
+                .map_or_else(|| upper_first(fallback), str::to_string);
             if v.ok() {
-                toasts.ok(msg);
+                toasts.ok_for(action, msg);
             } else {
                 // `model_apply`'s busy refusal: HTTP 200, `ok:false` — a
                 // report, not a transport error, but still bad news.
-                toasts.err(msg);
+                toasts.err_for(action, msg);
             }
         }
-        Err(e) => toasts.err(e.to_string()),
+        Err(e) if e.code() == Some("gpu_hold") => toasts.warn_for(action, e.to_string()),
+        Err(e) => toasts.err_for(action, e),
     }
+}
+
+/// "Started" for "started".
+pub(crate) fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// Start / Stop / Restart for one model — the Overview runtime table's
 /// per-row actions. `running`: `Some(state)` (`starting|ready|stopping`) when
 /// the runtime frame carries an entry for this model, `None` for an
-/// enabled-but-not-running model.
+/// enabled-but-not-running model. `on_done` runs once each press's answer
+/// is in (after its toast), for a page that reads something again then.
 #[component]
 pub fn ModelRunButtons(
     class: &'static str,
     model_id: String,
     running: Option<String>,
+    #[prop(optional)] on_done: Option<Callback<()>>,
 ) -> impl IntoView {
+    let done = move || {
+        if let Some(cb) = on_done {
+            cb.run(());
+        }
+    };
     let ops = use_ops();
     let toasts = use_toasts();
     // `StoredValue` (unlike a raw `String`) is `Copy`, so every closure below
@@ -100,6 +198,19 @@ pub fn ModelRunButtons(
     // closure `FnOnce` the moment it is used inside one of those.
     let mid = StoredValue::new(model_id);
     let busy = move || mid.with_value(|m| ops.busy(&model_key(class, m)));
+    // While its own op runs a button keeps the focus (not `disabled`).
+    let b = Busy::new(Signal::derive(busy));
+    // The word of the button whose op runs: each says its own while it is
+    // busy, the others keep theirs.
+    let word =
+        move |idle: &'static str, busy_word: &'static str, ops_of: &'static [&'static str]| {
+            let doing = mid.with_value(|m| ops.doing(&model_key(class, m)));
+            if busy() && doing.is_some_and(|d| ops_of.contains(&d)) {
+                busy_word
+            } else {
+                idle
+            }
+        };
     // Populated with the refusal message when a plain stop is denied
     // (in-flight requests) — offers the `override=true` retry the spec calls
     // for, rather than silently forcing it on the first click.
@@ -115,6 +226,7 @@ pub fn ModelRunButtons(
             None,
             move |res| {
                 toast_message(toasts, res, "started");
+                done();
             },
         );
     };
@@ -128,6 +240,7 @@ pub fn ModelRunButtons(
             None,
             move |res| {
                 toast_message(toasts, res, "restarted");
+                done();
             },
         );
     };
@@ -139,16 +252,19 @@ pub fn ModelRunButtons(
             "stop",
             force,
             None,
-            move |res| match res {
-                Ok(v) => {
-                    toasts.ok(v.message().unwrap_or("stopped").to_string());
+            move |res| {
+                match res {
+                    Ok(v) => {
+                        toasts.ok_for("Stopping", v.message().unwrap_or("Stopped").to_string());
+                    }
+                    Err(e) => {
+                        // `model_stop`'s busy refusal is a transport error
+                        // (HTTP 400) naming the `override=true` escape —
+                        // offer it instead of just toasting the failure.
+                        refused.set(Some(e.to_string()));
+                    }
                 }
-                Err(e) => {
-                    // `model_stop`'s busy refusal is a transport error (HTTP
-                    // 400) naming the `override=true` escape — offer it instead
-                    // of just toasting the failure.
-                    refused.set(Some(e.to_string()));
-                }
+                done();
             },
         );
     };
@@ -159,21 +275,42 @@ pub fn ModelRunButtons(
     };
 
     view! {
-        <div class="row" style="flex-wrap:nowrap; justify-content:flex-end">
+        // `data-model` names the model and `data-op` each button, so a page
+        // whose table moves the row when the press lands can find the same
+        // button in the new place.
+        <div class="row run-btns" data-model=mid.with_value(|m| format!("{class}/{m}"))>
             {if running.is_some() {
                 view! {
-                    <button class="btn ghost" disabled=busy on:click=stop>
-                        "Stop"
+                    <button
+                        class="btn ghost"
+                        data-op="stop"
+                        aria-disabled=b.aria_disabled()
+                        aria-busy=b.aria_busy()
+                        on:click=b.press(stop)
+                    >
+                        {move || word("Stop", "Stopping…", &["stop"])}
                     </button>
-                    <button class="btn ghost" disabled=busy on:click=restart>
-                        "Restart"
+                    <button
+                        class="btn ghost"
+                        data-op="restart"
+                        aria-disabled=b.aria_disabled()
+                        aria-busy=b.aria_busy()
+                        on:click=b.press(restart)
+                    >
+                        {move || word("Restart", "Restarting…", &["restart", "apply"])}
                     </button>
                 }
                     .into_any()
             } else {
                 view! {
-                    <button class="btn ghost" disabled=busy on:click=start>
-                        {move || if busy() { "Starting…" } else { "Start" }}
+                    <button
+                        class="btn ghost"
+                        data-op="start"
+                        aria-disabled=b.aria_disabled()
+                        aria-busy=b.aria_busy()
+                        on:click=b.press(start)
+                    >
+                        {move || word("Start", "Starting…", &["start"])}
                     </button>
                 }
                     .into_any()
@@ -200,7 +337,10 @@ pub fn ModelRunButtons(
 /// keeps a second pick from firing a second command. A stop the gateway
 /// refuses (requests in flight) goes to `on_refused` with its message, so the
 /// page can offer the forced stop ([`StopRefusedModal`]) instead of toasting a
-/// dead end.
+/// dead end. A start, restart or apply that failed calls `on_failed`: the
+/// gateway's account of why (`failed_starts`) is there to read then, while
+/// the runtime frame may never have changed.
+#[allow(clippy::too_many_arguments)]
 pub fn container_action(
     ops: OpsState,
     toasts: Toasts,
@@ -209,6 +349,7 @@ pub fn container_action(
     action: &'static str,
     force: bool,
     on_refused: impl FnOnce(String) + 'static,
+    on_failed: impl FnOnce() + 'static,
 ) {
     fire(
         ops,
@@ -220,6 +361,9 @@ pub fn container_action(
         move |res| match (action, res) {
             ("stop", Err(e)) if !force => on_refused(e.to_string()),
             (_, res) => {
+                if res.is_err() && action != "stop" {
+                    on_failed();
+                }
                 let done = match action {
                     "start" => "started",
                     "apply" => "applied",
@@ -287,6 +431,7 @@ pub fn ModelApplyButton(class: &'static str, model_id: String) -> impl IntoView 
     // many times `<Show>` has to rebuild its children (see `ModelRunButtons`).
     let mid = StoredValue::new(model_id);
     let busy = move || mid.with_value(|m| ops.busy(&model_key(class, m)));
+    let b = Busy::new(Signal::derive(busy));
     let running = move || {
         mid.with_value(|m| {
             live.runtime
@@ -311,9 +456,10 @@ pub fn ModelApplyButton(class: &'static str, model_id: String) -> impl IntoView 
         <Show when=running>
             <button
                 class="btn primary"
-                disabled=busy
+                aria-disabled=b.aria_disabled()
+                aria-busy=b.aria_busy()
                 title="Stop and restart this model's container now, with the current configuration"
-                on:click=apply
+                on:click=b.press(apply)
             >
                 {move || if busy() { "Applying…" } else { "Apply to container" }}
             </button>
@@ -447,8 +593,18 @@ fn LogsBody(class: &'static str, model_id: String, open: RwSignal<bool>) -> impl
             </button>
         </div>
         {move || match logs.get().flatten() {
-            None => view! { <div class="dim">"Loading…"</div> }.into_any(),
-            Some(Err(e)) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
+            None => view! { <crate::widgets::Loading what="the log"/> }.into_any(),
+            Some(Err(e)) => {
+                let e = e.to_string();
+                view! {
+                    <crate::widgets::LoadError
+                        what="the log"
+                        error=Signal::derive(move || Some(e.clone()))
+                        retry=Callback::new(move |()| reload.update(|n| *n += 1))
+                    />
+                }
+                .into_any()
+            }
             Some(Ok(v)) => {
                 let text = match v {
                     ContainerAnswer::Logs(l) if !l.logs.is_empty() => l.logs,

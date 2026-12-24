@@ -39,6 +39,9 @@ use super::chat_turn::{run_turn, Turn};
 use lmgw_ui_kit::scope::Scope;
 use lmgw_ui_kit::widgets::{ConfirmButton, Ico, Icon, Toasts};
 
+/// Where the focus goes when a job's Cancel goes with it.
+mod cancel_focus;
+
 /// The open thread's tasks, tagged with the thread they were read for: a
 /// read that lands after the owner moved on shows nowhere.
 pub(super) type Tasks = RwSignal<Option<(i64, Vec<ThreadTask>)>>;
@@ -254,6 +257,8 @@ struct StripState {
     said: RwSignal<Option<String>>,
     /// The interval's read is on its way.
     poll_busy: RwSignal<bool>,
+    /// The Cancel that has the focus, handed on when it goes.
+    focus: cancel_focus::CancelFocus,
 }
 
 /// Read Settings → MCP's `task_poll_interval_s` into `st.poll_s`, unless a
@@ -274,7 +279,7 @@ fn read_interval(env: TaskEnv, st: StripState) {
             .map(|s| s.task_poll_interval_s)
             .map_err(|e| e.to_string());
         st.poll_s.try_set(Some(match got {
-            Ok(0) => Err("Settings → MCP holds no interval".into()),
+            Ok(0) => Err("Settings → Agents & tools → MCP holds no interval".into()),
             other => other,
         }));
         st.poll_busy.try_set(false);
@@ -351,7 +356,7 @@ impl ActionEnv {
             body: json!({}),
             target: reply,
             continuing: false,
-            what: "answer",
+            what: "Answering",
             inline: true,
         };
         spawn_local(async move {
@@ -374,6 +379,8 @@ fn cancel(env: TaskEnv, st: StripState, tid: i64, t: ThreadTask) {
         return;
     }
     st.cancelling.update(|c| c.push(t.id));
+    // One action: a retry's answer replaces the earlier one's toast.
+    let action = format!("Cancelling {}", t.tool);
     env.scope.spawn(async move {
         let url = format!("/chat/api/threads/{tid}/tasks/{}/cancel", t.id);
         match env
@@ -383,16 +390,20 @@ fn cancel(env: TaskEnv, st: StripState, tid: i64, t: ThreadTask) {
             .post::<TaskCancelled, _>(url, &json!({}))
             .await
         {
-            Ok(c) => env.toasts.ok(format!("{}: {}", t.tool, c.note)),
+            Ok(c) => env
+                .toasts
+                .ok_for(&action, format!("{}: {}", t.tool, c.note)),
             Err(lmgw_ui_kit::http::Error::Api(e)) => {
                 let (words, goes_on) = cancel_refusal(&e.code, &e.message, &t.tool);
                 if goes_on {
-                    env.toasts.warn(words);
+                    env.toasts.warn_for(&action, words);
                 } else {
-                    env.toasts.err(words);
+                    // `words` is this line already: the action and the
+                    // gateway's message.
+                    env.toasts.err_for(&action, &e.message);
                 }
             }
-            Err(e) => env.toasts.err(format!("Cancelling {} failed: {e}", t.tool)),
+            Err(e) => env.toasts.err_for(&action, e),
         }
         st.cancelling.update(|c| c.retain(|id| *id != t.id));
         env.read(tid, st.read_at);
@@ -440,7 +451,11 @@ pub(super) fn TaskResultView(m: Msg, ops: MsgOps) -> impl IntoView {
     let editing = RwSignal::new(false);
     let status = move || facts.with(|f| f.status.clone());
     view! {
-        <div class="msg-item msg-job" data-mid=move || db_id.get().map(|i| i.to_string())>
+        <div
+            class="msg-item msg-job"
+            data-mid=move || db_id.get().map(|i| i.to_string())
+            data-key=key.to_string()
+        >
             <details class=move || format!("tool-card job-card {}", status())>
                 <summary>
                     <span class="job-sum">
@@ -471,7 +486,7 @@ pub(super) fn TaskResultView(m: Msg, ops: MsgOps) -> impl IntoView {
                     "No reply has answered this result yet — Answer, beside Send, asks the model."
                 </div>
             </Show>
-            <MsgActions m=m.clone() ops=ops editing=editing/>
+            <MsgActions m=m.clone() ops=ops editing=editing edit_btn=NodeRef::new()/>
         </div>
     }
 }
@@ -528,7 +543,14 @@ pub(super) fn TaskStrip(env: TaskEnv, said: RwSignal<Option<String>>) -> impl In
         poll_s: RwSignal::new(None),
         said,
         poll_busy: RwSignal::new(false),
+        focus: cancel_focus::CancelFocus::new(),
     };
+    let strip_el: NodeRef<leptos::html::Div> = NodeRef::new();
+    Effect::new(move |_| {
+        if let Some(el) = strip_el.get() {
+            st.focus.watch_from(&el);
+        }
+    });
     let list = Memo::new(move |_| {
         let tid = env.current_id.get();
         env.tasks.with(|t| {
@@ -598,14 +620,16 @@ pub(super) fn TaskStrip(env: TaskEnv, said: RwSignal<Option<String>>) -> impl In
         }
     });
     let freshness = move || {
-        let at = lmgw_ui_kit::fmt::local_datetime(st.read_at.get() / 1000.0);
-        let at = at.get(11..).unwrap_or(&at).to_string();
+        let at = lmgw_ui_kit::fmt::local_clock(st.read_at.get() / 1000.0);
         if !any_running.get() {
             return format!("as of {at}");
         }
         match st.poll_s.get() {
             Some(Ok(s)) => {
-                format!("as of {at} · read again every {s} s (Settings → MCP → Task poll interval)")
+                format!(
+                    "as of {at} · read again every {s} s (Settings → Agents & tools → MCP → Task \
+                     poll interval)"
+                )
             }
             Some(Err(e)) => format!(
                 "as of {at} · not read again on its own: the poll interval could not be read \
@@ -616,7 +640,12 @@ pub(super) fn TaskStrip(env: TaskEnv, said: RwSignal<Option<String>>) -> impl In
     };
     view! {
         <Show when=move || !list.with(Vec::is_empty)>
-            <div class="job-strip" role="region" aria-label="Jobs of this conversation">
+            <div
+                class="job-strip"
+                role="region"
+                aria-label="Jobs of this conversation"
+                node_ref=strip_el
+            >
                 <div class="job-strip-head">
                     <span class="job-count">{move || list.with(|l| strip_head(l))}</span>
                     <span class="dim job-fresh">{freshness}</span>
@@ -683,7 +712,7 @@ fn TaskRow(id: i64, list: Memo<Vec<ThreadTask>>, env: TaskEnv, st: StripState) -
             cancel(env, st, tid, task.get_untracked());
         }
     });
-    let off = Signal::derive(move || st.cancelling.with(|c| c.contains(&id)));
+    let pending = Signal::derive(move || st.cancelling.with(|c| c.contains(&id)));
     let confirm = format!("Cancel {tool}?");
     view! {
         <div
@@ -725,13 +754,19 @@ fn TaskRow(id: i64, list: Memo<Vec<ThreadTask>>, env: TaskEnv, st: StripState) -
                 }
             }}
             <Show when=move || is_running.get()>
-                <span class="job-cancel">
+                <span
+                    class="job-cancel"
+                    on:focusin=move |_| {
+                        st.focus.took(id, list.with_untracked(|l| l.iter().map(|t| t.id).collect()))
+                    }
+                    on:focusout=move |ev| st.focus.left(id, ev.target(), ev.related_target())
+                >
                     <ConfirmButton
-                        label=move || if off.get() { "Cancelling…" } else { "Cancel" }
+                        label=move || if pending.get() { "Cancelling…" } else { "Cancel" }
                         confirm=confirm.clone()
                         class="btn sm"
                         title="Ask the server to stop this job; its result (cancelled) then enters the conversation"
-                        disabled=off
+                        busy=pending
                         on_confirm=cancel_now
                     />
                 </span>

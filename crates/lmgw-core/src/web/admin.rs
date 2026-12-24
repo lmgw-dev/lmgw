@@ -64,7 +64,7 @@ pub(crate) async fn test_upstream(state: &SharedState, u: &Upstream) -> Result<(
     let resp = crate::egress::with_timeout(rb, u.request_timeout())
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::redirect::describe(&e))?;
     let status = resp.status();
     if status.is_success() {
         Ok(())
@@ -116,15 +116,10 @@ pub(crate) fn orphan_ggufs(files: &[String], models: &[config::LocalModel]) -> V
 }
 
 /// What an unreferenced GGUF most likely is, from its name: the guess
-/// `/api/gguf-files` gives, plus the one kind that guess files under weights —
-/// an importance matrix (`imatrix.gguf`) is quantization input that ships in
-/// quant repos, not a model anyone can serve. Only `weights` can be wired up
-/// as a model; the others are companions a model's editor attaches.
+/// `/api/gguf-files` gives (an importance matrix, `imatrix.gguf`, is
+/// quantization input that ships in quant repos, not a model anyone can
+/// serve). Only `weights` can be wired up as a model; the others are
+/// companions a model's editor attaches.
 pub(crate) fn orphan_role(path: &str) -> &'static str {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    if name.contains("imatrix") {
-        "imatrix"
-    } else {
-        crate::ops::classify_repo_file(path, "chat")
-    }
+    crate::ops::classify_repo_file(path, "chat")
 }

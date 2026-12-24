@@ -83,6 +83,7 @@ pub fn accounts_switch_only() -> String {
 pub fn refuse_accounts_enabled() -> crate::principal::Refusal {
     crate::principal::Refusal {
         status: axum::http::StatusCode::BAD_REQUEST,
+        field: None,
         code: ACCOUNTS_SWITCH_CODE,
         message: accounts_switch_only(),
     }

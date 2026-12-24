@@ -13,8 +13,11 @@
 //! processor alone, or cloud upstreams alone, are not nagged.
 //!
 //! One read for the app ([`Involvement`], provided with the machine
-//! state), of `/api/models/full` and `/api/upstreams` again each time a
-//! surface that reaches out mounts, one read at a time.
+//! state), of `/api/models/full` and `/api/upstreams` again when a surface
+//! that reaches out mounts, one read at a time, and not again within
+//! [`FRESH_MS`] of the last answer (one page often mounts two surfaces). A
+//! model, alias or upstream operation refreshes the model catalog, and the
+//! live stream reopening after an outage; either makes the next mount read.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -43,25 +46,61 @@ pub(crate) fn involved_in(full: &ModelsFull, upstreams: usize) -> bool {
     on_card || nothing
 }
 
+/// How long an answer stands for every surface that mounts (ms).
+const FRESH_MS: f64 = 2_000.0;
+
 /// Whether local models are involved, for the app's surfaces. `Copy`.
 #[derive(Clone, Copy)]
 pub(crate) struct Involvement {
     /// `None` until a read answered: nothing reaches out before.
     known: RwSignal<Option<bool>>,
     reading: StoredValue<bool>,
+    /// When the last read answered (ms since the epoch; 0: read again).
+    answered_at: StoredValue<f64>,
 }
 
 impl Involvement {
     pub(super) fn new() -> Self {
-        Self {
+        let this = Self {
             known: RwSignal::new(None),
             reading: StoredValue::new(false),
+            answered_at: StoredValue::new(0.0),
+        };
+        // What an operation changed, or an outage hid, is read by the next
+        // surface that mounts, however fresh the last answer.
+        if let Some(catalog) = use_context::<crate::catalog::ModelCatalog>() {
+            Effect::new(move |_| {
+                if catalog.loading.get() {
+                    this.answered_at.set_value(0.0);
+                }
+            });
         }
+        if use_context::<crate::live::LiveBus>().is_some() {
+            let reconnect = crate::live::use_reconnect();
+            Effect::new(move |prev: Option<u64>| {
+                let n = reconnect.get();
+                if prev.is_some_and(|p| p != n) {
+                    this.answered_at.set_value(0.0);
+                }
+                n
+            });
+        }
+        this
     }
 
-    /// Read the rows again (a surface mounted): skipped while a read is
-    /// out. A read that fails keeps what the last one said.
+    /// Read the rows again (a surface mounted): skipped while a read is out
+    /// or the last answer is younger than [`FRESH_MS`]. A read that fails
+    /// keeps what the last one said.
     pub(crate) fn refresh(self) {
+        if fresh(self.answered_at.get_value(), js_sys::Date::now()) {
+            return;
+        }
+        self.refresh_now();
+    }
+
+    /// Read the rows again unless a read is out, however fresh the last
+    /// answer.
+    pub(crate) fn refresh_now(self) {
         if self.reading.get_value() {
             return;
         }
@@ -74,6 +113,7 @@ impl Involvement {
             match (full, ups) {
                 (Ok(f), Ok(u)) => {
                     self.known.try_set(Some(involved_in(&f, u.upstreams.len())));
+                    self.answered_at.try_set_value(js_sys::Date::now());
                 }
                 (Err(e), _) | (_, Err(e)) => {
                     leptos::logging::warn!("the machine check's surfaces: {e}")
@@ -87,6 +127,11 @@ impl Involvement {
     pub(crate) fn get(self) -> bool {
         self.known.get() == Some(true)
     }
+}
+
+/// Whether an answer at `answered_at` still stands at `now` (both ms).
+fn fresh(answered_at: f64, now: f64) -> bool {
+    answered_at > 0.0 && now - answered_at < FRESH_MS
 }
 
 /// The app's [`Involvement`], read again for the surface that asks.
@@ -119,6 +164,13 @@ mod tests {
     fn alias(name: &str, upstream: i64, model: &str) -> serde_json::Value {
         json!({"id": 1, "alias": name, "upstream_id": upstream, "upstream_model_id": model,
                "enabled": true})
+    }
+
+    #[test]
+    fn an_answer_stands_for_two_seconds() {
+        assert!(fresh(10_000.0, 11_999.0));
+        assert!(!fresh(10_000.0, 12_000.0));
+        assert!(!fresh(0.0, 1.0), "never answered, or marked to read again");
     }
 
     #[test]

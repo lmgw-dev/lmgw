@@ -280,7 +280,7 @@ async fn the_key_ops_take_the_level_by_name() {
     )
     .await;
     assert!(s >= 400, "{v}");
-    assert!(v.to_string().contains("off|read_only|full"), "{v}");
+    assert!(v.to_string().contains("off, read_only or full"), "{v}");
     let desk = pair(&w, "desktop", json!({})).await;
     let (s, v) = op(&w, "key_set", json!({ "id": desk.id, "self_admin": true })).await;
     assert!(s >= 400, "a switch is no level: {v}");

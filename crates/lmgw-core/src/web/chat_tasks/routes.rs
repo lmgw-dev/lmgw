@@ -45,7 +45,7 @@ use crate::state::SharedState;
 use crate::store::mcp_tasks;
 
 fn not_found() -> Response {
-    err_json(StatusCode::NOT_FOUND, "not_found", "thread not found")
+    err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found")
 }
 
 fn internal(e: impl std::fmt::Display) -> Response {

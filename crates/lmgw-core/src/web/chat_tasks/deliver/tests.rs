@@ -311,6 +311,7 @@ async fn a_send_s_turn_start_delivers_nothing() {
         &thread,
         TurnMode::Fresh {
             user_message_id: Some(mid),
+            under: None,
         },
         Caps::default(),
         tx,

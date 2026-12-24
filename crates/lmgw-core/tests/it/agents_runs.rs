@@ -225,7 +225,7 @@ async fn register_stub(state: &SharedState, url: &str) {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 /// The test agent: the mail shape, over the stub's two tools.
@@ -518,7 +518,7 @@ async fn an_unknown_op_and_an_unknown_phase_are_both_named() {
     let (status, body) = op(&base, "agent_run", json!({"id": "labeler", "phase": "go"})).await;
     assert_eq!(status, 400, "{body}");
     let msg = body["message"].as_str().unwrap_or_default();
-    assert!(msg.contains("unknown phase 'go'"), "{msg}");
+    assert!(msg.contains("Unknown phase 'go'"), "{msg}");
     assert!(msg.contains("classify"), "{msg}");
 
     // A phase at all is required, and the alternatives are named.
@@ -528,7 +528,7 @@ async fn an_unknown_op_and_an_unknown_phase_are_both_named() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("pass phase"),
+            .contains("Pass phase"),
         "{body}"
     );
 

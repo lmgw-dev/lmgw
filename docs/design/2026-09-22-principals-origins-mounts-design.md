@@ -260,7 +260,7 @@ process and opens the window at
 `http://127.0.0.1:<port>/api/session/login?nonce=<n>` every time it creates
 the window, keeping `127.0.0.1` forced as today. The webview's first history
 entry is therefore a dead nonce, not the durable key. Rotation (§3.12) is
-handled by the page, not the shell. The tray menu's *Open in Browser* mints
+handled by the page, not the shell. The tray menu's *Open in browser* mints
 its own fresh nonce at click time and opens the same login link in the system
 browser, for the same reason a baked-in URL would go dead.
 
@@ -418,12 +418,15 @@ an absent or unmatched key is `Anonymous`.
 ### 3.9 Refusals
 
 Every code below is the flat `ApiError` body (`{ "code", "message" }`) except
-`missing or invalid gateway API key`, which keeps the client's dialect (§3.5).
+`missing or invalid client key`, which keeps the client's dialect (§3.5).
+A save refused over one of its keys adds `field`, that key as the request wrote
+it (`{"code": "invalid_input", "message": "A name is needed", "field": "name"}`;
+a taken name is `name_taken`); a refusal about no one key has no `field`.
 
 | HTTP | `code` | When |
 |---|---|---|
 | 401 | `session_required` | No principal, and the route needs one. Body: `open the login link printed in the process log, or use the lmgw window`. |
-| 401 | `missing or invalid gateway API key` | `Inference` with the toggle on and no matching key (unchanged wording, client dialect). |
+| 401 | `missing or invalid client key` | `Inference` with the toggle on and no matching key (client dialect; "gateway API key" until 2026-11-25). |
 | 401 | `agent_disabled` / `owner_key_disabled` / `key_disabled` | The matched row is disabled; the message names it — `key_disabled` is a **client** row (`kind: key`). |
 | 403 | `forbidden` | A principal that does not hold the capability. Body names both: `this route needs admin; the request presented an agent token (agent 'board')`. |
 | 403 | `cross_origin_refused` | §3.6. |
@@ -1217,7 +1220,12 @@ credential and need no change.
   the lmgw process log, or paste the key." One input, one button, posting
   `/api/session`. `?login=invalid` on `/` shows the same card with "that
   link's key is not valid — it may have been rotated". The `EventSource` in
-  `live.rs` needs no change: the browser attaches the cookie.
+  `live.rs` needs no change: the browser attaches the cookie. Since
+  2026-11-25 the card is the page only when no page was signed in (a start
+  without a session, a sign-out, the Keys card's sign-in with a rotated
+  key); a session that ends under a page puts the same card in a "Sign in
+  again" dialog over it, which only signing in closes, so the page keeps
+  what was typed and its Save can be pressed again.
 - **Keys card.** Owner rows, Copy, Rotate, the `owner:dashboard` rules, the
   one-year session note.
 - **Settings.** Self-admin token field and its clear checkbox removed, one

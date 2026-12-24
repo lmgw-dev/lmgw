@@ -30,7 +30,7 @@ fn take(lab: Lab, file: Option<web_sys::File>) {
     lab.scope.spawn(async move {
         match read_text(file).await {
             Ok(text) => nr.put_text(text, Some((name, size))),
-            Err(e) => lab.toasts.err(e),
+            Err(e) => lab.toasts.err_for("Reading the file", e),
         }
     });
 }
@@ -48,11 +48,12 @@ pub(super) fn InputPart(lab: Lab) -> impl IntoView {
             <div class="dl-card-head">
                 <h3 class="lab-h3">"File"</h3>
                 <span class="spacer"></span>
-                <span class="seg dl-format" title="CSV: RFC 4180 with a header row · JSONL: one object per line, its keys the columns">
+                <span class="seg dl-format" role="group" aria-label="File format" title="CSV: RFC 4180 with a header row · JSONL: one object per line, its keys the columns">
                     <button
                         type="button"
                         class="seg-btn"
                         class:active=move || nr.format.get() == BatchFormat::Csv
+                        aria-pressed=move || (nr.format.get() == BatchFormat::Csv).to_string()
                         on:click=move |_| pick(BatchFormat::Csv)
                     >
                         "CSV"
@@ -61,6 +62,7 @@ pub(super) fn InputPart(lab: Lab) -> impl IntoView {
                         type="button"
                         class="seg-btn"
                         class:active=move || nr.format.get() == BatchFormat::Jsonl
+                        aria-pressed=move || (nr.format.get() == BatchFormat::Jsonl).to_string()
                         on:click=move |_| pick(BatchFormat::Jsonl)
                     >
                         "JSONL"

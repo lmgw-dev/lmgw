@@ -1,0 +1,140 @@
+[
+ {
+  "js": "'Apps & devices and Use it: the sidebar entry under Connect opens /apps (Connect an app with the base URL, a model and the snippets carrying <your key> and a Make a key link; Devices with Pair a device\u2026 and its dialog; Transfers), the Keys status page links there, and a key just created shows Use it under its shown-once box with the snippets carrying that key, which a request to the snippet\\'s address with it answers through the mock. It CREATES and REVOKES a client key named useit-demo: a dev copy only, never production; it takes no screenshot of the key. SETUP: scripts/mock-openai.py <port + 100>, and an upstream with the passthrough prefix kilo on it (make one if the instance has none). Sizes: 800x600, 1152x768 and wider (the list's + \u2192 New key\u2026 opens the form, from the keyboard, in a one-pane window too). Run: scripts/ui-drive.py scripts/drive/apps-use-it.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+ },
+ {
+  "nav": "/overview"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "go": "/apps"
+ },
+ {
+  "until": "document.querySelector('.page-top h1')?.textContent === 'Apps & devices' && ['Connect an app', 'Devices', 'Transfers'].every(t => [...document.querySelectorAll('.pref-head h2')].some(h => h.textContent === t))",
+  "timeout": 10,
+  "label": "the sidebar's Apps & devices opens the page with its three groups"
+ },
+ {
+  "expect": "document.querySelector('nav a[href=\"/apps\"][aria-current]') !== null && document.title.startsWith('Apps & devices')",
+  "label": "the sidebar marks it, the window is titled for it"
+ },
+ {
+  "until": "[...document.querySelectorAll('pre.use-it-code')].length === 2 && [...document.querySelectorAll('pre.use-it-code')].every(p => p.textContent.includes('<your key>') && p.textContent.includes(location.origin + '/v1'))",
+  "timeout": 10,
+  "label": "the snippets carry this address with /v1 and <your key>"
+ },
+ {
+  "expect": "document.querySelector('a.prow.action[href=\"/usage/keys\"]')?.textContent.includes('Make a key')",
+  "label": "without a key: Make a key"
+ },
+ {
+  "shot": "apps"
+ },
+ {
+  "js": "[...document.querySelectorAll('.prow.action')].find(r => r.textContent.startsWith('Pair a device')).click(); 'pair'"
+ },
+ {
+  "until": "document.querySelector('dialog[open] .pair-form') && document.querySelector('dialog[open]').textContent.includes('Pair a device')",
+  "timeout": 5,
+  "label": "Pair a device\u2026 opens its dialog here"
+ },
+ {
+  "key": "Escape"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "go": "/usage/keys"
+ },
+ {
+  "until": "document.querySelector('button[title=\"Add a key or pair a device\"]')",
+  "timeout": 10,
+  "label": "the list's + is there"
+ },
+ {
+  "focus": "button[title=\"Add a key or pair a device\"]"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "document.querySelector('.menu-pop:popover-open .menu-item')?.textContent.startsWith('New key')",
+  "timeout": 5,
+  "label": "+ opens its menu on New key\u2026"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "new URLSearchParams(location.search).get('new') === '1' && document.querySelector('.key-create input') && document.activeElement === document.querySelector('.key-create input') && document.querySelector('.key-create').getBoundingClientRect().height > 0",
+  "timeout": 5,
+  "label": "New key\u2026 opens the status page with its form shown and the focus in the name, in a one-pane window too"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "expect": "document.activeElement === document.querySelector('.key-create input')",
+  "label": "and the focus stays there"
+ },
+ {
+  "until": "document.querySelector('.kstatus a.prow.action[href=\"/apps\"]')",
+  "timeout": 10,
+  "label": "the Keys status page links to Apps & devices"
+ },
+ {
+  "js": "(async () => { const r = await (await fetch('/api/usage/keys')).json(); for (const k of r.keys || []) if (k.name === 'useit-demo') await fetch('/api/op/key_delete', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id: k.id})}); return 'cleared'; })()"
+ },
+ {
+  "focus": ".key-create input"
+ },
+ {
+  "type": "useit-demo"
+ },
+ {
+  "click": ".key-create .btn.suggested"
+ },
+ {
+  "until": "/^\\/usage\\/keys\\/\\d+$/.test(location.pathname) && document.querySelector('.kdetail .fresh-key-text') && document.querySelectorAll('.kdetail .fresh-use pre.use-it-code').length === 2",
+  "timeout": 10,
+  "label": "a key just made: Use it under its shown-once box"
+ },
+ {
+  "expect": "(() => { const k = document.querySelector('.kdetail .fresh-key-text').textContent.trim(); return k.length > 10 && [...document.querySelectorAll('.kdetail .fresh-use pre.use-it-code')].every(p => p.textContent.includes(k) && !p.textContent.includes('<your key>')); })()",
+  "label": "the snippets carry the key"
+ },
+ {
+  "until": "document.activeElement?.matches('.kdetail .fresh-key .fresh-key-line .copy-btn')",
+  "timeout": 10,
+  "label": "Create key hands the focus to the Copy of the key's page, through both drawings of it"
+ },
+ {
+  "click": ".kdetail .detail-hero"
+ },
+ {
+  "wait": 1.0
+ },
+ {
+  "expect": "!document.activeElement?.matches('.copy-btn')",
+  "label": "a click elsewhere afterwards keeps its focus: nothing takes it back to Copy"
+ },
+ {
+  "expect": "(async () => { const k = document.querySelector('.kdetail .fresh-key-text').textContent.trim(); const base = document.querySelector('.kdetail .fresh-use pre.use-it-code').textContent.match(/curl (\\S+)\\/chat\\/completions/)[1]; const r = await fetch(base + '/chat/completions', {method: 'POST', headers: {'Authorization': 'Bearer ' + k, 'Content-Type': 'application/json'}, body: JSON.stringify({model: 'kilo/triage', messages: [{role: 'user', content: 'Hello'}]})}); const j = await r.json(); return r.ok && (j.choices || []).length > 0; })()",
+  "label": "the snippet's address with its key answers (through the mock)"
+ },
+ {
+  "js": "document.querySelector('.kdetail .fresh-key button.btn.sm')?.click(); 'dismissed'"
+ },
+ {
+  "until": "!document.querySelector('.kdetail .fresh-use')",
+  "timeout": 5,
+  "label": "dismissed: Use it goes with the key"
+ },
+ {
+  "js": "(async () => { const r = await (await fetch('/api/usage/keys')).json(); let n = 0; for (const k of r.keys || []) if (k.name === 'useit-demo') { await fetch('/api/op/key_delete', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id: k.id})}); n++; } return 'revoked ' + n; })()"
+ }
+]

@@ -172,14 +172,8 @@ pub(super) fn frame(l: &Rc<Live>, rid: &str, event: &str, data: Value) {
                 v.push(n);
             }
         }),
-        ChatEvent::Superseded => {
-            m.content.update(|c| {
-                if !c.is_empty() {
-                    c.push_str("\n\n");
-                }
-                c.push_str("⏹ stopped — the conversation moved on");
-            });
-        }
+        // A note under the bubble (`msg_end`), never in its text.
+        ChatEvent::Superseded => m.superseded.set(true),
         ChatEvent::NotSaved(_) => m.unsaved.set(true),
         ChatEvent::Done(done) => {
             // The panel's line says it once: the model reasoned although

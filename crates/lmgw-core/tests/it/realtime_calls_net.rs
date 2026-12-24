@@ -23,6 +23,7 @@ use crate::common::patience::within;
 pub(crate) mod client;
 pub(crate) mod devices;
 mod ends;
+mod red;
 mod restart;
 mod routing;
 mod sender_reports;

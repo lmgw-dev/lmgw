@@ -24,10 +24,11 @@
 //!    than its own header would is read. Its real footprint is at least its
 //!    estimate less the most its host-kept input embeddings could weigh:
 //!    their elements (the same in every quant, every part of a split
-//!    file's) at 32 bits, F32 being the widest type a converter writes a
-//!    weight in, and never more than the file. When the estimate and that
-//!    optimistic bound give the same mark by both measures, the header
-//!    would give it too; when they differ, the file is read.
+//!    file's) at 32 bits, the widest type llama.cpp's host lookup reads
+//!    (`bounds::WIDEST_BYTES`), and never more than the file. When the
+//!    estimate and that optimistic bound give the same mark by both
+//!    measures, the header would give it too; when they differ, the file
+//!    is read.
 //! 4. **The pick's reads** (D62, D67): while an estimated file could still
 //!    beat the pick by either measure, the largest such file is read and
 //!    the pick taken again. A candidate has at least 4 bits over the
@@ -70,6 +71,23 @@ pub struct Marked {
     /// The file whose header this file's fit was estimated from; `None`
     /// when its own header was read, or it is marked by its size alone.
     pub estimated_from: Option<String>,
+    /// The bytes of the file that stay in the computer's memory or on disk
+    /// and not on the graphics card, by its own header, when it holds a
+    /// per-layer embedding table ([`super::super::fit::off_card`]).
+    pub off_card: Option<u64>,
+    /// Why its mark isn't wholly a header's, when it isn't: its own read
+    /// failed, no read of the files it would be estimated from succeeded,
+    /// the reads stopped first, its bytes aren't listed, or a later part of
+    /// it couldn't be read (`PlanFiles::later_unread`). Such a mark never
+    /// says "doesn't fit" for the finder to pass a model over on (D17).
+    pub unread: Option<String>,
+}
+
+/// The two picks (D120).
+#[derive(Debug, Clone, Default)]
+pub struct Picks {
+    pub whole_card: FilePick,
+    pub beside: FilePick,
 }
 
 /// A repo's file list measured on the card (module doc).
@@ -94,6 +112,24 @@ pub struct RepoMarks {
     /// Why no header was read on a metered connection (D68), when that is
     /// why the marks are by size.
     pub metered: Option<String>,
+    /// The hub's refusal that stopped the reads (D66), when one did: its
+    /// rate limit, a gated repo, no connection.
+    pub stopped: Option<hf::ReadError>,
+    /// When the reads stopped: the picks over the files read before the
+    /// stop, which `whole_card` and `beside` don't recommend (a file not
+    /// read could be better), and which a caller may still take as what was
+    /// found (the finder's walk, D76).
+    pub provisional: Option<Picks>,
+    /// Why no header of the files could be read, when none could (each
+    /// read failed for its own file's reason): the last such reason.
+    pub unread: Option<String>,
+}
+
+impl RepoMarks {
+    /// `file`'s marks.
+    pub fn of(&self, file: &str) -> Option<&Marked> {
+        self.files.iter().find(|m| m.file == file)
+    }
 }
 
 /// What the marks may read.
@@ -111,6 +147,9 @@ struct Entry {
     /// Estimated: the reference it came from, its optimistic fit for the
     /// marks (D61) and for the pick (D67).
     estimate: Option<Estimate>,
+    /// Why no read reached it, when none did and its marks are by size
+    /// ([`Marked::unread`]; a read that failed says its own reason).
+    unread: Option<String>,
 }
 
 struct Estimate {
@@ -172,6 +211,8 @@ pub async fn repo_marks(
                         beside: by(FitMeasure::Beside),
                     },
                     estimated_from: None,
+                    off_card: None,
+                    unread: Some(why),
                 }
             })
             .collect();
@@ -198,13 +239,14 @@ pub async fn repo_marks(
             l.bytes.is_none().then(|| {
                 let why = "its bytes aren't in the repo's file list, so its header wasn't read"
                     .to_string();
-                let mut fits = by_size(&card, f, None, why);
+                let mut fits = by_size(&card, f, None, why.clone());
                 for m in [&mut fits.fit.whole_card, &mut fits.fit.beside] {
                     m.notes.extend(l.missing.clone());
                 }
                 Entry {
                     fits,
                     estimate: None,
+                    unread: Some(why),
                 }
             })
         })
@@ -217,14 +259,11 @@ pub async fn repo_marks(
         );
         for (i, f) in weights.iter().enumerate() {
             if entries[i].is_none() {
+                let why = "its header wasn't read: the connection is metered".to_string();
                 entries[i] = Some(Entry {
-                    fits: by_size(
-                        &card,
-                        f,
-                        listed[i].bytes,
-                        "its header wasn't read: the connection is metered".into(),
-                    ),
+                    fits: by_size(&card, f, listed[i].bytes, why.clone()),
                     estimate: None,
+                    unread: Some(why),
                 });
             }
         }
@@ -245,24 +284,33 @@ pub async fn repo_marks(
             None => groups.push((key, vec![i])),
         }
     }
-    let mut stop: Option<String> = None;
+    let mut stop: Option<hf::ReadError> = None;
+    let mut unread: Option<String> = None;
     let mut refs: Vec<Reference> = Vec::new();
     let mut ref_of: Vec<Option<usize>> = vec![None; weights.len()];
+    // Why a set's files have no reference: its last failed read's reason.
+    let mut set_unread: Vec<Option<String>> = vec![None; weights.len()];
     for (_, members) in &groups {
         if stop.is_some() {
             break;
         }
+        let mut last: Option<String> = None;
         for i in bounds::reference_order(&card, weights, &listed, members) {
             let (fits, params) =
                 file_fit_planned(state, repo, &weights[i], listing, target, Some(&card)).await;
             out.header_bytes_read += fits.read_bytes;
-            if let Some(why) = &fits.hub_failure {
+            if let Some(why) = fits.hub_failure() {
                 stop = Some(why.clone());
+            }
+            if let Some(e) = &fits.read_error {
+                unread = Some(e.message.clone());
+                last = Some(e.message.clone());
             }
             let found = fits.files.clone().zip(params);
             entries[i] = Some(Entry {
                 fits,
                 estimate: None,
+                unread: None,
             });
             if let Some((files, params)) = found {
                 refs.push(Reference {
@@ -277,6 +325,11 @@ pub async fn repo_marks(
             }
             if stop.is_some() {
                 break;
+            }
+        }
+        if members.iter().all(|m| ref_of[*m].is_none()) {
+            for m in members {
+                set_unread[*m] = last.clone();
             }
         }
     }
@@ -305,8 +358,9 @@ pub async fn repo_marks(
                 files: None,
                 fit: fit_of(&snap, &card, &est, &r.params),
                 read_bytes: 0,
-                hub_failure: None,
+                read_error: None,
             },
+            unread: None,
             estimate: Some(Estimate {
                 from: r.file.clone(),
                 by,
@@ -319,16 +373,26 @@ pub async fn repo_marks(
         .into_iter()
         .zip(weights)
         .zip(&listed)
-        .map(|((e, f), l)| {
+        .zip(set_unread)
+        .map(|(((e, f), l), set_why)| {
             e.unwrap_or_else(|| {
                 // A file no read reached: every read of its set failed, or
                 // the reads stopped first, so it is marked by its size.
-                let why = match &stop {
-                    Some(_) => {
+                let (why, reason) = match (&stop, set_why) {
+                    (Some(e), _) => (
                         "its header wasn't read: Hugging Face stopped the reads (the list's \
-                                notes say why)"
+                         notes say why)"
+                            .to_string(),
+                        format!("Hugging Face stopped the header reads ({})", e.message),
+                    ),
+                    (None, Some(last)) => (
+                        "no header of the files beside it could be read".to_string(),
+                        format!("no header of the files beside it could be read ({last})"),
+                    ),
+                    (None, None) => {
+                        let w = "no header of the files beside it could be read".to_string();
+                        (w.clone(), w)
                     }
-                    None => "no header of the files beside it could be read",
                 };
                 Entry {
                     fits: by_size(
@@ -338,6 +402,7 @@ pub async fn repo_marks(
                         format!("marked by its size alone: {why}"),
                     ),
                     estimate: None,
+                    unread: Some(reason),
                 }
             })
         })
@@ -407,7 +472,7 @@ pub async fn repo_marks(
         .await;
     }
 
-    if let Some(why) = &stop {
+    if let Some(why) = stop.as_ref().map(|e| &e.message) {
         let line = format!(
             "No file is recommended: Hugging Face stopped the header reads ({why}), so a file \
              not read could still be the one. Every file is still in the list to choose by \
@@ -417,6 +482,10 @@ pub async fn repo_marks(
             "Hugging Face stopped the header reads: {why}. The files not read keep a mark from \
              another file's header or from their size."
         ));
+        out.provisional = Some(Picks {
+            whole_card: std::mem::take(&mut out.whole_card),
+            beside: std::mem::take(&mut out.beside),
+        });
         out.whole_card = no_pick(line.clone(), FitMeasure::WholeCard);
         out.beside = no_pick(line, FitMeasure::Beside);
     } else if refs.is_empty() {
@@ -442,6 +511,8 @@ pub async fn repo_marks(
         .clone()
         .or_else(|| out.whole_card.file.clone());
     out.notes = common.clone();
+    out.unread = refs.is_empty().then_some(unread).flatten();
+    out.stopped = stop;
     out.files = finish(entries, &base, &common);
     out
 }
@@ -450,10 +521,21 @@ pub async fn repo_marks(
 fn finish(entries: Vec<Entry>, base: &CardMeasure, common: &[String]) -> Vec<Marked> {
     entries
         .into_iter()
-        .map(|e| Marked {
-            file: e.fits.file,
-            fit: compacted(e.fits.fit, base, common),
-            estimated_from: e.estimate.map(|est| est.from),
+        .map(|e| {
+            let files = e.fits.files.as_ref();
+            Marked {
+                off_card: files.and_then(super::super::fit::off_card::bytes),
+                unread: e
+                    .fits
+                    .read_error
+                    .as_ref()
+                    .map(|r| r.message.clone())
+                    .or_else(|| files.and_then(|f| f.later_unread.clone()))
+                    .or(e.unread),
+                file: e.fits.file,
+                fit: compacted(e.fits.fit, base, common),
+                estimated_from: e.estimate.map(|est| est.from),
+            }
         })
         .collect()
 }
@@ -538,7 +620,7 @@ fn by_size(card: &CardNow, file: &str, bytes: Option<u64>, why: String) -> FileF
             beside: by(FitMeasure::Beside),
         },
         read_bytes: 0,
-        hub_failure: None,
+        read_error: None,
     }
 }
 
@@ -554,12 +636,12 @@ async fn read_exactly(
     card: &CardNow,
     e: &mut Entry,
     out: &mut RepoMarks,
-    stop: &mut Option<String>,
+    stop: &mut Option<hf::ReadError>,
 ) {
     let (fits, _) = file_fit_planned(state, repo, &e.fits.file, listing, target, Some(card)).await;
     out.header_bytes_read += fits.read_bytes;
-    if let Some(why) = fits.hub_failure {
-        *stop = Some(why);
+    if let Some(why) = fits.hub_failure() {
+        *stop = Some(why.clone());
         return;
     }
     e.fits = fits;

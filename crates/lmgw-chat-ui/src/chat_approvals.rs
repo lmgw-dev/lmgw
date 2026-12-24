@@ -26,6 +26,7 @@ use lmgw_api_types::chat_approvals::{code, ApprovalRequest, MOVED_ON};
 use lmgw_api_types::chat_frames::DoneFrame;
 use lmgw_api_types::chat_media::CANCELLED_BY_USER;
 use serde_json::{json, Value};
+use wasm_bindgen::JsCast;
 
 use super::chat::{tools_from_ir, IrTool, ToolCard};
 use super::chat_actions::{ActionEnv, MsgOps};
@@ -396,6 +397,25 @@ impl ActionEnv {
                     .map(|(_, c)| (*c, *approve))
             })
             .collect();
+        // The pressed buttons go with their cards' waiting: the next call
+        // that still waits takes the focus, else the composer.
+        request_animation_frame(|| {
+            if !lmgw_ui_kit::widgets::focus_lost() {
+                return;
+            }
+            let next = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| {
+                    d.query_selector(".tool-ask [data-approve]:not(:disabled)")
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+            match next {
+                Some(b) => lmgw_ui_kit::widgets::focus_el(&b),
+                None => super::chat::focus_composer(),
+            }
+        });
         for (c, approve) in &cards {
             c.approval.sending.set(Some(*approve));
             c.approval.said.set(None);
@@ -411,7 +431,7 @@ impl ActionEnv {
             body: json!({ "decisions": decisions }),
             target: target.clone(),
             continuing: true,
-            what: "decide",
+            what: "Sending the decision",
             inline: true,
         };
         let tools = target.tools;
@@ -539,8 +559,16 @@ pub(super) fn ToolCardView(
             class=("await", move || a.hold.with(|h| matches!(h, Some(Hold::Gated { .. }))))
             node_ref=details
         >
-            <summary>
-                <span class="mono-sm">{move || card.name.get()}</span>
+            <summary title=move || card.name.get()>
+                {move || {
+                    let name = card.name.get();
+                    let (server, tool) = tool_parts(&name);
+                    view! {
+                        <span class="mono-sm">{tool.to_string()}</span>
+                        {server
+                            .map(|s| view! { <span class="tool-server">{s.to_string()}</span> })}
+                    }
+                }}
                 {move || match status(card) {
                     Some((class, text)) => {
                         view! {
@@ -707,6 +735,16 @@ pub(super) fn ApprovalBatch(
                 </span>
             </div>
         </Show>
+    }
+}
+
+/// A tool's wire name as a card says it: an MCP server's tool,
+/// `<server>__<tool>`, is the tool's name with its server beside it; a
+/// built-in tool's name has no server.
+pub(super) fn tool_parts(name: &str) -> (Option<&str>, &str) {
+    match name.split_once("__") {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => (Some(server), tool),
+        _ => (None, name),
     }
 }
 
@@ -879,5 +917,16 @@ mod tests {
                 assert!(t.iter().all(|c| c.done.get_untracked()));
             });
         });
+    }
+
+    #[test]
+    fn a_tool_card_names_the_tool_and_its_server_apart() {
+        assert_eq!(
+            tool_parts("notes__list_notes"),
+            (Some("notes"), "list_notes")
+        );
+        assert_eq!(tool_parts("a__b__c"), (Some("a"), "b__c"));
+        assert_eq!(tool_parts("web_search"), (None, "web_search"));
+        assert_eq!(tool_parts("__x"), (None, "__x"));
     }
 }

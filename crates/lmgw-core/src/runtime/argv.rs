@@ -83,6 +83,7 @@ const SHORT_ALIASES: &[(&str, &str)] = &[
     ("ctk", "cache-type-k"),
     ("ctv", "cache-type-v"),
     ("cram", "cache-ram"),
+    ("lzm", "lazy-mode"),
     ("m", "model"),
     ("mm", "mmproj"),
     ("md", "model-draft"),
@@ -546,10 +547,7 @@ fn llama_args_in(spec: &RenderSpec, view: &EngineView) -> Vec<String> {
     // relabel the model or repoint host/port, the same protection
     // `render_preset` gives `model`/`sleep-idle-seconds`
     // (`extra_args_cannot_override_the_section_basics`).
-    let mut taken: BTreeSet<String> = ["model", "alias", "host", "port"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let mut taken = always_taken();
 
     // Where lmgw hands the engine its cards, llama-server's own flags that
     // number a card are not passed (device-ledger design §8.1,
@@ -618,6 +616,45 @@ fn llama_args_in(spec: &RenderSpec, view: &EngineView) -> Vec<String> {
         }
     }
     out
+}
+
+/// The keys [`llama_args_in`] always emits itself (`-m`, `--alias`, `--host`,
+/// `--port`), claimed before any other.
+fn always_taken() -> BTreeSet<String> {
+    ["model", "alias", "host", "port"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+/// A chat row's own flags as [`render_llama_args`] emits them after `-m`,
+/// `--alias`, `--host` and `--port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRowArgv {
+    /// The typed params, then the freeform args lmgw passes beside them.
+    pub argv: Vec<String>,
+    /// Where in [`Self::argv`] the freeform args start.
+    pub freeform_from: usize,
+}
+
+/// The flags a chat row's container is started with, through the same
+/// [`push_chat_params`] and [`push_freeform_args`] (and so the same order,
+/// tokenisation and dropped duplicates) as [`render_llama_args`]: what lmgw
+/// says about a row's flags (`capabilities::row_switches`) reads this, so it
+/// cannot drift from what the container gets. Not in it: what only a start
+/// adds, the values VRAM admission fitted and the split flags it placed
+/// ([`Fitted`]), and the card flags a start that hands its cards leaves out;
+/// none of them is a chat-template or reasoning flag.
+pub fn chat_row_argv(params: &LlamaParams, args: &[String]) -> ChatRowArgv {
+    let mut taken = always_taken();
+    let mut argv = Vec::new();
+    push_chat_params(&mut argv, params, &mut taken, &EngineView::container());
+    let freeform_from = argv.len();
+    push_freeform_args(&mut argv, args, &taken);
+    ChatRowArgv {
+        argv,
+        freeform_from,
+    }
 }
 
 /// The audio.cpp container command tail: everything after the image name.
@@ -936,6 +973,7 @@ fn push_chat_params(
     value_flag!("cache-type-k", &p.cache_type_k);
     value_flag!("cache-type-v", &p.cache_type_v);
     value_flag!("cache-ram", &p.cache_ram);
+    value_flag!("lazy-mode", &p.lazy_mode);
     switch!("jinja", p.jinja);
     path_flag!("chat-template-file", &p.chat_template_file);
     value_flag!("reasoning-format", &p.reasoning_format);

@@ -281,7 +281,7 @@ pub const LMGW_HEADERS: &[LmgwHeader] = &[
             does, with its outcome: name=mapped(what served it), name=not_yet, separated by \
             '; ' (ocr_engine=mapped(easyocr->lmgw-ocr); do_picture_classification=not_yet). \
             Absent when every option was honoured. docling's body stays docling's: the notes \
-            travel here, in the request's record (Settings › Documents, Who calls the docling \
+            travel here, in the request's record (Settings › Document conversion, Who calls the conversion \
             route) and in one log line.",
     },
     LmgwHeader {
@@ -356,9 +356,9 @@ pub const LMGW_HEADERS: &[LmgwHeader] = &[
         scope: Scope::AllInference,
         schema: HeaderSchema::Integer,
         description: "The job id of the live agent run to attribute this request's cost, tokens \
-            and call count to. Only an agent token may attribute, and only to its own runs. An \
+            and call count to. Only an agent key may attribute, and only to its own runs. An \
             id that names no live run, a run that belongs to another agent, or a caller without \
-            an agent token is ignored with a log line and never refused.",
+            an agent key is ignored with a log line and never refused.",
     },
     LmgwHeader {
         name: "x-lmgw-admin-token",
@@ -405,9 +405,12 @@ pub const LMGW_HEADERS: &[LmgwHeader] = &[
         description:
             "The model or alias that answered instead of the one requested: the last hop of \
             its chain of fallbacks (each model and alias has its own, and a fallback can have \
-            one in turn); the answer still names the requested model. On the chat routes, a \
-            fallback whose capabilities say it cannot see receives the request's images as text \
-            placeholders, and x-lmgw-images-omitted gives the count.",
+            one in turn); the answer still names the requested model, except on /v1/completions \
+            and /v1/systemone, which relay the answering upstream's body as it came. On the chat \
+            routes, a fallback whose capabilities say it cannot see receives the request's images \
+            as text placeholders, and x-lmgw-images-omitted gives the count. An embedding a \
+            fallback answered comes from another model: its vectors do not compare with the \
+            requested model's, so a client that stores vectors should check this header.",
     },
     LmgwHeader {
         name: "x-lmgw-fallback-chain",

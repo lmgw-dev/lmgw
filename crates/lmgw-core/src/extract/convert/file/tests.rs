@@ -462,6 +462,9 @@ mod memory;
 // They run the reader executable, which the runner starts on Unix only yet.
 #[cfg(unix)]
 mod more;
+// Outlook messages through the reader executable, on Unix.
+#[cfg(unix)]
+mod msg;
 mod ocr;
 // Text recognition beside picture export, and the reader's formats' pictures
 // and budget (WP4 on WP10): stand-in tools and the reader, on Unix.

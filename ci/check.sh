@@ -278,6 +278,22 @@ else
   python3 scripts/convert_compare_test.py
 fi
 
+# scripts/seed_guard.py stands between the seed and setup scripts and production (port 8001, its data
+# dir). Its test is offline: a fake home and data dirs under a temp dir, names from a table, one
+# stand-in gateway on an ephemeral loopback port. Where unshare can make one, it runs in a network
+# namespace of its own, so even a broken guard has no production port to reach.
+if $changed && [[ "$RUN_SEED_GUARD" == 0 ]]; then
+  echo "==> seed guard check skipped (see the selection above)"
+else
+  stage "seed guard check (scripts/seed_guard_test.py)"
+  if command -v ip >/dev/null && unshare -rn true 2>/dev/null; then
+    unshare -rn sh -c 'ip link set lo up && exec python3 scripts/seed_guard_test.py'
+  else
+    echo "unshare -rn or ip not available: the seed guard test runs in this network namespace"
+    python3 scripts/seed_guard_test.py
+  fi
+fi
+
 # scripts/window-frame.py draws the README screenshots' window frame the way the shell's does; its
 # test compares the shadow, the radius and the scale it copies with the shell's sources and frames a
 # made-up shot (no browser, no lmgw).

@@ -292,6 +292,7 @@ pub(super) fn ForgeTokensField(
             warn=warn
             id=id
             hidden=hidden
+            field=K
         >
             <div class="forge-rows">
                 <For each=move || rows.get().into_iter().map(|r| r.key) key=|k| k.clone() let:key>

@@ -20,7 +20,7 @@ async fn thread(state: &SharedState, title: &str) -> i64 {
     let id = store::create_chat_thread(&state.db, "m", "chat")
         .await
         .unwrap();
-    store::set_chat_thread_title(&state.db, id, title, None)
+    store::set_chat_thread_title(&state.db, id, title, store::TitleSource::User, None)
         .await
         .unwrap();
     id
@@ -205,24 +205,22 @@ async fn edits_reindex_and_deletes_unindex() {
     );
     assert_eq!(ids(&search(&gw, "delta").await), vec![t]);
 
-    store::set_chat_thread_title(&state.db, t, "new heading", None)
+    store::set_chat_thread_title(&state.db, t, "new heading", store::TitleSource::User, None)
         .await
         .unwrap();
     assert!(ids(&search(&gw, "old").await).is_empty());
     assert_eq!(ids(&search(&gw, "heading").await), vec![t]);
 
-    store::delete_chat_message(&state.db, t, m2, None)
+    // A delete takes what follows the message with it.
+    let gone = store::delete_chat_message(&state.db, t, m2, None, None)
         .await
+        .unwrap()
+        .unwrap()
         .unwrap();
+    assert_eq!(gone.ids, vec![m2, m3]);
     assert!(ids(&search(&gw, "bravo").await).is_empty());
-
-    // Regenerate cuts from a message on.
-    store::truncate_chat_messages(&state.db, t, m1, false, None)
-        .await
-        .unwrap();
     assert!(ids(&search(&gw, "charlie").await).is_empty());
     assert_eq!(ids(&search(&gw, "delta").await), vec![t]);
-    let _ = m3;
 }
 
 #[tokio::test]

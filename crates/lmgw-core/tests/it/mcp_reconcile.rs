@@ -2,11 +2,12 @@
 //! gateway design §9; the begin-write review's B-1, B-2 and B-11).
 //!
 //! - A settings writer publishes its snapshot under the settings lock and
-//!   reconciles once it let go of it: a server whose connect hangs holds up
-//!   that writer's answer, never the GPU hold or the next settings save.
-//! - A connect that settles after its server was deleted or disabled stores
-//!   nothing: its session is closed, and the entry stays as the delete or
-//!   the disable left it.
+//!   reconciles once it let go of it; the reconcile begins connects and does
+//!   not wait for them, so a server whose connect hangs holds up neither
+//!   that writer's answer, nor the GPU hold, nor the next settings save.
+//! - A server deleted, disabled or edited while its connect waits: the
+//!   reconcile aborts that connect, and the entry is as the delete or the
+//!   disable left it, or connects the new config at once.
 //! - A connect whose caller goes away runs to its end on its own task.
 
 use std::time::Duration;
@@ -21,6 +22,22 @@ use crate::support::mcp_stub::{echo_stub, held_stub, McpStub};
 /// A `timeout_ms` longer than any test here runs: a connect held by the
 /// stub still waits when the test ends.
 const HANGS: u64 = 120_000;
+
+/// A reconcile and the status tick begin no connect: the claims counted
+/// before and after them are the same. Each is awaited, so one that would
+/// begin a connect has begun it when this counts again. Here and not in
+/// `mcp_lifecycle`, which also uses it: that module reads `/proc` and is
+/// built on Linux only, this one on every platform.
+pub(crate) async fn begin_none(state: &SharedState) {
+    let claims = state.mcp.claims_for_tests();
+    state.reconcile_mcp().await;
+    state.mcp.poll_statuses(&state.snapshot()).await;
+    assert_eq!(
+        state.mcp.claims_for_tests(),
+        claims,
+        "a connect began after all"
+    );
+}
 
 /// The row of an HTTP server at `stub`, `autostart` and `enabled` as
 /// given, its `timeout_ms` [`HANGS`].
@@ -134,11 +151,11 @@ async fn until_connecting(state: &SharedState, id: i64) {
     );
 }
 
-/// B-1: a settings save's reconcile waits on a server whose `tools/list`
-/// never answers. The GPU hold engages, and a second settings save goes
-/// through, while the first save still waits: both take the settings lock,
-/// and the first save let go of it once it published. The second save
-/// keeps the hold, which it copied under the lock.
+/// B-1: a settings save's reconcile begins the connect of a server whose
+/// `tools/list` never answers, and does not wait for it: the save answers,
+/// and the GPU hold engages and a second settings save goes through while
+/// the connect still waits. The second save keeps the hold, which it copied
+/// under the settings lock.
 #[tokio::test]
 async fn the_hold_and_a_settings_save_go_through_while_a_save_s_reconcile_hangs() {
     let state = AppState::init_for_tests().await.unwrap();
@@ -179,12 +196,13 @@ async fn the_hold_and_a_settings_save_go_through_while_a_save_s_reconcile_hangs(
     let settings = state.snapshot().settings.clone();
     assert_eq!(settings.retention_days, 9);
     assert!(settings.hold.active, "the second save kept the hold");
-    assert!(
-        !first.is_finished(),
-        "the first save still waits on its reconcile"
-    );
-    first.abort();
-    let _ = first.await;
+    let first = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .expect("the first save does not wait for the connect its reconcile began")
+        .unwrap()
+        .unwrap();
+    assert!(first.ok, "{first:?}");
+    assert_eq!(status(&state, id).await, Some("connecting"));
 }
 
 /// B-2: a server deleted while its connect waits. The delete's reconcile
@@ -228,9 +246,10 @@ async fn a_connect_that_settles_after_its_server_was_disabled_stores_nothing() {
 }
 
 /// B-2: a server edited while its connect waits, its URL moved to another
-/// server. The edit's reconcile cannot start it (a connect holds it), so
-/// the connect that settles afterwards closes its session and connects the
-/// new URL. It used to store the old URL's session, until the next reload.
+/// server. The edit's reconcile aborts that connect and connects the new
+/// URL at once, without waiting for the old server; its answer, when it
+/// comes, reaches nothing. The edit used to wait for the old connect to
+/// settle, which a handshake that never ends never did.
 #[tokio::test]
 async fn a_connect_whose_server_was_edited_meanwhile_connects_the_new_config() {
     let state = AppState::init_for_tests().await.unwrap();
@@ -242,13 +261,24 @@ async fn a_connect_whose_server_was_edited_meanwhile_connects_the_new_config() {
         .await
         .unwrap();
     reload(&state).await;
-    assert_eq!(new.hits(), 0, "the edit's reconcile left the claim alone");
-    settle(&old, first).await;
+    let ready = tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&state, id).await != Some("ready") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(ready.is_ok(), "{:?}", status(&state, id).await);
+    assert!(new.hits() > 0, "the new URL was connected");
+    assert_eq!(tools_of(&state, id).await, vec!["held__echo".to_string()]);
 
+    // The old server's held answer reaches nothing: its session was closed
+    // with the aborted connect, and a reconcile and the tick begin no
+    // connect; the server stays ready on the new URL.
+    settle(&old, first).await;
+    until_closed(&old, 1).await;
+    begin_none(&state).await;
     assert_eq!(status(&state, id).await, Some("ready"));
     assert_eq!(tools_of(&state, id).await, vec!["held__echo".to_string()]);
-    assert!(new.hits() > 0, "the new URL was connected");
-    until_closed(&old, 1).await;
 }
 
 /// B-11: a tool call on a lazy server connects it, and its client hangs up

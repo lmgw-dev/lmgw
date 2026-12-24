@@ -181,7 +181,7 @@ pub fn plan(
             WarningCode::ModelNotChosen,
             "describe_pictures",
             "picture descriptions are asked for, but no picture-description model is chosen, so \
-             pictures are kept without a description; choose one under Settings → Documents \
+             pictures are kept without a description; choose one under Settings → Document conversion \
              (\"Describe pictures with\")"
                 .to_string(),
         ));

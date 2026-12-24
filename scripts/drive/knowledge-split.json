@@ -38,12 +38,12 @@
   "nth": 0
  },
  {
-  "until": "/^\\/knowledge\\/\\d+$/.test(location.pathname)&&document.querySelector('.detail-hero h1')",
+  "until": "/^\\/knowledge\\/\\d+$/.test(location.pathname)&&document.querySelector('.detail-hero h2')",
   "timeout": 10,
   "label": "a click selects the row: its path and its hero"
  },
  {
-  "expect": "__sel().length===1&&__sel()[0]===__keys()[0]&&document.querySelector('.detail-hero h1').textContent===document.querySelector('.kb-list .lrow.sel .lrow-name').textContent",
+  "expect": "__sel().length===1&&__sel()[0]===__keys()[0]&&document.querySelector('.detail-hero h2').textContent===document.querySelector('.kb-list .lrow.sel .lrow-name').textContent",
   "label": "the row is highlighted and the hero names it"
  },
  {
@@ -167,7 +167,7 @@
   "label": "picking another base asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -299,7 +299,7 @@
   "label": "the new base is in the list"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4

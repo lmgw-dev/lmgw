@@ -129,7 +129,8 @@ pub(super) fn shown(card: &ModelCard, marks: Option<&RepoFiles>, choice: &Choice
     }
 }
 
-/// The card by size, before the header's marks (D123).
+/// The card as `model_find` answered it, before the header's marks: by
+/// size (D123), or by the headers the walk read (D17).
 fn from_card(card: &ModelCard, other_chosen: bool) -> Shown {
     let own = Other {
         file: card.file.clone(),
@@ -142,20 +143,29 @@ fn from_card(card: &ModelCard, other_chosen: bool) -> Shown {
         fit: w.fit.clone(),
     });
     // The other pick's companions aren't listed before the marks: its own
-    // bytes stand in until they are in.
-    let (main, other, bytes) = match whole {
+    // bytes stand in until they are in. A whole-card pick is never an
+    // estimate; the card's own file may be (`estimated_from`).
+    let (main, other, bytes, estimated) = match whole {
         Some(w) if other_chosen => {
             let b = card.whole_card.as_ref().map(|c| c.bytes);
-            (w, Some(own), b)
+            (w, Some(own), b, false)
         }
-        w => (own, w, Some(card.download.files_bytes)),
+        w => (
+            own,
+            w,
+            Some(card.download.files_bytes),
+            card.estimated_from.is_some(),
+        ),
     };
     Shown {
         upload: card.upload.clone(),
         file: main.file,
         quant: main.quant,
         target: None,
-        exact: false,
+        // A card the walk measured by the upload's headers, where size
+        // alone said no (D17), is exact before the marks come in, unless
+        // its file's fit is an estimate from another file's header.
+        exact: exact(&main.fit, estimated),
         card: None,
         other,
         why: card.why.clone(),
@@ -168,10 +178,14 @@ fn from_card(card: &ModelCard, other_chosen: bool) -> Shown {
     }
 }
 
-/// Whether the header positively says `fit` fits on neither measure: a
-/// mark by size, an unknown one or none at all is no such word.
-fn fits_nowhere(fit: &PlanFit) -> bool {
-    fit.beside.mark == FitMark::DoesNotFit && fit.whole_card.mark == FitMark::DoesNotFit
+/// Whether the file's own header positively says `fit` fits on neither
+/// measure: a mark by size (a split file whose later part couldn't be read
+/// is one, D17 revised), an unknown one, none at all, or an estimate from
+/// another file's header (`estimated`) is no such word.
+fn fits_nowhere(fit: &PlanFit, estimated: bool) -> bool {
+    !estimated
+        && fit.beside.mark == FitMark::DoesNotFit
+        && fit.whole_card.mark == FitMark::DoesNotFit
 }
 
 /// The card from the header's marks: the recommended file (D123), or the
@@ -182,9 +196,9 @@ fn from_marks(card: &ModelCard, a: &RepoFiles, other_chosen: bool) -> Shown {
     // positively says it fits nowhere (WP7, D100 revised): an entry without a
     // fit (a header that couldn't be read) or missing from the list keeps it.
     let named = card.named_file.as_deref().filter(|n| {
-        !entry(a, n)
-            .and_then(|(_, fit)| fit)
-            .is_some_and(|p| fits_nowhere(&p))
+        !entry(a, n).is_some_and(|(f, fit)| {
+            fit.is_some_and(|p| fits_nowhere(&p, f.estimated_from.is_some()))
+        })
     });
     let whole_pick = a.picks.as_ref().and_then(|p| p.whole_card.file.clone());
     let beside_pick = a.picks.as_ref().and_then(|p| p.beside.file.clone());
@@ -402,6 +416,20 @@ mod tests {
         assert_eq!(o.other.unwrap().file, "Demo-8B-Q4_K_M.gguf");
     }
 
+    /// A card the walk measured by the upload's headers (D17 revised
+    /// 2026-12-11) is exact before any marks come in.
+    #[test]
+    fn a_card_by_the_headers_is_exact_before_the_marks() {
+        let mut c = card();
+        c.fit = ff(FitMark::FitsShorter, FitMeasure::Beside, Some(49_664));
+        let s = shown(&c, None, &Choice::Pick);
+        assert!(s.exact);
+        assert_eq!(s.fit.ctx, Some(49_664));
+        // An address's file the headers only estimated isn't.
+        c.estimated_from = Some("Demo-8B-Q8_0.gguf".into());
+        assert!(!shown(&c, None, &Choice::Pick).exact);
+    }
+
     #[test]
     fn the_marks_replace_the_pick_and_lead_with_beside() {
         let m = marks(
@@ -587,6 +615,16 @@ mod tests {
             ff(FitMark::DoesNotFitBySize, FitMeasure::WholeCard, None),
         ));
         assert_eq!(shown(&c, Some(&m), &Choice::Pick).file, "Demo-8B-Q6_K.gguf");
+        // An estimate from another file's header is no word of its own.
+        m.files[3].fit = Some(plan(
+            ff(FitMark::DoesNotFit, FitMeasure::Beside, None),
+            ff(FitMark::DoesNotFit, FitMeasure::WholeCard, None),
+        ));
+        m.files[3].estimated_from = Some("Demo-8B-Q4_K_M.gguf".into());
+        assert_eq!(shown(&c, Some(&m), &Choice::Pick).file, "Demo-8B-Q6_K.gguf");
+        // Its own header saying it fits nowhere hands the card to the pick.
+        m.files[3].estimated_from = None;
+        assert_ne!(shown(&c, Some(&m), &Choice::Pick).file, "Demo-8B-Q6_K.gguf");
     }
 
     #[test]

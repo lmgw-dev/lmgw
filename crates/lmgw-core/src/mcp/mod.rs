@@ -96,7 +96,10 @@ const BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// triggers lazy connects for not-yet-started servers and waits **at most this
 /// long per server** for them to become `Ready`, then returns whatever is ready
 /// — partial, never blocking the whole list indefinitely on one slow
-/// `podman pull`. A *visible* constant, not a hidden cap: a server that exceeds
+/// `podman pull`. Measured from the start of the server's connect, so a
+/// server still connecting from an earlier start is waited for only for what
+/// is left of it, and one whose handshake outlasted it not at all.
+/// A *visible* constant, not a hidden cap: a server that exceeds
 /// it finishes connecting in the background, and (M5) the manager then fires a
 /// `tools/list_changed` nudge over `GET /mcp` so subscribed clients re-list and
 /// pick up its tools without a manual refresh. Generous enough for a warm
@@ -183,6 +186,16 @@ pub struct McpConn {
     /// restart or a delete withdraws it, and a connect that settles after
     /// that closes its session instead.
     claim: Option<u64>,
+    /// The task of the connect that holds `claim`, which owns it: a stop, a
+    /// restart, a delete and the shutdown abort it, and the connect it drops
+    /// takes its child process with it (the stdio transport's drop kills it)
+    /// or removes its container ([`container::Container`]'s drop). `None`
+    /// while no connect holds the entry, and for a connect run in place by a
+    /// manager without a gateway.
+    connect: Option<tokio::task::JoinHandle<()>>,
+    /// When the connect that holds `claim` began: a list waits for it within
+    /// [`LAZY_LIST_BUDGET`] of this ([`McpManager::connect_lazily`]).
+    claimed_at: Option<Instant>,
     /// Set when this conn was stopped by the **idle reap** (§9) rather than by
     /// config/error — so the `Stopped` badge tooltip can say "idle-reaped;
     /// reconnects on next use" instead of looking like a never-started server
@@ -232,10 +245,29 @@ impl McpConn {
             consecutive_failures: 0,
             last_attempt: None,
             claim: None,
+            connect: None,
+            claimed_at: None,
             idle_reaped: false,
             in_flight: Arc::new(AtomicUsize::new(0)),
             device: None,
         }
+    }
+
+    /// The connect that holds this entry, if a task of its own runs it.
+    fn attempt(&self) -> Option<connect::Attempt> {
+        let task = self.connect.as_ref()?.id();
+        Some(connect::Attempt {
+            task,
+            since: self.claimed_at?,
+        })
+    }
+
+    /// Let go of the connect that holds this entry: no claim, and its task,
+    /// for the caller to abort.
+    fn withdraw(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.claim = None;
+        self.claimed_at = None;
+        self.connect.take()
     }
 }
 
@@ -245,19 +277,30 @@ impl McpConn {
 pub enum ReconcileAction {
     /// Enabled + autostart + not live ⇒ connect now.
     Start(i64),
-    /// Removed or disabled but still live ⇒ tear the connection down.
+    /// Removed or disabled but still live or connecting ⇒ tear the
+    /// connection down, or abort its connect.
     Stop(i64),
-    /// Still enabled but its connection-affecting config changed ⇒ restart.
+    /// Still enabled but its connection-affecting config changed since it
+    /// connected, or began to ⇒ restart.
     Restart(i64),
 }
 
 /// A live connection's identity for the pure diff: its id, whether it currently
-/// holds a running service, and the config hash it was started with.
+/// holds a running service, whether a connect is in flight for it, and the
+/// config hash it was started with (the one that connect connects).
 #[derive(Debug, Clone, Copy)]
 pub struct LiveConn {
     pub id: i64,
     pub running: bool,
+    pub connecting: bool,
     pub config_hash: u64,
+}
+
+impl LiveConn {
+    /// Running, or connecting: something a stop has to end.
+    fn held(&self) -> bool {
+        self.running || self.connecting
+    }
 }
 
 /// Pure reconcile diff (§9): desired servers (each with its current config
@@ -265,13 +308,15 @@ pub struct LiveConn {
 /// No `rmcp`, no IO — directly unit-tested.
 ///
 /// Rules:
-/// - desired (enabled) + `autostart` + not live ⇒ **Start**
-/// - desired + live but hash changed ⇒ **Restart** (covers `allow_sampling`,
-///   which is reconnect-affecting per §8)
-/// - live but no longer desired (removed/disabled) ⇒ **Stop**
+/// - desired (enabled) + `autostart` + neither live nor connecting ⇒ **Start**
+/// - desired + live or connecting but hash changed ⇒ **Restart** (covers
+///   `allow_sampling`, which is reconnect-affecting per §8); connecting with
+///   the same hash ⇒ nothing, that connect is the start
+/// - live or connecting but no longer desired (removed/disabled) ⇒ **Stop**:
+///   a connect whose handshake never ends is aborted, and its process with it
 /// - lazy (`autostart = false`) servers are neither started nor stopped here —
-///   they connect on first use (Milestone 3); a *running* lazy conn whose hash
-///   drifts still restarts so an edit takes effect.
+///   they connect on first use (Milestone 3); a *running* or connecting lazy
+///   conn whose hash drifts still restarts so an edit takes effect.
 pub fn plan_reconcile(desired: &[DesiredServer], live: &[LiveConn]) -> Vec<ReconcileAction> {
     let live_by_id: HashMap<i64, &LiveConn> = live.iter().map(|c| (c.id, c)).collect();
     let desired_ids: std::collections::HashSet<i64> = desired.iter().map(|d| d.id).collect();
@@ -279,8 +324,9 @@ pub fn plan_reconcile(desired: &[DesiredServer], live: &[LiveConn]) -> Vec<Recon
 
     for d in desired {
         match live_by_id.get(&d.id) {
-            Some(lc) if lc.running => {
-                // Already connected: restart only if the config changed.
+            Some(lc) if lc.held() => {
+                // Already connected, or connecting: restart only if the
+                // config changed.
                 if lc.config_hash != d.config_hash {
                     actions.push(ReconcileAction::Restart(d.id));
                 }
@@ -297,7 +343,7 @@ pub fn plan_reconcile(desired: &[DesiredServer], live: &[LiveConn]) -> Vec<Recon
 
     // Stop anything live that is no longer a desired (enabled) server.
     for lc in live {
-        if lc.running && !desired_ids.contains(&lc.id) {
+        if lc.held() && !desired_ids.contains(&lc.id) {
             actions.push(ReconcileAction::Stop(lc.id));
         }
     }
@@ -378,6 +424,10 @@ pub struct McpStatusView {
     pub status: &'static str,
     pub tool_count: usize,
     pub detail: Option<String>,
+    /// An offline device row's last sighting (RFC 3339 UTC), for the page
+    /// to say in its own time format; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -613,6 +663,14 @@ pub enum CallError {
     Disabled(String),
     /// The owning server couldn't be connected on demand (lazy connect failed).
     NotConnected { server: String, detail: String },
+    /// The owning server was still connecting when the call had waited its
+    /// `timeout_ms` for it, `for_secs` after that connect began; the connect
+    /// runs on ([`McpManager::start_one`]).
+    Connecting {
+        server: String,
+        for_secs: u64,
+        timeout_ms: u64,
+    },
     /// The `call_tool` exceeded the server's `timeout_ms` (§9).
     Timeout { server: String, timeout_ms: u64 },
     /// The upstream peer returned a transport/service error.
@@ -632,7 +690,7 @@ impl CallError {
         match self {
             Self::ToolNotFound(_) => "tool_not_found",
             Self::Disabled(_) => "tool_disabled",
-            Self::NotConnected { .. } => "mcp_not_connected",
+            Self::NotConnected { .. } | Self::Connecting { .. } => "mcp_not_connected",
             Self::Timeout { .. } => "mcp_timeout",
             Self::Upstream { .. } => "mcp_upstream",
             Self::Relisted { .. } => "tool_relisted",
@@ -660,6 +718,7 @@ impl CallError {
         match self {
             Self::ToolNotFound(_) | Self::Disabled(_) | Self::Moved { .. } => None,
             Self::NotConnected { server, .. }
+            | Self::Connecting { server, .. }
             | Self::Timeout { server, .. }
             | Self::Upstream { server, .. }
             | Self::Relisted { server, .. } => Some(server),
@@ -675,6 +734,16 @@ impl std::fmt::Display for CallError {
             Self::NotConnected { server, detail } => {
                 write!(f, "server '{server}' is not connected: {detail}")
             }
+            Self::Connecting {
+                server,
+                for_secs,
+                timeout_ms,
+            } => write!(
+                f,
+                "server '{server}' is still connecting ({for_secs} s): the call waited \
+                 {timeout_ms}ms for it (its timeout_ms) and was not sent. The connect goes on: \
+                 call again once it ends"
+            ),
             Self::Timeout { server, timeout_ms } => {
                 write!(
                     f,
@@ -711,6 +780,16 @@ pub struct McpManager {
     /// counter for every server, so an entry deleted and made again never
     /// hands out a number an older connect still holds.
     claims: AtomicU64,
+    /// Moves on each time a connect lets go of its entry, by its outcome, a
+    /// stop or the shutdown: what a caller waiting for a connect watches
+    /// ([`McpManager::start_one`]).
+    settled: tokio::sync::watch::Sender<u64>,
+    /// Whether a connect may begin ([`connect::Phase`]): not before the
+    /// gateway serves, not after its shutdown.
+    phase: std::sync::atomic::AtomicU8,
+    /// Test-only: the servers whose connect panics
+    /// ([`McpManager::panic_connects_for_tests`]).
+    panics_for_tests: std::sync::Mutex<std::collections::HashSet<i64>>,
     /// Back-reference for the per-connection sampling handler (§8). Broken with
     /// `Weak` to avoid the `AppState → McpManager → conns → handler → AppState`
     /// cycle; set once after the `Arc<AppState>` exists via [`set_state`]. A
@@ -751,6 +830,9 @@ impl McpManager {
         Self {
             conns: RwLock::new(HashMap::new()),
             claims: AtomicU64::new(0),
+            settled: tokio::sync::watch::Sender::new(0),
+            phase: std::sync::atomic::AtomicU8::new(connect::Phase::Booting as u8),
+            panics_for_tests: std::sync::Mutex::default(),
             state: OnceLock::new(),
             tools_changed,
             resources_changed: resources::changed_channel(),
@@ -903,6 +985,7 @@ impl McpManager {
             status: c.status.as_str(),
             tool_count: c.tools.len(),
             detail,
+            last_seen: None,
         }
     }
 
@@ -932,26 +1015,33 @@ impl McpManager {
         Some(view)
     }
 
-    /// An offline device row's detail says when it was last seen (§5.3).
+    /// An offline device row says when it was last seen (§5.3): the stamp
+    /// as data, the detail in words.
     async fn device_seen(&self, view: &mut McpStatusView, snap: &Snapshot) {
         let (Some(server), Some(app)) = (snap.mcp_servers.get(&view.id), self.app()) else {
             return;
         };
         if server.is_device() && view.status == McpStatus::Stopped.as_str() {
-            view.detail = Some(host::offline_detail(&app, server).await);
+            let (detail, last_seen) = host::offline_detail(&app, server).await;
+            view.detail = Some(detail);
+            view.last_seen = last_seen;
         }
     }
 
-    /// Tear down one connection (cancel the rmcp service, then stop its
-    /// container) and mark it stopped, or drop it entirely when the server
-    /// no longer exists.
+    /// Tear down one connection (abort a connect in flight, cancel the rmcp
+    /// service, then stop its container) and mark it stopped, or drop it
+    /// entirely when the server no longer exists.
     async fn stop_one(&self, id: i64, drop_entry: bool) {
-        let (running, container) = {
+        let (running, container, connect) = {
             let mut conns = self.conns.write().await;
             match conns.get_mut(&id) {
                 Some(c) => {
                     let running = c.running.take();
                     let container = c.container.take();
+                    // A connect in flight no longer holds the entry, and is
+                    // aborted: one whose handshake never ends would keep its
+                    // process for good.
+                    let connect = c.withdraw();
                     if drop_entry {
                         conns.remove(&id);
                     } else {
@@ -959,15 +1049,14 @@ impl McpManager {
                         c.status = McpStatus::Stopped;
                         c.consecutive_failures = 0;
                         c.last_attempt = None;
-                        // A connect in flight no longer holds the entry: its
-                        // outcome is closed when it settles.
-                        c.claim = None;
                     }
-                    (running, container)
+                    (running, container, connect)
                 }
-                None => (None, None),
+                None => (None, None, None),
             }
         };
+        self.settled.send_modify(|n| *n = n.wrapping_add(1));
+        connect::abort(connect).await;
         // Closed outside the lock: `RunningService::cancel` consumes the
         // session and closes the transport (ends the attached podman client
         // for stdio), and a container whose server ignored its stdin closing
@@ -1061,13 +1150,18 @@ impl McpManager {
         self.forget_known(|id| snap.mcp_servers.contains_key(&id));
 
         // Prune ghost entries: a conn whose server was deleted from the snapshot
-        // and that isn't running (so `plan_reconcile` emits no `Stop` for it)
-        // would otherwise linger forever as a nameless badge — the unbounded-
-        // growth pattern. Running ghosts are kept here and torn down by their
-        // `Stop` action below.
+        // and that is neither running nor connecting (so `plan_reconcile` emits
+        // no `Stop` for it) would otherwise linger forever as a nameless badge
+        // — the unbounded-growth pattern. Running and connecting ghosts are
+        // kept here and torn down by their `Stop` action below, which aborts
+        // the connect.
         {
             let mut conns = self.conns.write().await;
-            conns.retain(|id, c| snap.mcp_servers.contains_key(id) || c.running.is_some());
+            conns.retain(|id, c| {
+                snap.mcp_servers.contains_key(id)
+                    || c.running.is_some()
+                    || c.status == McpStatus::Connecting
+            });
         }
 
         // Ensure a (stopped) entry exists for every enabled server so the tab
@@ -1089,6 +1183,7 @@ impl McpManager {
                 .map(|(id, c)| LiveConn {
                     id: *id,
                     running: c.running.is_some(),
+                    connecting: c.status == McpStatus::Connecting,
                     config_hash: c.config_hash,
                 })
                 .collect()
@@ -1115,12 +1210,14 @@ impl McpManager {
             }
         }
 
-        // Connects fan out concurrently (§9 partial-availability): a cold
-        // `podman pull` on one server must not block connecting the others, and
-        // each server's `Connecting`→`Ready`/`Error` surfaces (via the 5s status
-        // tick) as it resolves rather than only after the slowest one. Each
-        // `start_one(&self)` does all its locking in short scoped critical
-        // sections, so concurrent calls share the map safely.
+        // Connects begin here and run on tasks of their own, which the
+        // reconcile does not wait for (§9 partial-availability): a cold
+        // `podman pull` on one server must not block connecting the others,
+        // and a bare stdio handshake has no bound, so a reconcile that waited
+        // held its caller (a save, the boot, a settings write) for as long as
+        // the slowest server took, for good on one that hangs. Each
+        // server's `Connecting`→`Ready`/`Error` surfaces (via the 5s status
+        // tick) as it resolves.
         let to_connect: Vec<&McpServer> = actions
             .iter()
             .filter_map(|a| match a {
@@ -1130,7 +1227,9 @@ impl McpManager {
                 ReconcileAction::Stop(_) => None,
             })
             .collect();
-        futures::future::join_all(to_connect.into_iter().map(|s| self.start_one(s))).await;
+        for s in to_connect {
+            self.begin_start(s).await;
+        }
     }
 
     /// Refresh statuses on the 5s tick (§9). For a `Ready` conn whose peer has
@@ -1153,8 +1252,9 @@ impl McpManager {
         for id in to_retry {
             if let Some(server) = snap.mcp_servers.get(&id) {
                 if server.enabled && server.autostart {
-                    // start_one honors the backoff window internally.
-                    self.start_one(server).await;
+                    // begin_start honors the backoff window internally, and
+                    // the tick does not wait for the connect it begins.
+                    self.begin_start(server).await;
                 }
             }
         }
@@ -1332,6 +1432,8 @@ impl McpManager {
                 consecutive_failures: 0,
                 last_attempt: None,
                 claim: None,
+                connect: None,
+                claimed_at: None,
                 idle_reaped: false,
                 in_flight: Arc::new(AtomicUsize::new(0)),
                 device: None,
@@ -1485,7 +1587,7 @@ impl McpManager {
                         });
                     }
                 }
-                self.start_one(&row).await;
+                self.start_one(&row).await?;
                 agg = self.aggregate(snap).await;
             }
         }
@@ -1532,6 +1634,7 @@ impl McpManager {
             .ok_or_else(|| CallError::ToolNotFound(exposed_name.to_string()))?;
         // A device row's call goes over its link, with `_meta` (§5.5).
         let mut called = if server.is_device() {
+            ingress::reached(ingress::Stage::Sent);
             self.call_device(server, exposed_name, upstream_tool, arguments, from)
                 .await
         } else {
@@ -1557,7 +1660,9 @@ impl McpManager {
         let server_id = server.id;
 
         // Lazy connect on demand if the owning server isn't Ready (§9). Honors
-        // backoff via start_one; we then re-check readiness.
+        // backoff via start_one, which waits at most the server's timeout_ms
+        // and says why the wait ended without a connection; we then re-check
+        // readiness.
         let connected = {
             let conns = self.conns.read().await;
             conns
@@ -1566,7 +1671,7 @@ impl McpManager {
                 .unwrap_or(false)
         };
         if !connected {
-            self.start_one(server).await;
+            self.start_one(server).await?;
         }
 
         // Build the call params and clone the peer handle out under the lock so
@@ -1605,6 +1710,7 @@ impl McpManager {
         // can't be torn down mid-flight. Decrements on drop, covering a cancelled
         // northbound request too. Held until the end of the function.
         let _in_flight = in_flight.map(InFlightGuard::new);
+        ingress::reached(ingress::Stage::Sent);
         if let Some(done) = self
             .call_task(server, exposed_name, &peer, &params, from)
             .await
@@ -1628,7 +1734,7 @@ impl McpManager {
             }),
             Ok(Err(e)) => Err(CallError::Upstream {
                 server: server.name.clone(),
-                detail: e.to_string(),
+                detail: connect::describe(&e),
             }),
             // Return the resolved server name so the ingress log path doesn't
             // re-aggregate just to label the row (§10).
@@ -1748,8 +1854,39 @@ mod tests {
         LiveConn {
             id,
             running,
+            connecting: false,
             config_hash: hash,
         }
+    }
+
+    fn connecting(id: i64, hash: u64) -> LiveConn {
+        LiveConn {
+            id,
+            running: false,
+            connecting: true,
+            config_hash: hash,
+        }
+    }
+
+    #[test]
+    fn reconcile_stops_a_connecting_server_that_went_or_was_switched_off() {
+        let actions = plan_reconcile(&[], &[connecting(4, 100)]);
+        assert_eq!(actions, vec![ReconcileAction::Stop(4)]);
+    }
+
+    #[test]
+    fn reconcile_restarts_a_connecting_server_whose_config_moved() {
+        let actions = plan_reconcile(&[desired(4, true, 200)], &[connecting(4, 100)]);
+        assert_eq!(actions, vec![ReconcileAction::Restart(4)]);
+        // A lazy one too: the edit takes effect.
+        let actions = plan_reconcile(&[desired(4, false, 200)], &[connecting(4, 100)]);
+        assert_eq!(actions, vec![ReconcileAction::Restart(4)]);
+    }
+
+    #[test]
+    fn reconcile_leaves_a_connecting_server_of_the_same_config_alone() {
+        let actions = plan_reconcile(&[desired(4, true, 100)], &[connecting(4, 100)]);
+        assert!(actions.is_empty(), "{actions:?}");
     }
 
     #[test]

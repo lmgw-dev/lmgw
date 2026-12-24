@@ -1,6 +1,7 @@
 //! Chat message actions (chat-complete design §3): delete, edit, regenerate,
-//! continue — thread-scoped, final (what they cut is gone), and answered by
-//! the same turn a send starts.
+//! continue — thread-scoped, answered by the same turn a send starts; what a
+//! delete or a resend cuts is gone (a regenerate keeps the earlier answer:
+//! `chat_variants`).
 //!
 //! Also the fixture `chat_temporary` shares: a gateway with one alias `m` on a
 //! wiremock upstream of a chosen kind and protocol.
@@ -224,7 +225,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn delete_removes_one_message_with_its_attachments_and_nothing_else() {
+async fn delete_removes_a_message_with_what_follows_it_and_their_attachments() {
     let mock = MockServer::start().await;
     mount_openai_reply(&mock, "noted", 3, 1).await;
     let (state, gw) = gateway(&mock, UpstreamKind::Generic, Protocol::OpenaiCompatible).await;
@@ -273,10 +274,14 @@ async fn delete_removes_one_message_with_its_attachments_and_nothing_else() {
     )
     .await;
     assert_eq!(r.status(), 200);
-    let msgs = messages(&gw, tid).await;
-    let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
-    assert_eq!(roles, ["assistant", "user"], "only the one message goes");
-    assert_eq!(msgs[1]["id"], after);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        v["deleted"], 3,
+        "the message, its reply and what followed: {v}"
+    );
+    assert_eq!(v["ids"][0], user_id);
+    assert_eq!(v["ids"][2], after);
+    assert!(messages(&gw, tid).await.is_empty());
     let r = gw
         .client()
         .get(format!("{gw}/chat/api/attachments/{aid}"))

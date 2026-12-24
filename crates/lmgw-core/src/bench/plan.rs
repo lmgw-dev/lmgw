@@ -441,7 +441,8 @@ pub fn blocked_now(state: &SharedState, snap: &Snapshot) -> Option<BenchBlocked>
         return Some(blocked(
             BlockedReason::Hold,
             "the GPU hold is on — a benchmark is lmgw using VRAM, which the hold rules out. \
-             Release it (tray, dashboard titlebar, or lmgw__hold_set active=false) first."
+             Release it (tray, the hold pill at the foot of the dashboard's sidebar, or \
+             lmgw__hold_set active=false) first."
                 .into(),
         ));
     }

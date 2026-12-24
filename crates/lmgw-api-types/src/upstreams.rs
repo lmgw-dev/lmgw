@@ -177,6 +177,11 @@ pub struct UpstreamModelsResponse {
     /// The same models, with what the catalog states about each. Defaulted,
     /// so a gateway older than the field still parses (ids only).
     pub entries: Vec<UpstreamModelEntry>,
+    /// The upstream refused the catalog request that asks for every output
+    /// modality (`?output_modalities=all`, a 400, 404 or 422), and these are
+    /// its plain `/models` list instead. Asked again with the query at the
+    /// next read: nothing of it is remembered.
+    pub modalities_refused: bool,
 }
 
 /// One entry of an upstream's live catalog (`catalog::ModelInfo`), including

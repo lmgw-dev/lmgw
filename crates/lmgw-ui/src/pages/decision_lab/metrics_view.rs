@@ -26,6 +26,8 @@ use super::threshold::ThresholdSlider;
 use crate::api;
 use crate::fmt::grouped;
 use crate::scope::{Latest, Scope};
+use crate::widgets::Busy;
+use crate::widgets::Loading;
 
 /// The metrics as read. `Copy`.
 #[derive(Clone, Copy)]
@@ -155,7 +157,7 @@ pub(super) fn MetricsSection(page: RunPage) -> impl IntoView {
         None => ().into_any(),
         Some(0) => view! {
             <div class="card dl-metrics-none">
-                <h3 class="lab-h3">"Metrics"</h3>
+                <h2 class="lab-h3">"Metrics"</h2>
                 <p class="mini-note dim">
                     "No item carries a label: this run is bulk classification. Its answers are the items below and the export; map a label column per question in a new set run to measure accuracy and a threshold."
                 </p>
@@ -165,7 +167,7 @@ pub(super) fn MetricsSection(page: RunPage) -> impl IntoView {
         Some(_) => view! {
             <div class="card dl-metrics">
                 <div class="dl-card-head">
-                    <h3 class="lab-h3">"Metrics"</h3>
+                    <h2 class="lab-h3">"Metrics"</h2>
                     <span class="spacer"></span>
                     <label class="dl-bins" title="Equal-width bins of the predicted probability in the reliability diagram; any number, at least 1">
                         <span class="lbl">"bins"</span>
@@ -181,9 +183,11 @@ pub(super) fn MetricsSection(page: RunPage) -> impl IntoView {
                     </label>
                     <button
                         class="btn ghost sm"
-                        disabled=move || m.loading.get() || bins_err.get().is_some()
+                        disabled=move || bins_err.get().is_some()
+                        aria-disabled=Busy::new(m.loading).aria_disabled()
+                        aria-busy=Busy::new(m.loading).aria_busy()
                         title="Read the metrics again from the runs kept now"
-                        on:click=move |_| m.reload()
+                        on:click=Busy::new(m.loading).press(move |_| m.reload())
                     >
                         {move || if m.loading.get() { "reading…" } else { "Refresh" }}
                     </button>
@@ -191,9 +195,12 @@ pub(super) fn MetricsSection(page: RunPage) -> impl IntoView {
                 {move || bins_err.get().map(|e| view! { <p class="mini-note bad">{e}</p> })}
                 {move || since().map(|s| view! { <p class="mini-note dl-warn-line">{s}</p> })}
                 {move || match m.read.get() {
-                    None => view! { <div class="dim lh-loading">"Reading the metrics…"</div> }.into_any(),
+                    None => view! {
+                        <Loading what="the metrics" retry=Callback::new(move |()| m.reload())/>
+                    }
+                    .into_any(),
                     Some(Err(e)) => view! {
-                        <div class="notice err">{format!("The metrics did not load: {e}")}</div>
+                        <div class="notice err">{format!("Could not load the metrics: {e}")}</div>
                     }
                     .into_any(),
                     Some(Ok(bm)) => {
@@ -234,15 +241,15 @@ fn QuestionCard(
             <p class="mini-note dim dl-qm-counts">{counts_line(&m)}</p>
             <div class="dl-qm-grid">
                 <div class="dl-qm-part">
-                    <h4 class="dl-qm-h">"Confusion"</h4>
+                    <h3 class="dl-qm-h">"Confusion"</h3>
                     <Confusion m=m.clone() q=q.clone()/>
                 </div>
                 <div class="dl-qm-part">
-                    <h4 class="dl-qm-h">"Reliability"</h4>
+                    <h3 class="dl-qm-h">"Reliability"</h3>
                     <Reliability m=m.clone() bins=bins/>
                 </div>
                 <div class="dl-qm-part">
-                    <h4 class="dl-qm-h">"Threshold"</h4>
+                    <h3 class="dl-qm-h">"Threshold"</h3>
                     <ThresholdSlider page=page m=m.clone()/>
                 </div>
             </div>

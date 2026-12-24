@@ -130,7 +130,11 @@ async fn a_local_model_save_answers_the_keys_of_its_action() {
     )
     .await;
     let created = common::round_trips::<dto::LocalModelSaved>(what, &live);
-    assert_keys(&live, &["ok", "id", "warnings", "advisories", "message"]);
+    // `next`: the tools' next step, beside the sentence a person reads.
+    assert_keys(
+        &live,
+        &["ok", "id", "warnings", "advisories", "message", "next"],
+    );
     assert!(live["id"].is_i64(), "{live}");
     assert_eq!(live["advisories"], json!([]));
     assert!(
@@ -239,18 +243,28 @@ async fn an_audio_model_save_answers_the_keys_of_its_action() {
     assert_keys(&live, &["ok", "id", "message"]);
     let id = created.id;
 
-    // enable and disable say so, by the row's name.
-    for (action, verb) in [("disable", "disabled"), ("enable", "enabled")] {
-        let live = op(&gw, "audio_model_set", json!({"action": action, "id": id})).await;
-        let typed = common::round_trips::<dto::AudioModelSaved>(what, &live);
-        assert!(
-            typed
-                .message
-                .starts_with(&format!("audio model 'tts' {verb}")),
-            "{}",
-            typed.message
-        );
-    }
+    // enable and disable say so, by the row's name; nothing ran, so no
+    // container is said to be removed.
+    let live = op(
+        &gw,
+        "audio_model_set",
+        json!({"action": "disable", "id": id}),
+    )
+    .await;
+    let typed = common::round_trips::<dto::AudioModelSaved>(what, &live);
+    assert_eq!(typed.message, "Disabled tts.");
+    let live = op(
+        &gw,
+        "audio_model_set",
+        json!({"action": "enable", "id": id}),
+    )
+    .await;
+    let typed = common::round_trips::<dto::AudioModelSaved>(what, &live);
+    assert!(
+        typed.message.starts_with("audio model 'tts' enabled"),
+        "{}",
+        typed.message
+    );
 
     // Whether a learned residency was reset is an update's to say.
     let live = op(
@@ -276,7 +290,8 @@ async fn an_audio_model_save_answers_the_keys_of_its_action() {
     let typed = common::round_trips::<dto::AudioModelSaved>(what, &live);
     assert_eq!(typed.residency_reset, Some(true));
 
-    // A delete names the row like the other classes'.
+    // A delete names the row like the other classes'; nothing ran, so no
+    // container is said to be removed.
     let live = op(
         &gw,
         "audio_model_set",
@@ -286,11 +301,7 @@ async fn an_audio_model_save_answers_the_keys_of_its_action() {
     let typed = common::round_trips::<dto::AudioModelSaved>(what, &live);
     assert_keys(&live, &["ok", "id", "message"]);
     assert_eq!(typed.id, id);
-    assert!(
-        typed.message.starts_with("audio model 'tts' deleted"),
-        "{}",
-        typed.message
-    );
+    assert_eq!(typed.message, "Deleted tts.");
 }
 
 #[tokio::test]

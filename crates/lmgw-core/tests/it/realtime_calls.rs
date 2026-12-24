@@ -2,8 +2,8 @@
 //! WP2 part B, WP7): the route with both bodies and its refusals (`route`),
 //! the hangup (`hangup`), the bind when `oai-events` opens (`binding`),
 //! `takeover=ask` (`ask`), `chat_folder` (`folder`), the audio kept before
-//! the open (`kept`), and paired devices calling through the device
-//! listener (`devices`).
+//! the open (`kept`), paired devices calling through the device listener
+//! (`devices`), and a key's model scope on `?model=` (`scope`).
 //!
 //! A real gateway (the realtime fakes of `realtime_chat_thread`'s world)
 //! with its plain socket group bound on loopback, and str0m as the phone
@@ -28,6 +28,7 @@ mod folder;
 mod hangup;
 mod kept;
 mod route;
+mod scope;
 
 /// [`world`] with its plain socket group bound on loopback, as
 /// `server::serve` binds it beside the listener.

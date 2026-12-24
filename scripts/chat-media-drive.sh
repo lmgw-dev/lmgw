@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: scripts/chat-media-drive.sh [--chrome] [--webkit] [--kwin] [--matrix] [--live] [--shots DIR] [--dsf SCALE]
-#                                    [--drive FILE] [--tools FILE] [--keep]
+#                                    [--drive FILE] [--tools FILE] [--keep] [--allow-pull]
 #
 # The Chat's image and audio tools in the dashboard (chat-media-tools design §11, slices 3 and 4),
 # with no container and no GPU: one fresh dev instance (scratch data dir, its own container prefix)
@@ -34,13 +34,17 @@
 # mock's TOOL_SCRIPT instead of the built-in one (the turns of every engine run, in order: e.g.
 # scripts/drive/chat-follow.json with scripts/drive/chat-follow.tools.json); --keep leaves the
 # instance running (its URL and token printed, stopped with Ctrl-C).
+# Before it makes the image row, it asks the instance which stable-diffusion.cpp image the row would
+# run (SD_IMAGE with --live, else the image class's default) and stops with one line when that image
+# is not in the podman store (scripts/sd-image-present.sh): the gateway would pull it (about 3 GiB)
+# unasked. --allow-pull lets it.
 # Everything started is stopped by pid/process group on exit and the scratch dir (data, Chrome
 # profiles) removed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CHROME=false WEBKIT=false KWIN=false MATRIX=false KEEP=false DSF="1.25" SHOTS="target/chat-media-shots/drive"
-DRIVE="" LIVE=false TOOLS=""
+DRIVE="" LIVE=false TOOLS="" ALLOW_PULL=false
 LIVE_DIR="${LIVE_DIR:-$HOME/.local/share/lmgw/sdcpp}" SD_IMAGE="${SD_IMAGE:-localhost/lmgw-sd-server:sdcpp-master}"
 PREFIX="${MEDIA_PREFIX:-lmgw-media3}"
 while [ $# -gt 0 ]; do
@@ -51,6 +55,7 @@ while [ $# -gt 0 ]; do
     --matrix) MATRIX=true ;;
     --keep) KEEP=true ;;
     --live) LIVE=true ;;
+    --allow-pull) ALLOW_PULL=true ;;
     --drive) DRIVE="$2"; shift ;;
     --tools) TOOLS="$2"; shift ;;
     --dsf) DSF="$2"; shift ;;
@@ -121,7 +126,10 @@ wait_http "http://127.0.0.1:$MOCK_PORT/v1/models"
 
 mkdir -p "$WORK/sdcpp/leejet/Z-Image-Turbo-GGUF"
 : >"$WORK/sdcpp/leejet/Z-Image-Turbo-GGUF/z_image_turbo-Q4_K.gguf"
-LMGW_DATA_DIR="$WORK/data" LMGW_DEV=1 LMGW_CONTAINER_PREFIX="$PREFIX" start gateway "$BIN" "127.0.0.1:$PORT"
+# No image download it begins by itself (an engine pre-fetch, a start's missing engine) unless
+# --allow-pull says so.
+LMGW_DATA_DIR="$WORK/data" LMGW_DEV=1 LMGW_AUTO_PULL="$($ALLOW_PULL && echo on || echo off)" \
+    LMGW_CONTAINER_PREFIX="$PREFIX" start gateway "$BIN" "127.0.0.1:$PORT"
 wait_http "$BASE/api/session"
 TOKEN="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/gateway.log" | grep -o 'lmgw-owner-[0-9a-f]*' | head -1)"
 [ -n "$TOKEN" ] || { echo "no owner token in the gateway log:"; tail -20 "$WORK/gateway.log"; exit 1; }
@@ -137,6 +145,10 @@ if $LIVE; then
     op settings_set_full "{\"image\":{\"models_dir\":\"$LIVE_DIR\",\"image\":\"$SD_IMAGE\"}}" >/dev/null
 else
     op settings_set_full "{\"image\":{\"models_dir\":\"$WORK/sdcpp\"}}" >/dev/null
+fi
+if ! $ALLOW_PULL; then
+    scripts/sd-image-present.sh "$BASE" "$TOKEN" >/dev/null \
+        || { echo "stopped before the image row is made (--allow-pull lets the gateway pull it)" >&2; exit 1; }
 fi
 op upstream_set "{\"action\":\"create\",\"name\":\"mock\",\"base_url\":\"http://127.0.0.1:$MOCK_PORT/v1\",\"protocol\":\"openai_compatible\"}" >/dev/null
 op model_set '{"action":"create","alias":"chat-mock","upstream":"mock","upstream_model":"mock"}' >/dev/null

@@ -196,8 +196,8 @@ pub async fn boot(state: &SharedState) {
         let swept = hold_sweep(state).await;
         tracing::info!(
             "GPU hold is active: stopped {} adopted container(s), {} still draining, {} \
-             failed to stop, {} kept on the CPU; warm starts of models on the GPU are skipped \
-             until it is released",
+             failed to stop, {} kept on the CPU; the models on the GPU that start with lmgw are \
+             not started at this boot (a release starts nothing: each starts on its next request)",
             swept.stopped.len(),
             swept.draining.len(),
             swept.failed.len(),
@@ -243,7 +243,7 @@ pub async fn boot(state: &SharedState) {
                 {
                     Fit::Full(why) => {
                         tracing::warn!(
-                            "not warm-starting {class} model '{model_id}': {why}. It will \
+                            "not starting {class} model '{model_id}' with lmgw: {why}. It will \
                              start on demand, evicting if it has to."
                         );
                         return;
@@ -254,11 +254,11 @@ pub async fn boot(state: &SharedState) {
                     // lands here, and then it is exactly right: skip, and
                     // say why.
                     Fit::Held(why) => {
-                        tracing::info!("not warm-starting {class} model '{model_id}': {why}");
+                        tracing::info!("not starting {class} model '{model_id}' with lmgw: {why}");
                         return;
                     }
                     Fit::Failed(why) => {
-                        tracing::warn!("not warm-starting {class} model '{model_id}': {why}");
+                        tracing::warn!("not starting {class} model '{model_id}' with lmgw: {why}");
                         return;
                     }
                     Fit::Downloaded => {
@@ -269,8 +269,8 @@ pub async fn boot(state: &SharedState) {
                             Some(r) => reread = Some((now, r)),
                             None => {
                                 tracing::info!(
-                                    "not warm-starting {class} model '{model_id}': it was \
-                                     removed, disabled or taken off warm start while its \
+                                    "not starting {class} model '{model_id}' with lmgw: it was \
+                                     removed, disabled or no longer starts with lmgw while its \
                                      engine image downloaded"
                                 );
                                 return;
@@ -295,7 +295,7 @@ pub async fn boot(state: &SharedState) {
                 Ok(guard) => {
                     crate::machine::after_start(state, runtime);
                     tracing::info!(
-                        "warm-started {class} model '{model_id}' on {}",
+                        "started {class} model '{model_id}' with lmgw on {}",
                         guard.port()
                     );
                 }
@@ -304,7 +304,7 @@ pub async fn boot(state: &SharedState) {
                 // and the tray say what keeps local models from starting.
                 Err(e) => {
                     let e = crate::vram::start_error(state, runtime, e).await;
-                    tracing::warn!("warm start of {class} model '{model_id}': {e}")
+                    tracing::warn!("starting {class} model '{model_id}' with lmgw: {e}")
                 }
             }
         }
@@ -619,14 +619,23 @@ pub async fn reap_idle(state: &SharedState) {
 }
 
 /// Graceful shutdown (§3.4): stop every managed container before the process
-/// goes away, so a tray app that quit does not leave the GPU full.
+/// goes away, so a tray app that quit does not leave the GPU full, and,
+/// beside that, every MCP server lmgw started (`McpManager::shutdown`: the
+/// connects in flight aborted, the sessions closed, their child processes
+/// and containers with them). Each half is bounded by [`SHUTDOWN_TIMEOUT`],
+/// and they run at once, so the whole takes at most that long.
+pub async fn shutdown(state: &SharedState) {
+    tokio::join!(state.mcp.shutdown(), stop_models(state));
+}
+
+/// [`shutdown`]'s model containers.
 ///
 /// `force`, because by this point the owner has already decided: refusing to
 /// stop a busy model would leave the container running with nothing left alive
 /// to ever stop it. Bounded by [`SHUTDOWN_TIMEOUT`] as a whole; whatever is
 /// still recorded when that runs out is named in the log, and boot
 /// reconciliation adopts or removes it next time.
-pub async fn shutdown(state: &SharedState) {
+async fn stop_models(state: &SharedState) {
     // A benchmark run's container is not a registry entry (benchmark design
     // §3.4), so `stop_all` below would leave it on the card.
     crate::bench::runner::abort_for_shutdown(state).await;
@@ -709,6 +718,24 @@ impl ApplyStop {
                  running the previous configuration; stop it to apply the change"
             )),
             Self::Failed(e) => Some(format!("its container could not be stopped: {e}")),
+        }
+    }
+
+    /// The sentence a saved model's answer ends with, for a person: what
+    /// happens to the new settings now, and nothing that is not true.
+    /// `held`: the GPU hold keeps this row from starting.
+    pub fn sentence(&self, held: bool) -> String {
+        match self {
+            Self::Busy { in_flight } => format!(
+                "It is still answering {in_flight} request(s), so it keeps its old settings \
+                 until you stop it."
+            ),
+            Self::Failed(e) => format!("Its container could not be stopped: {e}"),
+            _ if held => "The GPU is on hold: once you release the hold, it starts with them on \
+                 its next request."
+                .to_string(),
+            Self::Stopped => "It restarts with the new settings on its next request.".to_string(),
+            Self::NotRunning => "It starts with them on its next request.".to_string(),
         }
     }
 

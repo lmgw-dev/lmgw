@@ -34,7 +34,7 @@ tree() {
 }
 size() { stat -c %s "$log" 2>/dev/null || echo 0; }
 fmt() { local s=$1; if [ "$s" -ge 3600 ]; then printf '%dh%02dm%02ds' $((s/3600)) $((s%3600/60)) $((s%60)); else printf '%dm%02ds' $((s/60)) $((s%60)); fi; }
-cmdline() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null; }
+cmdline() { tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline"; }
 
 # Pids holding a build slot (flock locks of scripts/build-slot.sh).
 slot_holders() {

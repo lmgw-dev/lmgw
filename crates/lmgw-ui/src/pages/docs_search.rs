@@ -133,18 +133,18 @@ pub fn Playground() -> impl IntoView {
 
     let search = move |_| {
         let Some(corpus) = state.selected_corpus() else {
-            toasts.err("pick a corpus first");
+            toasts.err("Pick a corpus first");
             return;
         };
         let q = query.get_untracked().trim().to_string();
         if q.is_empty() {
-            toasts.err("type a query");
+            toasts.err("Type a query");
             return;
         }
         let p = match params() {
             Ok(p) => p,
             Err(e) => {
-                toasts.err(e);
+                toasts.err_for("Search", e);
                 return;
             }
         };
@@ -161,7 +161,7 @@ pub fn Playground() -> impl IntoView {
                 Ok(r) => result.set(Some(r)),
                 Err(e) => {
                     result.set(None);
-                    error.set(Some(e.to_string()));
+                    error.set(Some(crate::widgets::err_line("Search", e)));
                 }
             }
         });
@@ -171,14 +171,14 @@ pub fn Playground() -> impl IntoView {
         let p = match params() {
             Ok(p) => p,
             Err(e) => {
-                toasts.err(e);
+                toasts.err_for("Saving the stage defaults", e);
                 return;
             }
         };
         let k = match parse_num::<u32>(eval_k, "eval_k") {
             Ok(k) => k,
             Err(e) => {
-                toasts.err(e);
+                toasts.err_for("Saving the stage defaults", e);
                 return;
             }
         };
@@ -205,8 +205,11 @@ pub fn Playground() -> impl IntoView {
         });
         spawn_local(async move {
             match crate::api::post::<MessageAck, _>("/api/op/settings_set_full", &patch).await {
-                Ok(_) => toasts.ok("these are the new stage defaults"),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for(
+                    "Saving the stage defaults",
+                    "These are the new stage defaults",
+                ),
+                Err(e) => toasts.err_for("Saving the stage defaults", e),
             }
         });
     };
@@ -260,7 +263,7 @@ pub fn Playground() -> impl IntoView {
 
     view! {
         <div class="fill-pane docs-scroll playground">
-        <div class="docs-flow">
+        <div class="detail-flow docs-flow docs-wide">
             <PrefGroup>
                 <ComboRow title="Corpus" value=state.selected options=corpus_opts placeholder="pick a corpus"/>
                 <div class="prow kb-query">
@@ -527,7 +530,7 @@ pub(super) fn TracePane(t: SearchTraceView) -> impl IntoView {
             </div>
             <Show when=move || dropped_any>
                 <div class="prow notice-row warn">
-                    <b>{format!("{} chunk(s) trimmed by the token budget", dropped.len())}</b>
+                    <b>{format!("{} trimmed by the token budget", crate::fmt::count_of(dropped.len(), "chunks"))}</b>
                     " "
                     <span class="mono-sm" title=dropped.join(", ")>
                         {dropped.iter().map(|d| short_id(d)).collect::<Vec<_>>().join(", ")}

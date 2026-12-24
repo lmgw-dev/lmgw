@@ -144,13 +144,10 @@ async fn both_saves_take_the_bounds_and_say_when_they_apply() {
     // either path.
     for path in ["/api/op/settings_set_full", "/api/op/settings_set"] {
         for (body, key) in [
-            (
-                json!({ "token_minutes": 0 }),
-                "devices.token_minutes must be from 1 to 1440",
-            ),
+            (json!({ "token_minutes": 0 }), "must be from 1 to 1440"),
             (
                 json!({ "client_cert_days": 3651 }),
-                "devices.client_cert_days must be from 1 to 3650",
+                "must be from 1 to 3650",
             ),
             (
                 json!({ "token_minutes": 5, "handshake_timeout_s": -1 }),
@@ -164,8 +161,8 @@ async fn both_saves_take_the_bounds_and_say_when_they_apply() {
         // The listener's scope and port, out of range, refused by name
         // (WP2 takes them; `device_listener.rs` has their effects).
         for (body, key) in [
-            (json!({ "listen": "the moon" }), "devices.listen must be"),
-            (json!({ "port": 0 }), "devices.port must be from 1 to 65535"),
+            (json!({ "listen": "the moon" }), "devices.listen"),
+            (json!({ "port": 0 }), "must be from 1 to 65535"),
         ] {
             let (status, res) = post(&gw, path, json!({ "devices": body })).await;
             assert_eq!(status, 400, "{path} {body}: {res}");

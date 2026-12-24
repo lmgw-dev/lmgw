@@ -51,7 +51,7 @@ pub fn error_kind_label(code: &str) -> String {
         "response_format_unsupported" => "Response format not supported",
         "invalid_json_schema" => "Invalid JSON schema",
         "cross_origin_refused" => "Cross-origin request refused",
-        "canceled" => "Canceled",
+        "canceled" => "Cancelled",
         other => return category_label(other),
     };
     words.to_string()
@@ -157,7 +157,7 @@ mod tests {
             ),
             ("invalid_json_schema", "Invalid JSON schema"),
             ("cross_origin_refused", "Cross-origin request refused"),
-            ("canceled", "Canceled"),
+            ("canceled", "Cancelled"),
         ] {
             assert_eq!(error_kind_label(code), words, "{code}");
         }

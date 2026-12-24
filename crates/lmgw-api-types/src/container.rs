@@ -200,7 +200,8 @@ pub struct GroupStatus<R = RuntimeStatus, V = VramStatus> {
     pub vram: V,
 }
 
-/// A group, `start`: only the models flagged warm_start are started.
+/// A group, `start`: only the models that start with lmgw (`warm_start`) are
+/// started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct GroupStarted {

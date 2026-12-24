@@ -226,7 +226,7 @@ async fn a_device_is_born_with_the_policy_its_form_confirmed() {
     // A bad field refuses the create rather than leaving a wider device
     // behind.
     for (body, said) in [
-        (json!({ "scope_mode": "some" }), "unknown scope_mode"),
+        (json!({ "scope_mode": "some" }), "Unknown model scope"),
         (json!({ "expires_at": "soon" }), "not a date"),
         (
             json!({ "hosts_label": "lmgw" }),
@@ -334,7 +334,10 @@ async fn disable_repair_expiry_and_delete_answer_at_the_door() {
     assert_eq!(v["code"], json!("device_disabled"), "{v}");
     assert_eq!(
         v["message"],
-        json!("device 'desktop' is disabled — enable it on Usage → Keys")
+        json!(
+            "Device 'desktop' is disabled: enable it on its page under Devices in Usage → Keys \
+             & budgets"
+        )
     );
     let (status, v) = get_as(&device.client, &gw, "/v1/models").await;
     assert_eq!(status, 401, "{v}");

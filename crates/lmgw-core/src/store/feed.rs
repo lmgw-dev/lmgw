@@ -49,6 +49,11 @@ pub mod kind {
     pub const MESSAGE_ADDED: &str = "message.added";
     pub const MESSAGE_UPDATED: &str = "message.updated";
     pub const MESSAGE_DELETED: &str = "message.deleted";
+    /// The thread's conversation as it reads now (its chosen line) moved
+    /// other than at its end: a regenerate set answers aside, a switch
+    /// brought others back, a delete chose an heir. `message_ids` is the
+    /// line the write left; delivery renders the line as it is then.
+    pub const MESSAGE_LINE: &str = "message.line";
     /// A device's level of lmgw's admin tools changed
     /// ([`record_device_reach`]): that device's own stream hears the
     /// threads and folders with the self-admin toolset come or go, and its
@@ -98,6 +103,7 @@ mod open;
 mod tasks;
 mod transfers;
 pub use devices::{record_device_revoked, DeviceRevoked};
+pub(crate) use messages::record_line_moved;
 pub use messages::{record_added, record_deleted, record_messages, record_updated};
 pub use open::{opening, waiting, Opening, WaitingReply};
 pub use tasks::{record_task, TaskFacts};

@@ -100,7 +100,7 @@ pub(crate) async fn register_mcp(state: &SharedState, name: &str, prefix: &str, 
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 /// A minimal MCP Streamable-HTTP server: `initialize` / `tools/list` /

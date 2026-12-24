@@ -100,6 +100,44 @@ fn an_official_body_reads_every_fact() {
     assert_eq!(shown["build_info"], "b11226-0c6a6a7");
 }
 
+/// b12648 says which effort levels the template took and which it raised
+/// on (Qwen3.8-27B's answer, 2026-11-24); an older build sends neither
+/// list, and the facts then serialize as they did.
+#[test]
+fn the_effort_lists_are_read_where_the_server_sends_them() {
+    let mut body = official();
+    assert_eq!(facts(body.clone()).effort_levels, None);
+    // No list: `none` in a request is not known to be read by one.
+    assert!(!facts(body.clone()).takes_off_as_none());
+    assert!(serde_json::to_value(facts(body.clone()))
+        .unwrap()
+        .get("effort_levels")
+        .is_none());
+    body["chat_template_caps"]["reasoning_effort_levels"] = json!(["low", "medium", "xhigh"]);
+    body["chat_template_caps"]["reasoning_effort_rejected"] = json!(["minimal", "max"]);
+    let f = facts(body);
+    assert_eq!(
+        f.effort_levels.as_deref(),
+        Some(&["low".to_string(), "medium".into(), "xhigh".into()][..])
+    );
+    assert_eq!(
+        f.effort_rejected.as_deref(),
+        Some(&["minimal".to_string(), "max".into()][..])
+    );
+    // The lists are no booleans: the caps stay the nine.
+    assert_eq!(f.caps.as_ref().map(|c| c.len()), Some(9));
+    // A server that sends the list reads `none` in a request by it,
+    // whether the list names `none` (Inkling 2), does not, or is empty.
+    assert!(f.takes_off_as_none());
+    for levels in [vec!["none".to_string(), "minimal".into()], vec![]] {
+        let listed = LlamaFacts {
+            effort_levels: Some(levels),
+            ..Default::default()
+        };
+        assert!(listed.takes_off_as_none());
+    }
+}
+
 #[test]
 fn an_ik_body_leaves_what_it_does_not_say_unknown() {
     let f = facts(ik());
@@ -230,4 +268,46 @@ async fn failures_say_whether_the_server_answered() {
     let (gone, _held) = crate::refusing_port::refusing_port();
     let none = probe(container_request(&http, gone), t).await.unwrap_err();
     assert!(matches!(none, PropsFailure::Unreachable(_)), "{none:?}");
+}
+
+/// An external row's `/props` through the upstream client: a redirect to
+/// another origin is not followed, and the failure says where it pointed
+/// and what the row's base URL becomes, where reqwest's own text names only
+/// the URL that redirected.
+#[tokio::test]
+async fn a_refused_redirect_says_where_it_pointed() {
+    let elsewhere = MockServer::start().await;
+    let front = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/props"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/props", elsewhere.uri())),
+        )
+        .mount(&front)
+        .await;
+    let http = reqwest::Client::builder()
+        .redirect(crate::redirect::policy(crate::redirect::Rules::UPSTREAM))
+        .build()
+        .unwrap();
+    let up = upstream(format!("{}/v1", front.uri()), Some("sk-local"));
+    let failed = probe(request(&http, &up, None), Some(Duration::from_secs(5)))
+        .await
+        .unwrap_err();
+    let PropsFailure::Unreachable(said) = &failed else {
+        panic!("{failed:?}");
+    };
+    assert!(
+        said.contains(&format!("to {}/props", elsewhere.uri())),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "set its base URL to the one it has with {} in place of {}",
+            elsewhere.uri(),
+            front.uri()
+        )),
+        "{said}"
+    );
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }

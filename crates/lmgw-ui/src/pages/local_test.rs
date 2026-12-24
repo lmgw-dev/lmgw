@@ -21,7 +21,14 @@ use crate::widgets::{Modal, Toasts};
 
 /// One test's answer: when it ran (local time) and what the op said, or why
 /// it refused outright (a hold, a disabled row, an unknown id).
-pub(super) type Outcome = (String, Result<ModelTest, String>);
+#[derive(Clone)]
+pub(super) struct Outcome {
+    /// When it answered, local time.
+    at: String,
+    res: Result<ModelTest, String>,
+    /// Not run because the GPU is on hold: the hold, not a failure.
+    held: bool,
+}
 
 /// The busy key of a test of the chat-class row `model_id`.
 pub(super) fn test_key(model_id: &str) -> String {
@@ -43,33 +50,59 @@ pub(super) fn run_load_test(
     }
     spawn_local(async move {
         let body = json!({ "model_id": model_id, "target": "chat" });
-        let res = crate::api::post::<ModelTest, _>("/api/op/local_model_test", &body)
-            .await
-            .map_err(|e| e.to_string());
+        let res = crate::api::post::<ModelTest, _>("/api/op/local_model_test", &body).await;
+        let held = matches!(&res, Err(e) if e.code() == Some("gpu_hold"));
+        let res = res.map_err(|e| e.to_string());
         ops.finish(&key);
-        if let Some(Some(outcome)) = result.try_set(Some((now(), res))) {
-            let (ok, text) = summary(&outcome.1);
-            let text = format!("Test of {model_id}: {text}");
-            if ok {
-                toasts.ok(text);
-            } else {
-                toasts.err(text);
+        match result.try_set(Some(Outcome {
+            at: now(),
+            res,
+            held,
+        })) {
+            // The editor is there: its card shows the answer, where the
+            // owner is looking when it lands.
+            None => request_animation_frame(card_into_view),
+            Some(Some(outcome)) => {
+                let (ok, text) = summary(&outcome.res);
+                let text = format!("Test of {model_id}: {text}");
+                if outcome.held {
+                    toasts.warn_for("Test", text);
+                } else if ok {
+                    toasts.ok_for("Test", text);
+                } else {
+                    toasts.err(text);
+                }
             }
+            Some(None) => {}
         }
     });
 }
 
+/// The test card into the detail pane's view, the nearest way, at once.
+fn card_into_view() {
+    let Some(card) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(".detail-scroll .load-test").ok().flatten())
+    else {
+        return;
+    };
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
+    card.scroll_into_view_with_scroll_into_view_options(&opts);
+}
+
 /// A result that is not a test, in the card's place: why none was run.
 pub(super) fn not_tested(result: RwSignal<Option<Outcome>>, why: String) {
-    result.set(Some((now(), Err(why))));
+    result.set(Some(Outcome {
+        at: now(),
+        res: Err(why),
+        held: false,
+    }));
 }
 
 /// The time of day, local.
 fn now() -> String {
-    js_sys::Date::new_0()
-        .to_locale_time_string("default")
-        .as_string()
-        .unwrap_or_default()
+    crate::fmt::local_clock(js_sys::Date::now() / 1000.0)
 }
 
 /// Passed or not, and one line on it — the toast of an answer that arrived
@@ -81,6 +114,7 @@ fn summary(res: &Result<ModelTest, String>) -> (bool, String) {
         Ok(ModelTest::Passed(p)) => (true, passed_line(p.latency_ms, &p.probe)),
         Ok(ModelTest::ChatPassed(c)) => (true, passed_line(c.base.latency_ms, &c.base.probe)),
         Ok(ModelTest::ImagePassed(i)) => (true, passed_line(i.latency_ms, &i.probe)),
+        Ok(ModelTest::VideoPassed(v)) => (true, passed_line(v.latency_ms, &v.probe)),
         Ok(ModelTest::Failed(f)) => (false, failed_line(&f.error)),
         Ok(ModelTest::Ladder(_)) => (false, failed_line("")),
     }
@@ -184,8 +218,9 @@ pub(super) fn LoadTestCard(
                             }
                                 .into_any()
                         } else {
-                            let (cls, label) = match result.with(|r| r.as_ref().map(verdict)) {
-                                Some(true) => ("chip ok", "passed"),
+                            let (cls, label) = match result.with(|r| r.as_ref().map(|o| (o.held, verdict(o)))) {
+                                Some((true, _)) => ("chip warn", "not run"),
+                                Some((_, true)) => ("chip ok", "passed"),
                                 _ => ("chip err", "failed"),
                             };
                             view! { <span class=cls>{label}</span> }.into_any()
@@ -203,7 +238,7 @@ pub(super) fn LoadTestCard(
                     }
                     result
                         .get()
-                        .map(|(at, res)| view! { <OutcomeView at=at res=res/> }.into_any())
+                        .map(|o| view! { <OutcomeView at=o.at res=o.res held=o.held/> }.into_any())
                         .unwrap_or_else(|| ().into_any())
                 }}
             </section>
@@ -213,10 +248,15 @@ pub(super) fn LoadTestCard(
 
 /// Whether a test passed: the op answered and said so.
 fn verdict(o: &Outcome) -> bool {
-    match &o.1 {
+    match &o.res {
         Ok(ModelTest::Ladder(l)) => l.ok,
         Ok(ModelTest::Failed(_)) | Err(_) => false,
-        Ok(ModelTest::ImagePassed(_) | ModelTest::ChatPassed(_) | ModelTest::Passed(_)) => true,
+        Ok(
+            ModelTest::ImagePassed(_)
+            | ModelTest::VideoPassed(_)
+            | ModelTest::ChatPassed(_)
+            | ModelTest::Passed(_),
+        ) => true,
     }
 }
 
@@ -242,7 +282,7 @@ fn duration(ms: u64) -> String {
 fn rung_line(r: &RungTest) -> String {
     let mut parts = vec![format!("rung {}/{}", r.rung, r.of)];
     if let Some(c) = r.ctx_size {
-        parts.push(format!("ctx {}", crate::fmt::grouped(c as u64)));
+        parts.push(format!("context {}", crate::fmt::grouped(c as u64)));
     }
     parts.push(format!("ready after {:.1} s", r.load_seconds));
     parts.join(" · ")
@@ -274,12 +314,19 @@ fn passed_view(line: String, disagreements: Vec<String>, note: String) -> AnyVie
 }
 
 #[component]
-fn OutcomeView(at: String, res: Result<ModelTest, String>) -> impl IntoView {
+fn OutcomeView(at: String, res: Result<ModelTest, String>, held: bool) -> impl IntoView {
     let test = match res {
+        Err(e) if held => {
+            return view! {
+                <div class="notice warn">{e}</div>
+                <p class="dim mini-note">{format!("not run at {at}")}</p>
+            }
+            .into_any()
+        }
         Err(e) => {
             return view! {
                 <div class="problem">{e}</div>
-                <p class="dim mini-note">{format!("at {at}")}</p>
+                <p class="dim mini-note">{format!("tried at {at}")}</p>
             }
             .into_any()
         }
@@ -331,6 +378,9 @@ fn OutcomeView(at: String, res: Result<ModelTest, String>) -> impl IntoView {
         ),
         ModelTest::ImagePassed(i) => {
             passed_view(passed_line(i.latency_ms, &i.probe), Vec::new(), i.note)
+        }
+        ModelTest::VideoPassed(v) => {
+            passed_view(passed_line(v.latency_ms, &v.probe), Vec::new(), v.note)
         }
         ModelTest::Failed(f) => view! {
             <div class="problem">{f.error}</div>
@@ -392,12 +442,16 @@ mod tests {
 
     #[test]
     fn a_test_passes_only_when_the_op_says_ok() {
-        let at = String::new();
-        assert!(verdict(&(at.clone(), Ok(passed("embed", 5)))));
-        assert!(verdict(&(at.clone(), Ok(ladder(true)))));
-        assert!(!verdict(&(at.clone(), Ok(ladder(false)))));
-        assert!(!verdict(&(at.clone(), Ok(failed("x")))));
-        assert!(!verdict(&(at, Err("held".into()))));
+        let o = |res| Outcome {
+            at: String::new(),
+            res,
+            held: false,
+        };
+        assert!(verdict(&o(Ok(passed("embed", 5)))));
+        assert!(verdict(&o(Ok(ladder(true)))));
+        assert!(!verdict(&o(Ok(ladder(false)))));
+        assert!(!verdict(&o(Ok(failed("x")))));
+        assert!(!verdict(&o(Err("held".into()))));
     }
 
     #[test]
@@ -444,7 +498,7 @@ mod tests {
         assert_eq!(
             rung_line(&rung),
             format!(
-                "rung 2/3 · ctx {} · ready after 4.2 s",
+                "rung 2/3 · context {} · ready after 4.2 s",
                 crate::fmt::grouped(65536)
             )
         );

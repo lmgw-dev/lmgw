@@ -50,7 +50,7 @@ pub(crate) async fn speak(
     let repo = ChatRepo::of(id);
     let thread = match repo.thread_as(&state, &caller, id).await {
         Ok(Some(t)) => t,
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     };
     let msg = match repo.message(&state, id, mid).await {
@@ -59,7 +59,7 @@ pub(crate) async fn speak(
             return err_json(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "message not found in this thread",
+                "Message not found in this conversation",
             )
         }
         Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
@@ -103,7 +103,7 @@ pub(crate) async fn stop_speech(
 ) -> Response {
     match ChatRepo::of(id).thread_as(&state, &caller, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }
     let stopped = state.chat_live.stop_speech(id);

@@ -6,13 +6,16 @@
 //! that does not resolve, the owner itself, a candidate alias, a loop across
 //! kinds and a model of another type are refused, naming why; a local model
 //! id and a passthrough id are taken; and the save says what a chat
-//! fallback lacks or adds, a type it could not check, the same upstream, and
-//! what a delete leaves without a working fallback.
+//! fallback lacks or adds, a type it could not check, the same upstream, an
+//! embedding answered with another model's vectors ([`vectors`]), and what a
+//! delete leaves without a working fallback.
 
 use lmgw_core::ops;
 use serde_json::{json, Value};
 
 use crate::support::fallback_world::{world, World};
+
+mod vectors;
 
 /// One setter's save, as its answer's message and fallback notes, or its
 /// refusal.
@@ -214,6 +217,18 @@ async fn a_model_of_another_type_is_refused_naming_both() {
             "audio/kokoro",
             "'audio/kokoro' is a text-to-speech model and 'audio/whisper' is a speech-to-text \
              model",
+        ),
+        (
+            "audio",
+            "whisper",
+            "cloud-chat",
+            "'cloud-chat' is a chat model and 'audio/whisper' is a speech-to-text model",
+        ),
+        (
+            "alias",
+            "cloud-asr",
+            "cloud-chat",
+            "'cloud-chat' is a chat model and 'cloud-asr' is a speech-to-text model",
         ),
         (
             "audio",

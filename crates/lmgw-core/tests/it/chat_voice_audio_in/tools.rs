@@ -308,7 +308,7 @@ pub(super) async fn register(state: &SharedState, url: &str) {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 /// A bound session on a thread of `gemma` with the stub attached, whose

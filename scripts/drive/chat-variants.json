@@ -1,0 +1,338 @@
+[
+ {
+  "js": "'SETUP: as chat-pending.json (a dev instance with the fake-echo alias); scripts/chat-drives.sh --only chat-variants runs it. Wipes every chat thread and folder of that instance first. Regenerate keeps the earlier answer: the reply shows a pager (Answer 2 / 2), its arrows switch between the answers with what followed each, the focus stays on the pressed arrow, the draft in the composer is untouched, a reload keeps the chosen answer, the arrows are off while a reply streams, a switch another client makes reaches the page, the refusals turn_running and not_on_line are said, a delete of an answer says what takes its place and asks again when more messages follow it by then, and the pager fits a 420 px window.'"
+ },
+ {
+  "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=await j('/chat/api/folders');for(const x of f.folders)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});const m=await j('/chat/api/threads');for(const x of (m.temporary||[]))await j('/chat/api/threads/'+x.id+'/delete',{});const n=await j('/chat/api/threads',{model_alias:'fake-echo',kind:'chat'});localStorage.setItem('lmgw.ui.chat.last',String(n.id));sessionStorage.setItem('drive-t',n.id);return 'clean; one conversation '+n.id})()"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "!!document.querySelector('textarea.composer-input')&&new URLSearchParams(location.search).get('t')===sessionStorage.getItem('drive-t')",
+  "timeout": 15,
+  "label": "the conversation opens"
+ },
+ {
+  "expect": "fetch('/chat/api/threads/'+sessionStorage.getItem('drive-t')).then(r=>r.json()).then(t=>{const r=t.thread.voice_resolved||{};const hears=!!(r.asr&&r.asr.alias),speaks=!!(r.tts&&r.tts.alias);return !!document.querySelector('[data-mic-btn]')===hears&&!!document.querySelector('[data-voice-mode-btn]')===hears&&(hears||!!document.querySelector('.voice-split'))})",
+  "label": "Dictate and Voice mode show only while a speech-to-text model resolves for the conversation; the voice menu, where one is picked, always"
+ },
+ {
+  "js": "(async()=>{const r=await fetch('/api/op/key_create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'owner',name:'variants-'+Date.now()})});const k=await r.json();const h={'content-type':'application/json',authorization:'Bearer '+k.key};window.__dev=(u,b)=>fetch(u,{method:'POST',credentials:'omit',headers:h,body:JSON.stringify(b||{})}).then(r=>r.text());window.__tid=+sessionStorage.getItem('drive-t');window.__users=()=>[...document.querySelectorAll('#chat-scroll .msg-user-text')].map(e=>e.textContent).join('|');window.__replies=()=>[...document.querySelectorAll('#chat-scroll .msg-assistant .md')].map(e=>e.textContent.trim()).join('|');window.__settled=()=>!document.querySelector('#chat-scroll .msg-assistant.streaming')&&!document.querySelector('.composer-send.danger');window.__pager=i=>{const p=document.querySelectorAll('#chat-scroll .msg-assistant')[i]?.querySelector('.msg-pager-n');return p?p.textContent.trim():''};window.__stored=()=>fetch('/chat/api/threads/'+__tid).then(r=>r.json());return k.key?'second writer keyed':JSON.stringify(k)})()"
+ },
+ {
+  "js": "(()=>{const of=window.fetch;window.__fake={};window.__hold={};window.fetch=async function(u,o){const isr=typeof u!=='string';if(!isr&&(!o||o.credentials==='omit'))return of.apply(this,arguments);const k=(isr?u.method:(o.method||'GET')).toUpperCase()+' '+new URL(isr?u.url:u,location.href).pathname;for(const re of Object.keys(window.__fake)){if(new RegExp(re).test(k)){const f=window.__fake[re];delete window.__fake[re];return new Response(JSON.stringify(f.body),{status:f.status,headers:{'content-type':'application/json'}})}}for(const [re,ms] of Object.entries(window.__hold)){if(new RegExp(re).test(k)){await new Promise(z=>setTimeout(z,ms));break}}return of.apply(this,arguments)};return '__fake answers a request with {status, body}, __hold delays one before it goes out'})()"
+ },
+ {
+  "focus": "textarea.composer-input"
+ },
+ {
+  "type": "one"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__replies()==='Echo: one'&&__settled()",
+  "timeout": 15
+ },
+ {
+  "focus": "textarea.composer-input"
+ },
+ {
+  "type": "two"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__replies()==='Echo: one|Echo: two'&&__settled()",
+  "timeout": 15,
+  "label": "two turns"
+ },
+ {
+  "expect": "fetch('/chat/api/threads/'+sessionStorage.getItem('drive-t')).then(r=>r.json()).then(t=>{const r=t.thread.voice_resolved||{};return !!document.querySelector('#chat-scroll .msg-speak')===!!(r.tts&&r.tts.alias)})",
+  "label": "a reply's Read aloud shows only while a text-to-speech model resolves"
+ },
+ {
+  "expect": "!document.querySelector('#chat-scroll .msg-pager')",
+  "label": "an only answer has no pager"
+ },
+ {
+  "click": "#chat-scroll .msg-assistant .msg-actions button[aria-label=\"Regenerate\"]",
+  "nth": 0
+ },
+ {
+  "until": "__users()==='one'&&__replies()==='Echo: one'&&__settled()&&__pager(0)==='Answer 2 / 2'",
+  "timeout": 15,
+  "label": "Regenerate on the first reply: its later turns go out of view, the pager reads 2 / 2 once the answer is stored"
+ },
+ {
+  "expect": "(()=>{const p=document.querySelector('#chat-scroll .msg-assistant .msg-pager');const b=p.querySelectorAll('.msg-pager-btn');return getComputedStyle(p).opacity==='1'&&b[0].getAttribute('aria-disabled')===null&&b[1].getAttribute('aria-disabled')==='true'&&b[1].title==='This is the latest answer'&&p.getAttribute('role')==='group'})()",
+  "label": "the pager shows without a hover; at the latest answer Next is off and says why"
+ },
+ {
+  "focus": "textarea.composer-input"
+ },
+ {
+  "type": "three"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__users()==='one|three'&&__replies()==='Echo: one|Echo: three'&&__settled()",
+  "timeout": 15,
+  "label": "a turn after the new answer"
+ },
+ {
+  "shot": "01-answer-2-of-2"
+ },
+ {
+  "focus": "textarea.composer-input"
+ },
+ {
+  "type": "a draft that stays"
+ },
+ {
+  "js": "(()=>{window.__top=document.querySelectorAll('#chat-scroll .msg-assistant')[0].getBoundingClientRect().top;return window.__top})()"
+ },
+ {
+  "click": "#chat-scroll .msg-pager-btn[aria-label=\"Previous answer\"]"
+ },
+ {
+  "until": "__users()==='one|two'&&__pager(0)==='Answer 1 / 2'",
+  "timeout": 10,
+  "label": "Previous answer: the first answer comes back with what followed it"
+ },
+ {
+  "expect": "__replies()==='Echo: one|Echo: two'",
+  "label": "its later reply too"
+ },
+ {
+  "expect": "document.activeElement&&document.activeElement.getAttribute('aria-label')==='Previous answer'&&document.activeElement.getAttribute('aria-disabled')==='true'",
+  "label": "the focus stays on the pressed arrow, which is off now at the first answer"
+ },
+ {
+  "expect": "Math.abs(document.querySelectorAll('#chat-scroll .msg-assistant')[0].getBoundingClientRect().top-window.__top)<2",
+  "label": "the reply keeps its place on screen"
+ },
+ {
+  "expect": "document.querySelector('textarea.composer-input').value==='a draft that stays'",
+  "label": "the draft in the composer is untouched"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "__pager(0)==='Answer 1 / 2'",
+  "label": "Enter on the arrow that is off does nothing"
+ },
+ {
+  "key": "Tab"
+ },
+ {
+  "expect": "document.activeElement&&document.activeElement.getAttribute('aria-label')==='Next answer'",
+  "label": "the next arrow is reached by Tab"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__users()==='one|three'&&__pager(0)==='Answer 2 / 2'",
+  "timeout": 10,
+  "label": "Next answer from the keyboard"
+ },
+ {
+  "expect": "document.activeElement&&document.activeElement.getAttribute('aria-label')==='Next answer'",
+  "label": "the focus stays on it"
+ },
+ {
+  "expect": "__stored().then(d=>d.messages.map(m=>m.content).join('|')==='one|Echo: one|three|Echo: three')",
+  "label": "the server follows the chosen answer"
+ },
+ {
+  "js": "(()=>{const t=document.querySelector('textarea.composer-input');t.value='';t.dispatchEvent(new Event('input',{bubbles:true}));return 'draft cleared'})()"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "document.querySelectorAll('#chat-scroll .msg-item').length===4",
+  "timeout": 15
+ },
+ {
+  "js": "window.__users=()=>[...document.querySelectorAll('#chat-scroll .msg-user-text')].map(e=>e.textContent).join('|');window.__pager=i=>{const p=document.querySelectorAll('#chat-scroll .msg-assistant')[i]?.querySelector('.msg-pager-n');return p?p.textContent.trim():''};window.__tid=+sessionStorage.getItem('drive-t');'helpers again'"
+ },
+ {
+  "expect": "__users()==='one|three'&&__pager(0)==='Answer 2 / 2'",
+  "label": "a reload keeps the chosen answer"
+ },
+ {
+  "js": "(async()=>{const r=await fetch('/api/op/key_create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'owner',name:'variants2-'+Date.now()})});const k=await r.json();const h={'content-type':'application/json',authorization:'Bearer '+k.key};window.__dev=(u,b)=>fetch(u,{method:'POST',credentials:'omit',headers:h,body:JSON.stringify(b||{})}).then(r=>r.text());window.__stored=()=>fetch('/chat/api/threads/'+__tid).then(r=>r.json());window.__replies=()=>[...document.querySelectorAll('#chat-scroll .msg-assistant .md')].map(e=>e.textContent.trim()).join('|');window.__settled=()=>!document.querySelector('#chat-scroll .msg-assistant.streaming')&&!document.querySelector('.composer-send.danger');const of=window.fetch;window.__fake={};window.__hold={};window.fetch=async function(u,o){const isr=typeof u!=='string';if(!isr&&(!o||o.credentials==='omit'))return of.apply(this,arguments);const k=(isr?u.method:(o.method||'GET')).toUpperCase()+' '+new URL(isr?u.url:u,location.href).pathname;for(const re of Object.keys(window.__fake)){if(new RegExp(re).test(k)){const f=window.__fake[re];delete window.__fake[re];return new Response(JSON.stringify(f.body),{status:f.status,headers:{'content-type':'application/json'}})}}for(const [re,ms] of Object.entries(window.__hold)){if(new RegExp(re).test(k)){await new Promise(z=>setTimeout(z,ms));break}}return of.apply(this,arguments)};return 'second writer and fakes again'})()"
+ },
+ {
+  "js": "(async()=>{const d=await __stored();const ids=d.messages[1].variants.ids;return __dev('/chat/api/threads/'+__tid+'/variant',{message_id:ids[0]}).then(t=>t.length)})()"
+ },
+ {
+  "until": "__users()==='one|two'&&__pager(0)==='Answer 1 / 2'",
+  "timeout": 15,
+  "label": "a switch another client makes reaches the page"
+ },
+ {
+  "js": "(()=>{window.__fake['^POST /chat/api/threads/\\\\d+/variant$']={status:409,body:{code:'turn_running',message:'A reply is being written in this conversation: choose another answer once it is done'}};return 'the next switch is refused: turn_running'})()"
+ },
+ {
+  "click": "#chat-scroll .msg-pager-btn[aria-label=\"Next answer\"]"
+ },
+ {
+  "until": "[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.includes('A reply is being written in this conversation: choose another answer once it is done'))",
+  "timeout": 10,
+  "label": "a switch refused while another client's reply is written says so"
+ },
+ {
+  "expect": "__users()==='one|two'&&__pager(0)==='Answer 1 / 2'",
+  "label": "and nothing moved"
+ },
+ {
+  "js": "(async()=>{const d=await __stored();const ids=d.messages[1].variants.ids;await __dev('/chat/api/threads/'+__tid+'/variant',{message_id:ids[1]});window.__fake['^POST /chat/api/threads/\\\\d+/variant$']={status:409,body:{code:'not_on_line',message:'Message 1 is not in the conversation as it reads now'}};return 'switched elsewhere; the next switch here answers not_on_line'})()"
+ },
+ {
+  "until": "__users()==='one|three'",
+  "timeout": 15,
+  "label": "the other client's switch back reaches the page"
+ },
+ {
+  "click": "#chat-scroll .msg-pager-btn[aria-label=\"Previous answer\"]"
+ },
+ {
+  "until": "[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.includes('The conversation changed in another window: it shows as it reads now'))",
+  "timeout": 10,
+  "label": "a switch on a message the conversation no longer shows reads it again and says so"
+ },
+ {
+  "js": "(()=>{document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());window.__hold['^POST /chat/api/threads/\\\\d+/send$']=2500;const t=document.querySelector('textarea.composer-input');t.focus();return 'the next send waits 2.5 s'})()"
+ },
+ {
+  "type": "four"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "!!document.querySelector('.composer-send.danger')",
+  "timeout": 5,
+  "label": "a reply is on its way"
+ },
+ {
+  "expect": "[...document.querySelectorAll('#chat-scroll .msg-pager-btn')].every(b=>b.getAttribute('aria-disabled')==='true'&&b.title==='A reply is streaming: wait for it or stop it')",
+  "label": "while a reply streams the arrows are off and say why"
+ },
+ {
+  "until": "__users()==='one|three|four'&&__settled()",
+  "timeout": 20
+ },
+ {
+  "js": "(async()=>{const d=await __stored();return d.messages[0].following})()"
+ },
+ {
+  "click": "#chat-scroll .msg-assistant .msg-actions button[aria-label=\"Delete\"]",
+  "nth": 0
+ },
+ {
+  "until": "!!document.querySelector('dialog.modal[open] .confirm-q')",
+  "timeout": 5
+ },
+ {
+  "expect": "document.querySelector('dialog.modal[open] .confirm-q').textContent===\"Delete 'Echo: one'? It is removed from the conversation. The 4 messages after it go with it. Its other answer stays and takes its place.\"",
+  "label": "a delete of an answer says what goes and what takes its place"
+ },
+ {
+  "js": "__dev('/chat/api/threads/'+__tid+'/send',{content:'five'}).then(t=>t.includes('event: done')?'another client added a turn':t)"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "click": "dialog.modal[open] .btn.danger"
+ },
+ {
+  "until": "!!document.querySelector('dialog.modal[open] .modal-err')&&document.querySelector('dialog.modal[open] .modal-err').textContent.includes('Nothing was deleted')",
+  "timeout": 10,
+  "label": "more messages follow it by then: nothing is deleted and the dialog says so"
+ },
+ {
+  "expect": "document.querySelector('dialog.modal[open] .confirm-q').textContent.includes('The 6 messages after it go with it.')",
+  "label": "and asks again with the new number"
+ },
+ {
+  "click": "dialog.modal[open] .btn.danger"
+ },
+ {
+  "until": "!document.querySelector('dialog.modal[open]')&&__users()==='one|two'",
+  "timeout": 10,
+  "label": "deleted: the other answer takes its place with what followed it"
+ },
+ {
+  "expect": "!document.querySelector('#chat-scroll .msg-pager')",
+  "label": "one answer left: no pager"
+ },
+ {
+  "expect": "!!document.activeElement&&document.activeElement.closest('.msg-item')===document.querySelectorAll('#chat-scroll .msg-item')[0]&&document.activeElement.getAttribute('aria-label')==='Edit'",
+  "label": "the focus goes to the message before it, on its Edit"
+ },
+ {
+  "expect": "__stored().then(d=>d.messages.map(m=>m.content).join('|')==='one|Echo: one|two|Echo: two'&&!d.messages[1].variants)",
+  "label": "and the server agrees"
+ },
+ {
+  "click": "#chat-scroll .msg-assistant .msg-actions button[aria-label=\"Regenerate\"]",
+  "nth": 1
+ },
+ {
+  "until": "__pager(1)==='Answer 2 / 2'&&__settled()",
+  "timeout": 15,
+  "label": "a second pager on the last reply"
+ },
+ {
+  "size": "420x800"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "expect": "(()=>{const a=[...document.querySelectorAll('#chat-scroll .msg-assistant')].pop();const p=a.querySelector('.msg-pager').getBoundingClientRect(),r=a.querySelector('.msg-actions').getBoundingClientRect();return p.width>0&&p.left>=r.left-1&&p.right<=r.right+1&&document.documentElement.scrollWidth<=innerWidth})()",
+  "label": "at 420 px the pager fits its action row, nothing scrolls sideways"
+ },
+ {
+  "shot": "02-pager-420"
+ },
+ {
+  "js": "document.activeElement&&document.activeElement.blur(), true"
+ },
+ {
+  "hover_at": [
+   2,
+   790
+  ]
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "expect": "(()=>{const a=[...document.querySelectorAll('#chat-scroll .msg-assistant')].pop();const row=a.querySelector('.msg-actions');const acts=[...row.querySelectorAll(':scope > .msg-act')];const last=acts.pop().getBoundingClientRect(),p=row.querySelector('.msg-pager').getBoundingClientRect();return getComputedStyle(row.querySelector('.msg-act')).opacity==='1'&&Math.abs(p.top-last.top)<2&&p.left-last.right>=0&&p.left-last.right<=4})()",
+  "label": "at 420 px the reply's buttons show without a hover or the focus in it, and the pager stands right after them on their line"
+ },
+ {
+  "click": "#chat-scroll .msg-pager-btn[aria-label=\"Previous answer\"]",
+  "nth": 0
+ },
+ {
+  "until": "__pager(1)==='Answer 1 / 2'",
+  "timeout": 10,
+  "label": "and works there"
+ }
+]

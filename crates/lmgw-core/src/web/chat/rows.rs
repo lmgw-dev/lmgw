@@ -68,7 +68,7 @@ pub async fn thread_rows(
             return err_json(
                 StatusCode::BAD_REQUEST,
                 "bad_request",
-                format!("ids: '{bad}' is not a thread id — give them comma-separated, as 3,7"),
+                format!("'{bad}' is not a conversation id: give the ids comma-separated, as 3,7"),
             )
         }
     };

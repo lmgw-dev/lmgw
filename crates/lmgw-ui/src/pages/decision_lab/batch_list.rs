@@ -15,6 +15,7 @@ use super::page::Lab;
 use crate::api;
 use crate::fmt::grouped;
 use crate::scope::Latest;
+use crate::widgets::Loading;
 
 /// The lab's set runs. `Copy`, a part of `Lab`.
 #[derive(Clone, Copy)]
@@ -116,12 +117,15 @@ pub(super) fn RunsPanel(lab: Lab) -> impl IntoView {
             .with(|j| j.as_ref().map(|j| live_jobs(j)).unwrap_or_default())
     });
     view! {
-        <h3 class="lab-h3">"Set runs"</h3>
+        <h2 class="lab-h3">"Set runs"</h2>
         {move || match lab.runs.list.get() {
-            None => view! { <p class="mini-note dim">"Reading the set runs…"</p> }.into_any(),
+            None => view! {
+                <Loading what="the set run list" retry=Callback::new(move |()| reload(lab))/>
+            }
+            .into_any(),
             Some(Err(e)) => view! {
                 <p class="mini-note bad">
-                    {format!("The set runs did not load: {e} ")}
+                    {format!("Could not load the set runs: {e} ")}
                     <button class="btn ghost sm" on:click=move |_| reload(lab)>"Retry"</button>
                 </p>
             }

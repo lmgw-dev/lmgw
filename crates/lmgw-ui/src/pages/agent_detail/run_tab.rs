@@ -7,7 +7,7 @@ use lmgw_api_types::{
 use serde_json::{json, Value};
 
 use super::*;
-use crate::pages::agents::short_ts;
+use crate::fmt::stored_time;
 use crate::widgets::nav_split::{track_scroll, SaveKey};
 use crate::widgets::schema_form::{Draft, SchemaForm};
 use crate::widgets::{
@@ -213,8 +213,8 @@ impl RunCtx {
             )
             .await
             {
-                Ok(_) => toasts.ok("cancel requested"),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for("Cancelling the run", "Cancel requested"),
+                Err(e) => toasts.err_for("Cancelling the run", e),
             }
         });
     }
@@ -255,7 +255,7 @@ impl RunCtx {
             saving.set(false);
             match res {
                 Ok(_) => {
-                    toasts.ok("config saved");
+                    toasts.ok_for("Saving the config", "Config saved");
                     // The form as sent is what is stored now (a no-op on a
                     // page that is gone), then the re-read follows it.
                     draft.mark_saved(sent);
@@ -264,7 +264,7 @@ impl RunCtx {
                 }
                 // The server validates against the schema and names the field;
                 // the save toast keeps it until the next save.
-                Err(e) => save_error.set(Some(e.to_string())),
+                Err(e) => save_error.set(Some(crate::widgets::err_line("Saving the config", e))),
             }
         });
     }
@@ -426,7 +426,7 @@ fn RunSetup(
                 <PrefGroup>
                     <ActionRow
                         title="Delete agent…"
-                        sub="Removes it from the catalog; its chat threads are kept"
+                        sub="Removes it from the catalog; its conversations are kept"
                         danger=true
                         on_click=Callback::new(move |()| acts.del_open.set(true))
                     />
@@ -481,9 +481,9 @@ fn run_words(kind: &str) -> (&'static str, &'static str, &'static str) {
     match kind {
         "chat" => (
             "Chat",
-            "Opening creates an ordinary Chat thread seeded from this manifest.",
+            "Opening creates an ordinary Chat conversation seeded from this manifest.",
             "The model in Config, the system prompt and the tools the agent attaches go with \
-             it. It then behaves like any other thread, and lists under Threads here.",
+             it. It then behaves like any other conversation, and lists under Conversations here.",
         ),
         "container" => (
             "Container run",
@@ -556,8 +556,8 @@ fn RunGroup(d: AgentDetail, ctx: RunCtx, runs: RunList) -> impl IntoView {
                         view! {
                             <a class="prow action" href=runs_href.clone()>
                                 <div class="prow-text">
-                                    <span class="prow-title">"Threads"</span>
-                                    <span class="prow-sub">"Opened from this agent, on the Threads tab"</span>
+                                    <span class="prow-title">"Conversations"</span>
+                                    <span class="prow-sub">"Opened from this agent, on the Conversations tab"</span>
                                 </div>
                                 <span class="prow-value">{threads}</span>
                                 <Icon ico=Ico::Right class="prow-chevron"/>
@@ -569,7 +569,7 @@ fn RunGroup(d: AgentDetail, ctx: RunCtx, runs: RunList) -> impl IntoView {
                         last.get()
                             .map(|r| {
                                 let job_id = r.job_id;
-                                let when = short_ts(r.finished_at.as_deref().unwrap_or(&r.created_at));
+                                let when = stored_time(r.finished_at.as_deref().unwrap_or(&r.created_at));
                                 view! {
                                     <div class="prow run-last">
                                         <div class="prow-text">
@@ -727,14 +727,14 @@ fn AgentGroup(d: AgentDetail, acts: AgentActs, reload: Callback<()>) -> impl Int
             </div>
             <InfoRow title="Source" value=source/>
             {version.map(|v| view! { <InfoRow title="Version" value=v/> })}
-            <InfoRow title="Updated" value=short_ts(&d.updated_at) mono=true/>
+            <InfoRow title="Updated" value=stored_time(&d.updated_at)/>
             // Which models this agent's bearer can reach (par:PAR-7): it
             // changes with every saved model field.
             {if scope_models.is_empty() {
-                view! { <InfoRow title="Its token reaches" value="Any model"/> }.into_any()
+                view! { <InfoRow title="Its key reaches" value="Any model"/> }.into_any()
             } else {
                 view! {
-                    <StackRow title="Its token reaches">
+                    <StackRow title="Its key reaches">
                         <div class="chips">
                             {scope_models
                                 .into_iter()

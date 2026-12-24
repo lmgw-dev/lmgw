@@ -31,6 +31,7 @@ pub(super) fn StaticPart(
     let http = crate::http::use_http();
     let shown = RwSignal::new(None::<Shown>);
     let busy = RwSignal::new(false);
+    let pressed = crate::widgets::Busy::new(busy);
     let err = RwSignal::new(None::<String>);
     let scope = Scope::new();
 
@@ -91,20 +92,28 @@ pub(super) fn StaticPart(
             desc="Show assembles the system messages this draft produces. Count adds the tokens on the chosen model; counting on a local model loads it."
         >
             <ActionRow title="Show the messages" sub="The static part, the text turn and the voice turn as this draft assembles them.">
-                <button type="button" class="btn sm" disabled=move || busy.get() on:click=move |_| run(false)>
+                <button
+                    type="button"
+                    class="btn sm"
+                    aria-disabled=pressed.aria_disabled()
+                    aria-busy=pressed.aria_busy()
+                    on:click=pressed.press(move |_| run(false))
+                >
                     "Show"
                 </button>
             </ActionRow>
             <StackRow title="Count on" sub="Counting on a local model loads it.">
-                <ModelPicker value=count_model tasks=&["chat"] empty_label="pick a model".to_string() />
+                <ModelPicker value=count_model tasks=&["chat"] />
             </StackRow>
             <ActionRow title="Count tokens" sub="The same, with the tokens on the model above.">
                 <button
                     type="button"
                     class="btn sm"
-                    disabled=move || busy.get() || count_model.get().is_empty()
+                    disabled=move || !busy.get() && count_model.get().is_empty()
+                    aria-disabled=pressed.aria_disabled()
+                    aria-busy=pressed.aria_busy()
                     title="Counting on a local model loads it"
-                    on:click=move |_| run(true)
+                    on:click=pressed.press(move |_| run(true))
                 >
                     "Count"
                 </button>
@@ -139,6 +148,7 @@ pub(super) fn TestPanel(
     let text = RwSignal::new(String::new());
     let voice = RwSignal::new(false);
     let busy = RwSignal::new(false);
+    let pressed = crate::widgets::Busy::new(busy);
     let err = RwSignal::new(None::<String>);
     let answer = RwSignal::new(None::<TestAnswer>);
     let scope = Scope::new();
@@ -166,7 +176,7 @@ pub(super) fn TestPanel(
     view! {
         <PrefGroup title="Test" desc="One call with this draft; nothing is stored.">
             <StackRow title="Model">
-                <ModelPicker value=model tasks=&["chat"] empty_label="pick a model".to_string() />
+                <ModelPicker value=model tasks=&["chat"] />
             </StackRow>
             <ActionRow title="As">
                 <div class="seg" role="group" aria-label="Turn kind">
@@ -184,9 +194,11 @@ pub(super) fn TestPanel(
                     type="button"
                     class="btn primary sm"
                     disabled=move || {
-                        busy.get() || model.get().is_empty() || text.get().trim().is_empty()
+                        !busy.get() && (model.get().is_empty() || text.get().trim().is_empty())
                     }
-                    on:click=run
+                    aria-disabled=pressed.aria_disabled()
+                    aria-busy=pressed.aria_busy()
+                    on:click=pressed.press(run)
                 >
                     {move || if busy.get() { "Running…" } else { "Run test" }}
                 </button>
@@ -271,6 +283,7 @@ pub(super) fn SpeakPanel(
         }
     });
     let busy = RwSignal::new(false);
+    let pressed = crate::widgets::Busy::new(busy);
     let err = RwSignal::new(None::<String>);
     let url = RwSignal::new(None::<String>);
     let old = StoredValue::new(None::<String>);
@@ -300,7 +313,7 @@ pub(super) fn SpeakPanel(
                         old.set_value(Some(u.clone()));
                         url.set(Some(u));
                     }
-                    None => err.set(Some("the browser could not open the audio".into())),
+                    None => err.set(Some("The browser could not open the audio".into())),
                 },
                 Err(e) => err.set(Some(e.to_string())),
             }
@@ -328,8 +341,10 @@ pub(super) fn SpeakPanel(
                 <button
                     type="button"
                     class="btn primary sm"
-                    disabled=move || busy.get() || text.get().trim().is_empty()
-                    on:click=run
+                    disabled=move || !busy.get() && text.get().trim().is_empty()
+                    aria-disabled=pressed.aria_disabled()
+                    aria-busy=pressed.aria_busy()
+                    on:click=pressed.press(run)
                 >
                     {move || if busy.get() { "Speaking…" } else { "Speak" }}
                 </button>

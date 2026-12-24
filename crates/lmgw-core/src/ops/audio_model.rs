@@ -11,6 +11,7 @@ use lmgw_api_types as dto;
 use crate::config::HopKey;
 use crate::detached::detached;
 use crate::ops::fallback;
+use crate::principal::Refusal;
 use crate::runtime::{lifecycle, Class};
 use crate::state::SharedState;
 use crate::web::audio;
@@ -103,7 +104,7 @@ fn check_task(task: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "unknown task '{task}' (expected one of: {})",
+            "Unknown task '{task}' (expected one of: {})",
             audio::AUDIO_TASKS.join(", ")
         ))
     }
@@ -115,9 +116,9 @@ fn check_task(task: &str) -> Result<(), String> {
 /// disabling the guard.
 fn check_busy_timeout(ms: Option<i64>) -> Result<Option<i64>, String> {
     match ms {
-        Some(v) if v < 0 => {
-            Err("busy timeout: must be 0 or more milliseconds (0 = wait forever, no guard)".into())
-        }
+        Some(v) if v < 0 => Err(
+            "The busy timeout must be 0 or more milliseconds (0 = wait forever, no guard)".into(),
+        ),
         other => Ok(other),
     }
 }
@@ -146,7 +147,7 @@ fn check_presets(
     for (name, p) in presets {
         let obj = p
             .as_object()
-            .ok_or_else(|| format!("voice preset '{name}': must be a JSON object"))?;
+            .ok_or_else(|| format!("The voice preset '{name}' must be a JSON object"))?;
         audio::check_voice_preset(&format!("voice preset '{name}'"), obj)?;
     }
     if let Some(v) = default {
@@ -199,7 +200,7 @@ fn overlay_default_preset(p: &Option<Value>, cur: Option<Value>) -> Option<Value
 pub async fn audio_model_set(
     st: &SharedState,
     p: AudioPatch,
-) -> Result<dto::AudioModelSaved, String> {
+) -> Result<dto::AudioModelSaved, Refusal> {
     let pin = super::gpu_pin::patched(&p.action, &p.gpu_pin, p.clear.as_deref());
     let saved = audio_model_save(st, p).await?;
     super::gpu_pin::write(st, crate::runtime::Class::Audio, saved.id, pin).await?;
@@ -207,7 +208,10 @@ pub async fn audio_model_set(
 }
 
 /// [`audio_model_set`] without the pin (device-ledger design §8).
-async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioModelSaved, String> {
+async fn audio_model_save(
+    st: &SharedState,
+    p: AudioPatch,
+) -> Result<dto::AudioModelSaved, Refusal> {
     use crate::store;
     // From the snapshot the checks read to the commit (§14.2).
     let routing = st.routing_write().await;
@@ -218,25 +222,34 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                 .model_id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires model_id")?;
-            crate::ops::refuse_if_candidate_alias_name(&snap, &snap.audio_public_name(&model_id))?;
+                .ok_or_else(|| Refusal::invalid("model_id", "A model id is needed"))?;
+            crate::ops::refuse_if_candidate_alias_name(&snap, &snap.audio_public_name(&model_id))
+                .map_err(|m| Refusal::taken("model_id", m))?;
+            crate::ops::model_id_taken(
+                snap.audio_models
+                    .iter()
+                    .map(|m| (m.id, m.model_id.as_str())),
+                &model_id,
+                None,
+            )?;
             let family = p
                 .family
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires family")?;
+                .ok_or_else(|| Refusal::invalid("family", "A family is needed"))?;
             let path = p
                 .path
                 .as_deref()
                 .map(|s| s.trim().trim_matches('/').to_string())
                 .filter(|s| !s.is_empty())
-                .ok_or("create requires path")?;
-            crate::ops::check_rel_path(&path, "audio models dir")?;
+                .ok_or_else(|| Refusal::invalid("path", "A path is needed"))?;
+            crate::ops::check_rel_path(&path, "audio models dir")
+                .map_err(|m| Refusal::invalid("path", m))?;
             let task = p
                 .task
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires task")?;
+                .ok_or_else(|| Refusal::invalid("task", "A task is needed"))?;
             check_task(&task)?;
             let voice_presets = p.voice_presets.clone().unwrap_or_default();
             // Same "blank clears" convention `overlay_default_preset` applies on
@@ -246,7 +259,8 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
             // create, so the overlay's `cur` is unconditionally `None`.
             let default_voice_preset = overlay_default_preset(&p.default_voice_preset, None);
             check_presets(&voice_presets, default_voice_preset.as_ref())?;
-            let row_fallback = fallback::patched(p.clear.as_deref(), &p.fallback, None)?;
+            let row_fallback = fallback::patched(p.clear.as_deref(), &p.fallback, None)
+                .map_err(|m| Refusal::invalid("fallback", m))?;
             let mut fallback_notes = Vec::new();
             if let Some(f) = &row_fallback {
                 let owner = fallback::Owner::typed(
@@ -254,7 +268,9 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                     snap.audio_public_name(&model_id),
                     fallback::ModelType::audio(&task),
                 );
-                fallback_notes = fallback::validate(st, &owner, f).await?;
+                fallback_notes = fallback::validate(st, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             let new = store::NewAudioModel {
                 model_id: model_id.clone(),
@@ -362,11 +378,11 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
             .map_err(|r| r.message)?
         }
         "update" | "enable" | "disable" => {
-            let id = p.id.ok_or("pass id")?;
+            let id = p.id.ok_or("An id is needed")?;
             let cur = store::get_audio_model(&st.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no audio model with id {id}"))?;
+                .ok_or_else(|| format!("No audio model with id {id}"))?;
             // See `aux_model_set`: the running container is named after the
             // pre-patch id.
             let cur_model_id = cur.model_id.clone();
@@ -374,7 +390,8 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                 Some(s) => s.trim().trim_matches('/').to_string(),
                 None => cur.path,
             };
-            crate::ops::check_rel_path(&path, "audio models dir")?;
+            crate::ops::check_rel_path(&path, "audio models dir")
+                .map_err(|m| Refusal::invalid("path", m))?;
             let task = p.task.clone().unwrap_or_else(|| cur.task.clone());
             check_task(&task)?;
             let voice_presets = p.voice_presets.clone().unwrap_or(cur.voice_presets);
@@ -387,7 +404,8 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                 _ => p.enabled.unwrap_or(cur.enabled),
             };
             let row_fallback =
-                fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())?;
+                fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             let new_audio_model_id = p
                 .model_id
                 .clone()
@@ -396,6 +414,14 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
             crate::ops::refuse_if_candidate_alias_name(
                 &snap,
                 &snap.audio_public_name(&new_audio_model_id),
+            )
+            .map_err(|m| Refusal::taken("model_id", m))?;
+            crate::ops::model_id_taken(
+                snap.audio_models
+                    .iter()
+                    .map(|m| (m.id, m.model_id.as_str())),
+                &new_audio_model_id,
+                Some(id),
             )?;
             // Checked when it changes, and when the task does (the row's
             // type is its task, §14.2 item 4).
@@ -415,7 +441,9 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                         fallback::ModelType::audio(&task),
                     )
                     .renamed_from(Some(old_name.clone()));
-                    fallback_notes = fallback::validate(st, &owner, f).await?;
+                    fallback_notes = fallback::validate(st, &owner, f)
+                        .await
+                        .map_err(|m| Refusal::invalid("fallback", m))?;
                 }
             }
             // A rename never breaks a chain (decision 27).
@@ -566,18 +594,16 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                 // (see the chat path in `ops::local_model_set`): the old container
                 // — and the old per-model config dir it mounts, which is keyed on
                 // the model id too — belong to a model that no longer exists.
-                let note = if upd.model_id != cur_model_id {
+                // Whether a container was there to stop: a dropped one is
+                // "stopped and removed" only then.
+                let had_container = st.runtime().contains(Class::Audio, &cur_model_id);
+                let renamed = upd.model_id != cur_model_id;
+                let dropped = renamed || !enabled;
+                let note = if dropped {
                     lifecycle::drop_model(st, Class::Audio, &cur_model_id).await;
-                    Some(format!(
-                        "it was renamed from '{cur_model_id}', so that container was stopped and \
-                         removed — the next request starts '{}' fresh",
-                        upd.model_id
-                    ))
-                } else if enabled {
-                    lifecycle::stop_for_apply(st, Class::Audio, &cur_model_id).await
+                    None
                 } else {
-                    lifecycle::drop_model(st, Class::Audio, &cur_model_id).await;
-                    Some("it is disabled — its container was stopped and removed".to_string())
+                    lifecycle::stop_for_apply(st, Class::Audio, &cur_model_id).await
                 };
                 let mut reset = if residency_reset {
                     "; its learned residency was reset, so it is charged at its on-disk size until a \
@@ -595,6 +621,13 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                     residency_reset: Some(residency_reset),
                     fallback_notes,
                     message: match note {
+                        _ if dropped => super::dropped_words::dropped(
+                            verb,
+                            &upd.model_id,
+                            had_container,
+                            renamed.then_some(cur_model_id.as_str()),
+                            &reset,
+                        ),
                         Some(note) => {
                             format!(
                                 "audio model '{}' {} — {note}{reset}",
@@ -615,11 +648,11 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
             .map_err(|r| r.message)?
         }
         "delete" => {
-            let id = p.id.ok_or("pass id")?;
+            let id = p.id.ok_or("An id is needed")?;
             let cur = store::get_audio_model(&st.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no audio model with id {id}"))?;
+                .ok_or_else(|| format!("No audio model with id {id}"))?;
             let fallback_notes =
                 fallback::delete_notes(&snap, &HopKey::Local(Class::Audio, cur.model_id.clone()));
             // The delete and everything after it are a task of their own (*changed
@@ -637,13 +670,17 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
                     .map_err(|e| e.to_string())?;
                 st.mcp.notify_tools_changed();
                 // §3.4: immediately, not at the next boot.
+                let had_container = st.runtime().contains(Class::Audio, &cur.model_id);
                 lifecycle::drop_model(st, Class::Audio, &cur.model_id).await;
                 Ok(dto::AudioModelSaved {
                     ok: true,
                     id,
-                    message: format!(
-                        "audio model '{}' deleted — its container was stopped and removed",
-                        cur.model_id
+                    message: super::dropped_words::dropped(
+                        "deleted",
+                        &cur.model_id,
+                        had_container,
+                        None,
+                        "",
                     ),
                     fallback_notes,
                     ..Default::default()
@@ -652,9 +689,9 @@ async fn audio_model_save(st: &SharedState, p: AudioPatch) -> Result<dto::AudioM
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!(
-            "unknown action '{other}' (create, update, delete, enable, disable)"
-        )),
+        other => Err(
+            format!("Unknown action '{other}' (create, update, delete, enable, disable)").into(),
+        ),
     }
 }
 
@@ -844,6 +881,7 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
         assert!(err.contains("busy timeout"), "{err}");
     }
@@ -861,6 +899,7 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
         assert!(!err.is_empty(), "a traversing path must not be saved");
     }
@@ -876,8 +915,9 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
-        assert!(err.contains("unknown task"), "{err}");
+        assert!(err.contains("Unknown task"), "{err}");
     }
 
     #[tokio::test]
@@ -891,6 +931,7 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
         assert!(err.contains("voice_id"), "{err}");
     }
@@ -907,6 +948,7 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
         assert!(err.contains("narrater"), "{err}");
     }
@@ -924,8 +966,9 @@ mod tests {
             })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
-        assert!(err.contains("no such file"), "{err}");
+        assert!(err.contains("is no file"), "{err}");
     }
 
     #[tokio::test]
@@ -990,8 +1033,9 @@ mod tests {
             patch(serde_json::json!({ "action": "update", "id": id, "task": "bogus" })),
         )
         .await
+        .map_err(String::from)
         .unwrap_err();
-        assert!(err.contains("unknown task"), "{err}");
+        assert!(err.contains("Unknown task"), "{err}");
     }
 
     #[tokio::test]

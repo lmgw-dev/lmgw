@@ -106,6 +106,9 @@ pub mod quickdoc;
 /// protocol, answered by a cascade of the gateway's own aliases (realtime
 /// design).
 pub mod realtime;
+/// The redirects the clients that carry a secret follow: the upstream
+/// client, an HTTP MCP server's, the forge's.
+pub(crate) mod redirect;
 #[cfg(test)]
 pub(crate) mod refusing_port;
 pub mod responses;

@@ -148,7 +148,7 @@ pub enum CallerKind {
     Device,
     /// A client API key.
     Key,
-    /// A service agent's token.
+    /// A service agent's key.
     Agent,
     /// No credential. Never stamped while lmgw keeps an anonymous caller
     /// away from device-hosted tools (§5.6); said, should it ever reach

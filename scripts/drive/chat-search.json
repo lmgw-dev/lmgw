@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 python3 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token>  (dev instance scripts/dev-instance.sh on :8899). Run: scripts/ui-drive.py scripts/drive/chat-search.json --token <token> --base http://127.0.0.1:8899'"
+  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 python3 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir>  (dev instance scripts/dev-instance.sh on :8899). Run: scripts/ui-drive.py scripts/drive/chat-search.json --token <token> --base http://127.0.0.1:8899'"
  },
  {
   "nav": "/chat"

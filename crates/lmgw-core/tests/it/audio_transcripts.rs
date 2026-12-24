@@ -153,7 +153,7 @@ async fn a_clip_is_transcribed_by_a_local_model_and_its_transcript_recorded() {
     assert!(body["error"]
         .as_str()
         .unwrap()
-        .contains("no transcription model"));
+        .contains("No transcription model"));
     assert_eq!(heard(&w).await, 0);
 
     let (status, body) = post(

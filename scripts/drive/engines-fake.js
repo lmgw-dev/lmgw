@@ -6,13 +6,16 @@
 //              with a registry update waiting, one built by hand; and the disk totals), /api/op/build_env (two
 //              repository presets);
 //   downloads: GET /api/hf/downloads (a repo with weights and a projector, a single-file repo, a
-//              transfer in flight, a failed one, one with an update) and /api/gguf-files (the
+//              transfer in flight, a failed one, one with an update, one whose name has no separator and is
+//              wider than any row) and /api/gguf-files (the
 //              listings that say which are on disk and who uses them);
 //   live feed: the `jobs` frames carry a live build run (phase build, climbing) and a live
 //              Hugging Face transfer (climbing), merged over the dev instance's own.
 // Every write the pages could make (build_run, build_set, job_cancel, hf_set, image ops) is
 // answered with a refusal here and never reaches the instance; run the drives with
-// --block-writes as well.
+// --block-writes as well. With sessionStorage "lmgw.fake.engines.deletes" = "1" (a drive's js step)
+// a build delete (build_set action delete) and an image delete answer as done and take the build or
+// image out of the fake lists, still in the page only.
 //
 // Loaded with `scripts/ui-drive.py --init-script scripts/drive/engines-fake.js` (or ui-matrix.py),
 // before the page's own scripts. `?fake-engines=1` on any URL turns it on for the tab
@@ -86,8 +89,9 @@
   ];
   const RUNS = { 1: [R1, R1b], 2: [R2, R2b], 3: [R3] };
   const IMAGES = {
+    // Ids as lmgw answers them (no `sha256:`; a run's image_id has it).
     images: [
-      { id: "sha256:" + "1".repeat(64),
+      { id: "1".repeat(64),
         tags: ["localhost/lmgw-dev-llama.cpp:official-master-0123456-89abcde", "localhost/lmgw-dev-llama.cpp:official-master"],
         engine: "llama", backend: "cuda", size: b(5.4 * GiB), created: ago(170),
         provenance: { build_id: 1, build_name: "Official master", run_id: 31, slug: "official-master",
@@ -95,13 +99,13 @@
         used_by: [{ kind: "class_default", class: "chat" }, { kind: "class_default", class: "aux" },
           { kind: "model_override", class: "embed", model_id: "demo-embed-4b-q4-k-m-cpu" }],
         run_status: "succeeded" },
-      { id: "sha256:" + "6".repeat(64), tags: ["localhost/llama-server-cuda:ik-main-demo-build"], engine: "llama",
+      { id: "6".repeat(64), tags: ["localhost/llama-server-cuda:ik-main-demo-build"], engine: "llama",
         backend: null, size: b(4.9 * GiB), created: ago(40000), external: true, used_by: [] },
-      { id: "sha256:" + "2".repeat(64), tags: ["registry.example/demo/audio.cpp:v1-demo"], engine: "audio",
+      { id: "2".repeat(64), tags: ["registry.example/demo/audio.cpp:v1-demo"], engine: "audio",
         backend: "cuda", size: b(2.1 * GiB), created: ago(20000), external: true, used_by: [],
         registry_update: { checked_at: ago(60), reference: "registry.example/demo/audio.cpp:v1-demo",
           remote_digest: "sha256:" + "3".repeat(64), local_digests: ["sha256:" + "4".repeat(64)], update_available: true } },
-      { id: "sha256:" + "5".repeat(64), tags: ["localhost/lmgw-dev-llama.cpp:mtp-demo-r30"], engine: "llama",
+      { id: "5".repeat(64), tags: ["localhost/lmgw-dev-llama.cpp:mtp-demo-r30"], engine: "llama",
         backend: "cuda", size: b(5.6 * GiB), created: ago(1480), used_by: [], run_status: "unverified",
         provenance: { build_id: 2, build_name: "MTP demo with two PRs", run_id: 30, slug: "mtp-demo",
           repo: "https://git.example/demo/llama.cpp.git", git_ref: "b9001", base: "89abcdef01234567", extras: [] } },
@@ -127,12 +131,15 @@
     { id: 5, repo: "demo-org/Embed-Demo-0.6B-GGUF", file: "Embed-Demo-0.6B-Q8_0.gguf", target: "aux", status: "update_available", size: "610.0 MiB" },
     { id: 6, repo: "demo-org/Phi-Demo-mini-GGUF", file: "Phi-Demo-mini-Q8_0.gguf", target: "chat", status: "failed",
       size: null, error: "HTTP 503 from huggingface.co (demo)", kept_bytes: b(1.2 * GiB) },
+    // A name with a part no separator breaks (a content-addressed blob): wider than any row.
+    { id: 7, repo: "demo-org/Blob-Demo-GGUF", file: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", target: "chat", status: "done", size: "1.0 GiB" },
   ].map((d) => Object.assign({ dest_path: `/home/demo/models/${d.repo}/${d.file}`, error: null, kept_bytes: null }, d));
   const listing = {
     chat: [
       { path: "demo-org/Qwen-Demo-8B-GGUF/Qwen-Demo-8B-Q4_K_M.gguf", size: "4.7 GiB", size_bytes: b(4.7 * GiB), used_by: ["qwen-demo-8b"], role_guess: "weights" },
       { path: "demo-org/Qwen-Demo-8B-GGUF/mmproj-Qwen-Demo-8B-F16.gguf", size: "644.0 MiB", size_bytes: b(644 * MiB), used_by: ["qwen-demo-8b"], role_guess: "mmproj" },
       { path: "demo-org/Gemma-Demo-27B-GGUF/mmproj-Gemma-Demo-27B-F16.gguf", size: "812.0 MiB", size_bytes: b(812 * MiB), used_by: [], role_guess: "mmproj" },
+      { path: "demo-org/Blob-Demo-GGUF/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", size: "1.0 GiB", size_bytes: b(1 * GiB), used_by: [], role_guess: "weights" },
     ],
     aux: [{ path: "demo-org/Embed-Demo-0.6B-GGUF/Embed-Demo-0.6B-Q8_0.gguf", size: "610.0 MiB", size_bytes: b(610 * MiB), used_by: ["embed-demo"], role_guess: "weights" }],
     audio: [], image: [],
@@ -192,6 +199,20 @@
       const op = m[1];
       let body = {};
       try { body = JSON.parse((init && init.body) || "{}"); } catch (_) { body = {}; }
+      const deletes = sessionStorage.getItem("lmgw.fake.engines.deletes") === "1";
+      if (deletes && op === "build_set" && body.action === "delete") {
+        count("deleted:build");
+        const i = BUILDS.findIndex((b) => b.build.id === body.id);
+        if (i >= 0) BUILDS.splice(i, 1);
+        return json({ build: null, removed_images: [], kept: [], removed_caches: [], notes: [] });
+      }
+      if (deletes && op === "container_image_delete") {
+        count("deleted:image");
+        const bare = String(body.image || "").replace(/^sha256:/, "");
+        const i = IMAGES.images.findIndex((im) => im.id.replace(/^sha256:/, "") === bare);
+        if (i >= 0) IMAGES.images.splice(i, 1);
+        return json({ removed: [body.image], removed_containers: [], still_named_by: [] });
+      }
       if (WRITES.has(op)) {
         count("refused:" + op);
         return json({ error: { message: `refused by engines-fake.js: ${op} would write` } }, 403);

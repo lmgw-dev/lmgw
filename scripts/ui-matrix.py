@@ -2,6 +2,7 @@
 # Usage: scripts/ui-matrix.py [--routes all|extra|full|/a,/b] [--sizes all|1440x900,...] [--shots DIR] [--json OUT]
 #                            [--chat-drawer open|closed] [--side PERSIST=open|closed ...]
 #                            [--dsf 1.25] [--tauri] [--init-script JS ...] [--expect-theme light|dark]
+#                            [--scheme dark|light]
 # Every route as a screenshot plus this verdict, in one command (own dev copy, runs, cleanup):
 # scripts/ui-shots.sh.
 """Layout matrix for the dashboard: every route at every window size, measured.
@@ -35,7 +36,17 @@ screenshot only hints at:
   hbars              (--tauri only) an element that scrolls sideways: its
                      overflow-x is auto or scroll and its content is more
                      than 1px wider than it (a fractional box reads 1px
-                     over), so the app's classic scrollbar shows a bar
+                     over), so the app's classic scrollbar shows a bar.
+                     A box that scrolls sideways by design (HBARS_BY_DESIGN:
+                     the attribute data-scrolls-sideways, on the scroller or
+                     on a box around it, and until the pages set it, the code
+                     snippets pre.use-it-code) is listed as hbars_by_design
+                     and does not fail; the pane it sits in is still measured
+                     (page_hscroll, and hbars for the pane)
+
+The browser reports a DARK system colour scheme unless --scheme light: the app's
+theme is `system` when nothing is stored, so a run that stores no theme is dark. A
+stored 'lmgw-theme' (an --init-script) wins over the emulated scheme.
 
 Reported but never failing: screens (the main scroller's height in
 viewports), clipped_inputs (text inputs whose value is wider than the box),
@@ -54,13 +65,18 @@ layout room and show for any overflow, where headless Chrome's own bars
 would hide a pixel of it. The class is set after every navigation and the
 page laid out afresh once, so every scroller is built with the classic bar.
 --dsf is the device pixel ratio, as in ui-drive.py: sizes stay CSS pixels
-(1536x864 at 1.25 is a 1080p screen at 125%), and borders and fractional
-widths snap the way the app's 125% interface scale snaps them.
+(1536x864 at 1.25 is a 1080p screen at 125%; a 1152x768 shot is 1440x960 px),
+and borders and fractional widths snap the way the app's 125% interface scale
+snaps them. webkit-check.py's sizes are the other way round (window pixels, CSS
+= size / --zoom): the WebKitGTK view of this matrix's 1152x768 at --dsf 1.25 is
+its --sizes 1440x960 --zoom 1.25.
 
 A route loads once at the first size and is then *resized* through the rest,
 the way a window is dragged; --reload navigates afresh per size instead.
-Browsing must never start a container: when podman is present, the names
-matching --podman-guard are compared before and after the run.
+Browsing must never start a container: when podman is present, the containers labelled
+lmgw.instance=<--podman-guard> are compared before and after the run, and any created in between
+(podman events) counts too; the gateway's image-reading throwaways (<prefix>-libs-, -help-,
+-sdcpp-help-) are printed as a note and pass (podman_guard.py).
 
 Exit status: 0 clean, 1 on any FAIL, 3 when a container appeared or vanished.
 """
@@ -82,6 +98,7 @@ import websockets
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chrome_profile  # noqa: E402
+import podman_guard  # noqa: E402
 
 SIZES = ["1024x700", "1280x800", "1440x900", "1920x1080", "2560x1400", "1440x600", "900x1200"]
 # `{name}` placeholders are filled from the instance's own data by FILLERS below.
@@ -101,7 +118,7 @@ SETTINGS_CATEGORIES = ["network", "retention", "usage-cost", "gpu", "runtimes", 
                        "documents", "realtime", "agents", "docs", "tokens", "appearance", "about"]
 # What `ROUTES` leaves out: the settings categories, one editor per model class, the details of
 # upstreams, MCP servers, keys, traffic records, benchmark runs and builds, the chat profiles, a
-# text chat thread, the other labs and the debug-build widget sampler. `--routes extra` is these,
+# text chat thread, the other labs, Apps & devices and the debug-build widget sampler. `--routes extra` is these,
 # `--routes full` is `all` plus these (`all` itself keeps its meaning for its older callers).
 EXTRA_ROUTES = [
     "/documents-lab", "/chat?t={thread}", "/chat/profiles", "/chat/profiles/{profile}",
@@ -110,11 +127,17 @@ EXTRA_ROUTES = [
     "/models/alias/{alias}", "/models/candidate/{candidate}", "/models/upstream/{upstream}",
     "/backends/builds/{build}", "/backends/windows", "/benchmarks/{bench}",
     "/docs/corpora/{corpus}", "/upstreams/{upstream}", "/upstreams/new", "/mcp-servers/{mcp}",
-    "/traffic/{log}", "/traffic/conversations/{chain}", "/usage/keys/{key}", "/dev/components",
+    "/traffic/{log}", "/traffic/conversations/{chain}", "/usage/keys/{key}", "/apps",
+    "/dev/components",
 ] + [f"/settings/{c}" for c in SETTINGS_CATEGORIES]
 ROUTE_SETS = {"all": ROUTES, "extra": EXTRA_ROUTES, "full": list(dict.fromkeys(ROUTES + EXTRA_ROUTES))}
 FAILING = ["content_scroll", "nested_v", "page_hscroll", "gutter", "wrapped_btns",
            "primary_offscreen", "composer_input", "under_panel", "split_short", "hbars"]
+
+# Boxes that scroll sideways by design (hbars lists them apart): what the page marks with
+# data-scrolls-sideways (the scroller itself or a box around it), and the Use it snippets (Apps & devices, a key's page), whose lines are
+# commands that must not wrap, until their <pre> carries that attribute.
+HBARS_BY_DESIGN = "[data-scrolls-sideways], pre.use-it-code"
 
 # html.tauri, then one fresh layout: a scroller built before the class keeps
 # the bar it was built with.
@@ -127,6 +150,7 @@ TAURI = r"""(() => {
 })()"""
 
 MEASURE = r"""(() => {
+  const BY_DESIGN = @BY_DESIGN@;
   const vw = innerWidth, vh = innerHeight;
   const name = el => { let s = el.tagName.toLowerCase();
     if (el.id) s += '#' + el.id;
@@ -227,14 +251,19 @@ MEASURE = r"""(() => {
   } else out.split_short = 0;
   out.under_panel = under.length; out.offenders.under_panel = under.slice(0, 4);
 
-  // Sideways scrollers: a classic bar shows for every one of them.
-  const hb = [];
+  // Sideways scrollers: a classic bar shows for every one of them. A box the
+  // page declares as scrolling sideways by design is listed apart, and so is a
+  // scroller inside such a box (a chat code block's <pre> in its marked
+  // div.code-wrap).
+  const hb = [], meant = [];
   for (const el of document.querySelectorAll('body *')) {
     const s = getComputedStyle(el);
     if ((s.overflowX === 'auto' || s.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1
-        && shown(el)) hb.push(name(el) + ' +' + (el.scrollWidth - el.clientWidth));
+        && shown(el)) (el.closest(BY_DESIGN) ? meant : hb)
+          .push(name(el) + ' +' + (el.scrollWidth - el.clientWidth));
   }
   out.hbars = hb.length; out.offenders.hbars = hb.slice(0, 6);
+  out.hbars_by_design = meant;
 
   let main = null;
   for (const sel of ['.page-body', '.fill-pane', '.chat-scroll', '.lab-scroll', 'main.content']) {
@@ -255,7 +284,7 @@ MEASURE = r"""(() => {
   out.sidebar_w = nav ? Math.round(nav.getBoundingClientRect().width) : null;
   out.nav_scroll = nav ? Math.max(0, nav.scrollHeight - nav.clientHeight) : null;
   return out;
-})()"""
+})()""".replace("@BY_DESIGN@", json.dumps(HBARS_BY_DESIGN))
 
 
 # "dark" or "light" by the page's own background, whatever way the theme was chosen.
@@ -296,14 +325,6 @@ def side_arg(spec: str):
     if not persist or state not in ("open", "closed"):
         raise argparse.ArgumentTypeError(f"--side wants PERSIST=open|closed, not {spec!r}")
     return persist, "true" if state == "open" else "false"
-
-
-def podman_names(prefix: str):
-    if not prefix or not shutil.which("podman"):
-        return None
-    out = subprocess.run(["podman", "ps", "--format", "{{.Names}}"],
-                         capture_output=True, text=True, check=False).stdout
-    return sorted(n for n in out.split() if prefix in n)
 
 
 def api_get(base: str, token: str, path: str):
@@ -516,6 +537,10 @@ async def run(args, routes, sizes, token) -> list:
 
             await call("Page.enable")
             await call("Network.enable")
+            # The system's colour scheme, for every document and navigation: the app follows
+            # it while the stored theme (localStorage 'lmgw-theme') is `system` or absent.
+            await call("Emulation.setEmulatedMedia", features=[
+                {"name": "prefers-color-scheme", "value": args.scheme}])
             for path in args.init_script:
                 await call("Page.addScriptToEvaluateOnNewDocument",
                            source=Path(path).read_text())
@@ -577,11 +602,14 @@ def report(m: dict, verbose: bool) -> None:
           + (f" composer={m['composer_input']['px']}/{m['composer_input']['of']}px"
              if m.get("composer_input") else "")
           + f" hb={m['hbars']}"
+          + (f" hb_by_design={len(m['hbars_by_design'])}" if m.get("hbars_by_design") else "")
           + f"  {status}")
     if verbose or m["fails"]:
         for k in m["fails"]:
             if m["offenders"].get(k):
                 print(f"    {k}: {m['offenders'][k]}")
+    if verbose and m.get("hbars_by_design"):
+        print(f"    hbars by design (not counted): {m['hbars_by_design']}")
 
 
 def main() -> int:
@@ -604,6 +632,10 @@ def main() -> int:
     ap.add_argument("--expect-theme", choices=["dark", "light"],
                     help="FAIL every measurement whose page background is not this theme "
                          "(proves a --init-script that sets the stored theme took effect)")
+    ap.add_argument("--scheme", choices=["dark", "light"], default="dark",
+                    help="the system colour scheme the browser reports (prefers-color-scheme), dark "
+                         "by default: the app follows it while no theme is stored; a stored theme "
+                         "(an --init-script setting 'lmgw-theme') wins")
     ap.add_argument("--wait", type=float, default=15.0,
                     help="most seconds to wait for a route to go quiet after navigating")
     ap.add_argument("--settle", type=float, default=0.8, help="seconds after a resize")
@@ -618,8 +650,9 @@ def main() -> int:
     ap.add_argument("--tauri", action="store_true",
                     help="set html.tauri (the app's classic scrollbars) and FAIL sideways scrollers")
     ap.add_argument("--podman-guard", default="lmgw-dev", metavar="PREFIX",
-                    help="container names to compare before/after ('' disables); a dev copy "
-                         "made with LMGW_DEV_COPY_PREFIX needs that prefix here")
+                    help="the instance whose containers (label lmgw.instance=PREFIX) to watch: the running "
+                         "ones before/after and any created in between ('' disables); a dev copy made with "
+                         "LMGW_DEV_COPY_PREFIX needs that prefix here")
     ap.add_argument("-v", "--verbose", action="store_true", help="list offenders for every row")
     args = ap.parse_args()
     # Started in the background by a script, SIGINT is ignored and SIGTERM kills outright: turn both
@@ -633,18 +666,17 @@ def main() -> int:
     if args.shots:
         Path(args.shots).mkdir(parents=True, exist_ok=True)
 
-    before = podman_names(args.podman_guard)
+    guard = podman_guard.Guard(args.podman_guard)
     results = asyncio.run(asyncio.wait_for(run(args, routes, sizes, token), timeout=3600))
-    after = podman_names(args.podman_guard)
+    containers_changed, containers_text = guard.verdict()
 
     if args.json:
         Path(args.json).write_text(json.dumps(results, indent=1))
     failed = [r for r in results if r.get("fails") or "error" in r]
     print(f"\n{len(results)} measurements, {len(failed)} FAIL"
           + (f" (shots in {args.shots})" if args.shots else ""))
-    if before != after:
-        print(f"CONTAINERS CHANGED while browsing: before {before}, after {after}",
-              file=sys.stderr)
+    if containers_changed:
+        print(f"CONTAINERS CHANGED while browsing: {containers_text}", file=sys.stderr)
         return 3
     return 1 if failed else 0
 

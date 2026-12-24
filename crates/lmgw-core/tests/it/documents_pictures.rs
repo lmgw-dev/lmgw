@@ -384,6 +384,8 @@ async fn a_key_that_may_not_use_the_model_keeps_its_pictures_undescribed() {
         .as_str()
         .unwrap()
         .starts_with("picture p1 was not described"));
+    // Told the model is one it may not use, not which one.
+    assert!(!w.to_string().contains(ALIAS), "{w}");
     assert!(d["content"]
         .as_str()
         .unwrap()

@@ -73,17 +73,22 @@ pub(super) fn keep(
                 });
                 open.run(k.id);
                 refresh.run(());
-                toasts.ok("chat kept");
+                toasts.ok_for(KEEPING, "Conversation kept");
             }
             // The voice session's gateway side closes after its journal
             // drained; a Keep that came first is refused for it (§8.1).
-            Err(lmgw_ui_kit::http::Error::Api(e)) if e.code == "voice_session_active" => {
-                toasts.err("the voice session is still closing: try Keep again in a moment")
-            }
-            Err(e) => toasts.err(format!("keeping the chat failed: {e}")),
+            Err(lmgw_ui_kit::http::Error::Api(e)) if e.code == "voice_session_active" => toasts
+                .warn_for(
+                    KEEPING,
+                    "The voice session is still closing: try Keep again in a moment",
+                ),
+            Err(e) => toasts.err_for(KEEPING, e),
         }
     });
 }
+
+/// What Keep's toasts are about.
+const KEEPING: &str = "Keeping the conversation";
 
 /// The strip above the composer of an open temporary chat.
 #[component]
@@ -106,6 +111,8 @@ pub(super) fn TempBanner(
     busy: RwSignal<bool>,
     on_keep: Callback<()>,
 ) -> impl IntoView {
+    // Busy while Keep's write is out: the button keeps the focus.
+    let keeping = lmgw_ui_kit::widgets::Busy::new(busy);
     view! {
         <div class="temp-strip" role="status">
             <span>"Temporary — not saved. Discarded when you leave it or lmgw restarts."</span>
@@ -114,21 +121,21 @@ pub(super) fn TempBanner(
                 class="btn ghost sm"
                 title=move || {
                     if streaming.get() {
-                        "wait for the reply to finish".to_string()
+                        "Wait for the reply to finish".to_string()
                     } else if voice_mode.get() {
-                        "leave voice mode first: a chat in voice mode is kept once the session ends"
+                        "Leave voice mode first: a conversation in voice mode is kept once the session ends"
                             .to_string()
                     } else if voice_closing.get() {
-                        "the voice session is still closing: Keep in a moment".to_string()
+                        "The voice session is still closing: Keep in a moment".to_string()
                     } else {
-                        "Save this chat as an ordinary conversation".to_string()
+                        "Save this temporary conversation as an ordinary one".to_string()
                     }
                 }
                 data-keep=""
-                disabled=move || {
-                    busy.get() || streaming.get() || voice_mode.get() || voice_closing.get()
-                }
-                on:click=move |_| on_keep.run(())
+                disabled=move || streaming.get() || voice_mode.get() || voice_closing.get()
+                aria-disabled=keeping.aria_disabled()
+                aria-busy=keeping.aria_busy()
+                on:click=keeping.press(move |_| on_keep.run(()))
             >
                 "Keep"
             </button>

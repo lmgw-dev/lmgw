@@ -209,7 +209,7 @@ async fn download_bytes(http: Http, path: &str, fallback: &str) -> super::Result
         .and_then(|(_, v)| disposition_filename(v))
         .unwrap_or_else(|| fallback.to_string());
     let url = web_sys::Url::create_object_url_with_blob(&blob)
-        .map_err(|_| super::Error::Transport("the browser would not hold the file".into()))?;
+        .map_err(|_| super::Error::Client("the browser would not hold the file".into()))?;
     click_download(&url, &name);
     set_timeout(move || revoke(&url), DOWNLOAD_URL_LIFETIME);
     Ok(())

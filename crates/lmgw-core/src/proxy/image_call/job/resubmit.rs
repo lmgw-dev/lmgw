@@ -8,13 +8,16 @@ use std::future::Future;
 use crate::error::GatewayError;
 use crate::vram::LocalHold;
 
-use super::{Ended, Followed};
+use super::Followed;
 
 /// Run `attempt` (a submit and its poll), and once more after a loss.
-pub(super) async fn once<F, Fut>(hold: &LocalHold, attempt: F) -> Result<Ended, GatewayError>
+pub(in crate::proxy::image_call) async fn once<T, F, Fut>(
+    hold: &LocalHold,
+    attempt: F,
+) -> Result<T, GatewayError>
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = Result<Followed, GatewayError>>,
+    Fut: Future<Output = Result<Followed<T>, GatewayError>>,
 {
     let attempted = hold.attempt();
     match attempt().await {

@@ -8,7 +8,9 @@
 //! as `by`, or a [`ThreadGone`] once the thread is gone; `message.added` and
 //! `message.updated` the messages whole, as `GET /chat/api/threads/{id}`
 //! lists them now, with the thread's title ([`MessagesChanged`]), and
-//! `message.deleted` the ids that went ([`MessagesDeleted`]); `profile.*` carry
+//! `message.deleted` the ids that went ([`MessagesDeleted`]), `message.line`
+//! the conversation's message ids when it moved other than at its end
+//! ([`MessageLine`]); `profile.*` carry
 //! the profile's id and name as the write left them ([`FeedProfile`]);
 //! `approval.*` the call as the reply's pending state holds it
 //! ([`ApprovalRequested`], [`ApprovalDecided`]); `task.*` an MCP task a
@@ -60,6 +62,7 @@ pub mod event {
     pub const MESSAGE_ADDED: &str = "message.added";
     pub const MESSAGE_UPDATED: &str = "message.updated";
     pub const MESSAGE_DELETED: &str = "message.deleted";
+    pub const MESSAGE_LINE: &str = "message.line";
     pub const PROFILE_CREATED: &str = "profile.created";
     pub const PROFILE_UPDATED: &str = "profile.updated";
     pub const PROFILE_DELETED: &str = "profile.deleted";
@@ -508,7 +511,9 @@ pub struct FolderCurrent {
 /// edit, a continue, a resumed turn saved onto its reply, a spoken reply
 /// cut to what was heard or annotated with how it was spoken, a user
 /// message's retrieval stored, a call the reply waits on decided (or
-/// declined by a new message, or closed as not run). A reply still being
+/// declined by a new message, or because its reply left the line), an
+/// answer set aside or chosen (its `variants`), a message whose parent
+/// changed. Which messages the conversation reads as is `message.line`'s. A reply still being
 /// generated is in no event until it is saved: its tokens are the send
 /// stream's.
 ///
@@ -538,9 +543,11 @@ pub struct MessagesChanged {
 }
 
 /// `message.deleted`: messages of a thread were deleted (client-apps design
-/// §2.2): one by itself, every one after a point (an edit's resend, a
-/// regenerate), or a spoken reply nobody heard. Their attachments went with
-/// them. A thread deleted whole says so with `thread.deleted` alone.
+/// §2.2): a message with everything under it (a delete: what followed it
+/// and the answers kept aside below it), what was under a user message an
+/// edit resends, or a spoken reply nobody heard (alone: what entered after
+/// it hangs on its parent, as `message.updated`). Their attachments went
+/// with them. A thread deleted whole says so with `thread.deleted` alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -549,6 +556,29 @@ pub struct MessagesDeleted {
     /// The messages that went, ascending.
     pub message_ids: Vec<i64>,
     /// Who deleted them; `null` for the gateway's own.
+    pub by: Option<String>,
+}
+
+/// `message.line`: the thread's conversation as it reads now (its chosen
+/// line, `GET /chat/api/threads/{id}`'s `messages`) moved other than at its
+/// end — a regenerate set the earlier answer aside with what followed it, a
+/// switch (`POST …/variant`) brought another answer and its later turns
+/// back, a delete chose the deleted answer's sibling, a resend's cut brought
+/// task results kept aside back. Rendered at delivery: `message_ids` is the
+/// line as it is then, first to last. A client that keeps a thread's
+/// messages by id drops those not in it and fetches those it lacks (`GET
+/// /chat/api/threads/{id}`); the messages that changed in place come as
+/// `message.added` / `message.updated` beside it. A thread gone by then, or
+/// one without messages, is not delivered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageLine {
+    pub thread_id: i64,
+    /// The conversation's messages, first to last.
+    pub message_ids: Vec<i64>,
+    /// Who moved it: the regenerate's starter, the client that switched or
+    /// deleted.
     pub by: Option<String>,
 }
 
@@ -766,6 +796,7 @@ pub enum FeedEvent {
     MessageAdded(MessagesChanged),
     MessageUpdated(MessagesChanged),
     MessageDeleted(MessagesDeleted),
+    MessageLine(MessageLine),
     ProfileCreated(FeedProfile),
     ProfileUpdated(FeedProfile),
     ProfileDeleted(FeedProfile),
@@ -826,6 +857,7 @@ pub const EVENTS: &[&str] = &[
     event::MESSAGE_ADDED,
     event::MESSAGE_UPDATED,
     event::MESSAGE_DELETED,
+    event::MESSAGE_LINE,
     event::PROFILE_CREATED,
     event::PROFILE_UPDATED,
     event::PROFILE_DELETED,
@@ -892,6 +924,7 @@ impl FeedEvent {
             event::MESSAGE_ADDED => Self::MessageAdded(read(name, data)?),
             event::MESSAGE_UPDATED => Self::MessageUpdated(read(name, data)?),
             event::MESSAGE_DELETED => Self::MessageDeleted(read(name, data)?),
+            event::MESSAGE_LINE => Self::MessageLine(read(name, data)?),
             event::PROFILE_CREATED => Self::ProfileCreated(read(name, data)?),
             event::PROFILE_UPDATED => Self::ProfileUpdated(read(name, data)?),
             event::PROFILE_DELETED => Self::ProfileDeleted(read(name, data)?),
@@ -931,6 +964,7 @@ impl FeedEvent {
             Self::MessageAdded(_) => event::MESSAGE_ADDED,
             Self::MessageUpdated(_) => event::MESSAGE_UPDATED,
             Self::MessageDeleted(_) => event::MESSAGE_DELETED,
+            Self::MessageLine(_) => event::MESSAGE_LINE,
             Self::ProfileCreated(_) => event::PROFILE_CREATED,
             Self::ProfileUpdated(_) => event::PROFILE_UPDATED,
             Self::ProfileDeleted(_) => event::PROFILE_DELETED,

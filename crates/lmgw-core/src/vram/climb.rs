@@ -111,7 +111,8 @@ enum ClimbPermission {
 /// The owner's holds ([`LocalHold::origin`]) may make any climb, as before.
 /// A guest's is judged by [`background::climb_denied`]: its own model, its
 /// alias's primary, no owner waiting, and a rung that fits the VRAM free now
-/// with the running rung counted as freed. Denied, the climb is
+/// with the running rung counted as freed; a guest's claim that never
+/// restarts its model ([`background::Restart::No`]) never climbs it. Denied, the climb is
 /// [`Climbed::Denied`] and the gate answers — never a climb of the owner's
 /// ladder, never an eviction for a guest.
 async fn may_climb(
@@ -124,8 +125,15 @@ async fn may_climb(
         return ClimbPermission::Allowed;
     }
     match background::climb_denied(state, snap, hold, plan.needs, &plan.label_of(hold)).await {
-        None => ClimbPermission::Allowed,
         Some(why) => ClimbPermission::Denied(why),
+        // A guest's claim that never brings its model back (an alternate,
+        // a conversation title joining a loaded model) never reloads it on
+        // another rung either.
+        None if hold.restart() == background::Restart::No => ClimbPermission::Denied(format!(
+            "'{}' was joined only because it is loaded, and this request never reloads it",
+            hold.model_id()
+        )),
+        None => ClimbPermission::Allowed,
     }
 }
 
@@ -460,11 +468,20 @@ async fn climb_with(
 
     // 5. The start, in its own task: a trigger that goes away here does not
     // take the climb with it.
+    let generation = run.generation();
     let outcome = Box::pin(run.finish()).await;
     state.vram.cache_pids(state);
     broadcast(state);
     match outcome {
-        Ok(()) => Ok(Climbed::Done),
+        Ok(()) => {
+            // What the new rung's server said about its chat template
+            // (model-capabilities design §3.7), off the trigger's path.
+            let (state, model_id) = (state.clone(), target.model_id.clone());
+            tokio::spawn(async move {
+                crate::llama_facts::remember(&state, &model_id, Some(generation)).await;
+            });
+            Ok(Climbed::Done)
+        }
         Err(RuntimeError::Aborted { .. }) => Err(stopped_while_climbing(&target, &plan)),
         Err(e) => {
             tracing::warn!(
@@ -1211,6 +1228,7 @@ impl VramScheduler {
             if !super::place::others_hold_on(&l, target, &on) && free >= plan.real {
                 if let Some(note) = self.growth_let_go(
                     target,
+                    &on,
                     plan.bytes,
                     (
                         plan.needs - plan.bytes,

@@ -145,6 +145,10 @@ pub struct World {
     /// How long every container takes to answer a chat request — a model
     /// call still running while a test does something else.
     pub chat_delay: Duration,
+    /// How long a [`Self::thinking`] model's container takes to answer a
+    /// streamed chat request — a turn still streaming while a test changes
+    /// something under it.
+    pub stream_delay: Duration,
     /// The model of every clause an audio container synthesized, in order.
     pub speeches: Vec<String>,
     /// And the body each was sent with.
@@ -600,7 +604,9 @@ async fn container(world: Arc<Mutex<World>>) -> MockServer {
                     "data: [DONE]\n\n".to_string(),
                 ]
                 .concat();
-                return ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
+                return ResponseTemplate::new(200)
+                    .set_body_raw(sse, "text/event-stream")
+                    .set_delay(w.stream_delay);
             }
             w.chats.push(model.clone());
             ResponseTemplate::new(200)

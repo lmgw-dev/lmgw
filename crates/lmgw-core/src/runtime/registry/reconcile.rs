@@ -199,7 +199,7 @@ impl Registry {
     /// Changing them takes effect through the explicit apply path (§3.6: stop
     /// + start), not through adoption.
     pub async fn reconcile(
-        &self,
+        self: &Arc<Self>,
         container_prefix: &str,
         candidates: &[AcquireSpec<'_>],
     ) -> ReconcileReport {
@@ -220,32 +220,20 @@ impl Registry {
                     .push("podman ps returned a container with no name".into());
                 continue;
             };
-            // A benchmark run's container (benchmark design §3.4) carries this
-            // instance's label and a chat model's, but it is no registry entry:
-            // adopting it would hand a run's container to the reaper, and
-            // removing it here would cut a run short. The boot sweep
-            // (`bench::boot_sweep`) is what collects a leftover one.
-            if row.labels.contains_key(crate::bench::BENCH_LABEL) {
-                continue;
-            }
-            // An agent's container (container-runtime §6.1) carries this
-            // instance's label too, and is no model's either: adoption would
-            // fail on its missing `lmgw.class` and the container would be
-            // force-removed — a service an early App-tab request started
-            // while this `podman ps` was on its way, or an exited one whose
-            // logs a 503 quotes. The agents' own reconcile
-            // (`agents::container`) is what collects their leftovers.
-            if row
-                .labels
-                .get(crate::agents::container::LABEL_KIND)
-                .map(String::as_str)
-                == Some(crate::agents::container::KIND_AGENT)
-            {
+            // A benchmark run's, an agent's or an MCP server's container
+            // carries this instance's label too, and is no model's: left to
+            // its owner (`unheld::not_a_model`).
+            if super::unheld::not_a_model(&row.labels) {
                 continue;
             }
             match self.adopt(container_prefix, candidates, &row, &name).await {
-                Ok(_) => {
+                Ok(inserted) => {
                     tracing::info!(container = %name, "adopted running container");
+                    // Watched once: a key that was the registry's already has
+                    // its watch from its own start.
+                    if inserted {
+                        self.watch_exit_of(&name, None);
+                    }
                     report.adopted.push(name);
                 }
                 Err(Refused { why: reason, .. }) => {
@@ -403,6 +391,10 @@ impl Registry {
                     props,
                     ubatch_advisory: llama_props::ubatch_advisory(runtime, spec.models_dir).await,
                     decision_route,
+                    // What its chat template was when it started is not
+                    // known (lmgw was not there): nothing it says about it
+                    // is remembered (model-capabilities design §3.7).
+                    template_key: None,
                 })
             }
             _ => None,

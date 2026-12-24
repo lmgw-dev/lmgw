@@ -297,7 +297,7 @@ pub async fn run_open(
     let open: OpenBody = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) if body.is_empty() => OpenBody::default(),
-        Err(e) => return bad_request("bad_request", format!("run body: {e}")),
+        Err(e) => return bad_request("bad_request", format!("The run body does not read: {e}")),
     };
     let phase = match open.phase.as_deref() {
         None | Some("run") => batch::Phase::Run,
@@ -305,7 +305,9 @@ pub async fn run_open(
         Some(other) => {
             return bad_request(
                 "bad_request",
-                format!("phase '{other}': a ledger run is opened for 'run' or 'apply'"),
+                format!(
+                    "The phase '{other}' opens no ledger run: one is opened for 'run' or 'apply'"
+                ),
             )
         }
     };
@@ -393,7 +395,7 @@ pub async fn run_events(
     let Ok(text) = std::str::from_utf8(&body) else {
         return bad_request(
             "invalid_utf8",
-            "the event body is not valid UTF-8; ledger events are JSON, which is".to_string()
+            "The event body is not valid UTF-8; ledger events are JSON, which is".to_string()
                 + " UTF-8 by definition",
         );
     };
@@ -435,7 +437,7 @@ pub async fn run_close(
         return bad_request(
             "bad_request",
             format!(
-                "status '{raw}': a run closes {}",
+                "The status '{raw}' closes no run: a run closes {}",
                 ledger::CloseStatus::names()
             ),
         );
@@ -528,9 +530,9 @@ fn token_scope_advisory(agent: &Agent, auth_enabled: bool) -> Option<dto::AgentW
         code: "token_scope_advisory".to_string(),
         // Verbatim from §3.10, and the page renders it as it stands: the
         // sentence is the server's, so there is one place it is written.
-        message: "Require API key is off, so this token's model scope, tool allow-list and \
-                  budget bind only a container that presents it; switch it on under Settings → \
-                  Network & access to make them binding"
+        message: "\"Require a client key on /v1\" is off, so this agent key's model scope, \
+                  tool allow-list and budget bind only a container that presents it; switch it \
+                  on under Settings → Network & access to make them binding"
             .to_string(),
         blocks_start: false,
     })
@@ -1245,7 +1247,7 @@ pub(crate) async fn detail_inner(
     let row = store::get_agent(&state.db, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no agent with id '{id}'"))?;
+        .ok_or_else(|| format!("No agent with id '{id}'"))?;
     let agent = match Agent::from_row(row.clone()) {
         Ok(a) => a,
         Err(e) => {
@@ -1715,7 +1717,7 @@ pub async fn import(
 ) -> Response {
     let text = match std::str::from_utf8(&body) {
         Ok(t) => t,
-        Err(e) => return super::api::ops_result(Err(format!("the file is not UTF-8: {e}"))),
+        Err(e) => return super::api::ops_result(Err(format!("The file is not UTF-8: {e}"))),
     };
     match import_inner(&st, text, truthy(&q.replace), truthy(&q.validate_only)).await {
         Ok(report) => Json(report).into_response(),
@@ -1731,6 +1733,7 @@ pub async fn import(
 fn mount_refusal(r: mounts::Refusal) -> ApiRefusal {
     ApiRefusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code: r.code,
         message: r.message,
     }
@@ -1748,6 +1751,7 @@ fn origin_refusal(state: &SharedState, m: &manifest::Manifest) -> Option<ApiRefu
     let settings = &state.snapshot().settings;
     let coded = |code: &'static str, message: String| ApiRefusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code,
         message,
     };
@@ -1859,7 +1863,7 @@ async fn import_now(
     if let (Some(row), Some(device)) = (&existing, by_device) {
         if row.created_by_key != Some(device) {
             return Err(format!(
-                "an agent with id '{}' already exists and this device did not create it, so it \
+                "An agent with id '{}' already exists and this device did not create it, so it \
                  may not replace it; pick another id",
                 m.id
             )
@@ -1877,7 +1881,7 @@ async fn import_now(
             ""
         };
         return Err(format!(
-            "an agent with id '{}' already exists{what}; pass replace=1 to overwrite it (its \
+            "An agent with id '{}' already exists{what}; pass replace=1 to overwrite it (its \
              stored config is kept)",
             m.id
         )
@@ -1901,6 +1905,7 @@ async fn import_now(
         mounts::check_values(&m.id, &m, values, &ctx, mounts::Moment::Store).map_err(|r| {
             ApiRefusal {
                 status: StatusCode::BAD_REQUEST,
+                field: None,
                 code: r.code,
                 message: format!(
                     "this file carries a config_values entry naming a folder this gateway will \
@@ -2130,7 +2135,7 @@ fn arg_str<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
 fn need_id(args: &Args) -> Result<String, String> {
     match arg_str(args, "id") {
         Some(id) if !id.is_empty() => Ok(id.to_string()),
-        _ => Err("pass id".to_string()),
+        _ => Err("An id is needed".to_string()),
     }
 }
 
@@ -2138,13 +2143,13 @@ async fn load_agent(state: &SharedState, id: &str) -> Result<Agent, String> {
     let row = store::get_agent(&state.db, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no agent with id '{id}'"))?;
+        .ok_or_else(|| format!("No agent with id '{id}'"))?;
     Agent::from_row(row)
 }
 
 /// `no agent with id …` is a 404; everything else is the plane's usual 400.
 fn not_found_or_bad_request(id: &str, e: String) -> Response {
-    if e == format!("no agent with id '{id}'") {
+    if e == format!("No agent with id '{id}'") {
         return (
             StatusCode::NOT_FOUND,
             Json(dto::ApiError {
@@ -2216,7 +2221,7 @@ async fn op_now(state: &SharedState, name: &str, args: Args) -> Result<Value, Ap
             "agent_service_stop" => to_json(agent_service_stop(state, &need_id(&args)?).await),
             "agent_service_log" => to_json(agent_service_log(state, &args).await),
             "agents_restore" => to_json(seed::restore(state).await),
-            other => Err(format!("unknown op '{other}'")),
+            other => Err(format!("Unknown op '{other}'")),
         }?)
     }
     .await?;
@@ -2262,7 +2267,7 @@ fn values_arg(args: &Args) -> Result<Map<String, Value>, String> {
     match args.get("values") {
         None | Some(Value::Null) => Ok(Map::new()),
         Some(Value::Object(m)) => Ok(m.clone()),
-        Some(_) => Err("values must be an object".to_string()),
+        Some(_) => Err("The values must be an object".to_string()),
     }
 }
 
@@ -2278,8 +2283,8 @@ pub(crate) fn manifest_arg(v: Option<&Value>) -> Result<(String, Option<String>)
                     .to_string(),
             ),
         )),
-        Some(_) => Err("manifest must be a JSON object or a JSON string".to_string()),
-        None => Err("pass manifest".to_string()),
+        Some(_) => Err("The manifest must be a JSON object or a JSON string".to_string()),
+        None => Err("Pass manifest".to_string()),
     }
 }
 
@@ -2352,7 +2357,7 @@ pub(crate) async fn agent_install_as(
         .to_string();
     if image.is_empty() {
         return Err(
-            "pass image — an agent package is an OCI image carrying its manifest at \
+            "Pass image — an agent package is an OCI image carrying its manifest at \
                     /lmgw/agent.json"
                 .to_string(),
         );
@@ -2360,7 +2365,7 @@ pub(crate) async fn agent_install_as(
     let pull = match arg_str(args, "pull") {
         None => manifest::PullPolicy::default(),
         Some(s) => manifest::PullPolicy::parse(s).ok_or_else(|| {
-            format!("pull is 'never', 'missing' or 'always'; got '{s}'. The default is 'never'.")
+            format!("The pull policy is 'never', 'missing' or 'always'; got '{s}'. The default is 'never'.")
         })?,
     };
     let replace = args
@@ -2615,7 +2620,7 @@ async fn agent_reimport(state: &SharedState, id: &str) -> Result<dto::AgentReimp
     let incoming = manifest::load(&text)?;
     if incoming.id != agent.row.id {
         return Err(format!(
-            "the image '{image}' carries the agent '{}', not '{id}'; re-importing it here would \
+            "The image '{image}' carries the agent '{}', not '{id}'; re-importing it here would \
              rename this row. Install it as its own agent with agent_install instead.",
             incoming.id
         ));
@@ -2695,7 +2700,7 @@ async fn agent_dev_url_set(
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
         Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err("url must be a string, or null to clear it".to_string()),
+        Some(_) => return Err("The URL must be a string, or null to clear it".to_string()),
     };
     if agents::service::service_of(&agent).is_none() {
         return Err(format!(
@@ -2739,8 +2744,8 @@ async fn agent_config_set(
     let id = need_id(args)?;
     let incoming = match args.get("values") {
         Some(Value::Object(m)) => m.clone(),
-        Some(_) => return Err("values must be an object".to_string().into()),
-        None => return Err("pass values".to_string().into()),
+        Some(_) => return Err("The values must be an object".to_string().into()),
+        None => return Err("Pass values".to_string().into()),
     };
     let clear: Vec<String> = match args.get("clear") {
         None | Some(Value::Null) => Vec::new(),
@@ -2750,13 +2755,20 @@ async fn agent_config_set(
                 match item.as_str() {
                     Some(s) => out.push(s.to_string()),
                     None => {
-                        return Err(format!("clear names {item}, which is not a field name").into())
+                        return Err(format!(
+                            "The clear list names {item}, which is not a field name"
+                        )
+                        .into())
                     }
                 }
             }
             out
         }
-        Some(_) => return Err("clear must be an array of field names".to_string().into()),
+        Some(_) => {
+            return Err("The clear list must be an array of field names"
+                .to_string()
+                .into())
+        }
     };
     let agent = load_agent(state, &id).await?;
     let fields = agent.manifest.fields().map_err(|e| e.join("; "))?;
@@ -2865,12 +2877,12 @@ async fn agent_enable(state: &SharedState, args: &Args) -> Result<dto::AgentEnab
     let enabled = args
         .get("enabled")
         .and_then(Value::as_bool)
-        .ok_or("pass enabled: true or false")?;
+        .ok_or("Pass enabled: true or false")?;
     let n = store::set_agent_enabled(&state.db, &id, enabled)
         .await
         .map_err(|e| e.to_string())?;
     if n == 0 {
-        return Err(format!("no agent with id '{id}'"));
+        return Err(format!("No agent with id '{id}'"));
     }
     // Disable is the kill switch (§3.1): the agent's token stops authenticating
     // anywhere, which is one `UPDATE` because `verify_api_key` already filters
@@ -2950,7 +2962,7 @@ async fn delete_agent_now(
                  was deleted"
             )
         } else {
-            format!("no agent with id '{id}'")
+            format!("No agent with id '{id}'")
         });
     }
     // `ON DELETE` is manual (§3.1): the agent's credential goes with it, and
@@ -2985,7 +2997,7 @@ async fn agent_duplicate(
     let id = need_id(args)?;
     let new_id = arg_str(args, "new_id")
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "pass new_id".to_string())?
+        .ok_or_else(|| "Pass new_id".to_string())?
         .to_string();
     manifest::validate_id(&new_id)?;
     if store::get_agent(&state.db, &new_id)
@@ -2993,7 +3005,7 @@ async fn agent_duplicate(
         .map_err(|e| e.to_string())?
         .is_some()
     {
-        return Err(format!("an agent with id '{new_id}' already exists").into());
+        return Err(format!("An agent with id '{new_id}' already exists").into());
     }
     let agent = load_agent(state, &id).await?;
     let mut m = agent.manifest.clone();
@@ -3021,6 +3033,7 @@ async fn agent_duplicate(
         mounts::check_values(&new_id, &m, &config, &ctx, mounts::Moment::Store).map_err(|r| {
             ApiRefusal {
                 status: StatusCode::BAD_REQUEST,
+                field: None,
                 code: r.code,
                 message: format!(
                     "'{id}' cannot be copied as it stands — {}. Clear or re-point the field on \
@@ -3149,19 +3162,19 @@ pub(crate) async fn agent_run_as(
     let id = need_id(args)?;
     let phase = match arg_str(args, "phase") {
         Some(p) => batch::Phase::parse(p)
-            .ok_or_else(|| format!("unknown phase '{p}' (expected {})", batch::Phase::names()))?,
-        None => return Err(format!("pass phase: {}", batch::Phase::names())),
+            .ok_or_else(|| format!("Unknown phase '{p}' (expected {})", batch::Phase::names()))?,
+        None => return Err(format!("Pass phase: {}", batch::Phase::names())),
     };
     let rows: Vec<batch::Row> = match args.get("rows") {
         None | Some(Value::Null) => Vec::new(),
         Some(v) => serde_json::from_value(v.clone())
-            .map_err(|e| format!("rows are not review rows from a finished run: {e}"))?,
+            .map_err(|e| format!("Rows are not review rows from a finished run: {e}"))?,
     };
     let base_job = match args.get("base_job") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_i64()
-                .ok_or("base_job must be the job id of a finished run")?,
+                .ok_or("The base job must be the job id of a finished run")?,
         ),
     };
     // Read before starting, so a misspelled id is a 400 rather than a job row
@@ -3304,7 +3317,7 @@ async fn agent_token_rotate(
     // working a moment ago and can now only fail. Leaving it up would trade a
     // visible restart for an invisible 401 on its next gateway call. The next
     // request to the agent's origin starts it again with the new token.
-    let service_stopped = agents::service::stop(state, id, "the agent's token was rotated").await;
+    let service_stopped = agents::service::stop(state, id, "the agent's key was rotated").await;
     let scope = token::derive_scope(&agent);
     // A rotation that could not re-derive the scope still rotated: the token is
     // the live one, and `scope_warning` says what did not happen.
@@ -3345,7 +3358,9 @@ async fn agent_service_log(
         None | Some(Value::Null) => agents::service::LOG_EXCERPT_LINES,
         Some(v) => match v.as_i64() {
             Some(n) if n >= 0 => n as usize,
-            _ => return Err("lines must be a whole number; 0 is the whole log".to_string()),
+            _ => {
+                return Err("The line count must be a whole number; 0 is the whole log".to_string())
+            }
         },
     };
     let Some(live) = state.agent_services.get(&id) else {

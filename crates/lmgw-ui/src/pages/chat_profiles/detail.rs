@@ -8,7 +8,7 @@ use lmgw_ui_kit::profiles::ProfileEditor;
 
 use super::{Page, Sel};
 use crate::widgets::nav_split::{track_scroll, DetailHead, SaveKey};
-use crate::widgets::{ActionRow, Ico, Icon, InfoRow, PrefGroup};
+use crate::widgets::{ActionRow, Ico, Icon, InfoRow, Loading, MenuItem, PrefGroup, StatusPage};
 
 #[component]
 pub(super) fn DetailPane(
@@ -32,7 +32,7 @@ pub(super) fn DetailPane(
             return view! { <Gone narrow=narrow back=back/> }.into_any();
         }
         match s {
-            None => view! { <StatusPage page=page narrow=narrow back=back/> }.into_any(),
+            None => view! { <Summary page=page narrow=narrow back=back/> }.into_any(),
             Some(Sel::New) => {
                 view! { <ProfileDetail page=page id=None narrow=narrow back=back/> }.into_any()
             }
@@ -54,7 +54,7 @@ fn deleted_words(name: &str, d: &ProfileDeleted) -> String {
     if d.threads_cleared > 0 {
         cleared.push(format!(
             "{} now use none",
-            crate::fmt::count_of(d.threads_cleared as usize, "threads")
+            crate::fmt::count_of(d.threads_cleared as usize, "conversations")
         ));
     }
     if !d.folders_cleared.is_empty() {
@@ -66,7 +66,7 @@ fn deleted_words(name: &str, d: &ProfileDeleted) -> String {
         cleared.push(format!("{} no longer name it", names.join(", ")));
     }
     if d.default_cleared {
-        cleared.push("new threads start with none".to_string());
+        cleared.push("new conversations start with none".to_string());
     }
     if cleared.is_empty() {
         format!("Deleted '{name}'")
@@ -115,7 +115,8 @@ fn ProfileDetail(
         let (name, new_id) = (p.name.clone(), p.id);
         page.stored(p);
         if id.is_none() {
-            page.toasts.ok(format!("Created '{name}'"));
+            page.toasts
+                .ok_for("Saving the profile", format!("Created '{name}'"));
             // The form is clean (the editor took the stored row): move to
             // its row without asking.
             page.nav.go_unasked(
@@ -127,13 +128,15 @@ fn ProfileDetail(
                 true,
             );
         } else {
-            page.toasts.ok(format!("Saved '{name}'"));
+            page.toasts
+                .ok_for("Saving the profile", format!("Saved '{name}'"));
         }
     });
     let on_reset = Callback::new(move |p: Profile| {
         let name = p.name.clone();
         page.stored(p);
-        page.toasts.ok(format!("Reset '{name}'"));
+        page.toasts
+            .ok_for("Resetting the profile", format!("Reset '{name}'"));
     });
     let on_discard_new = Callback::new(move |()| {
         let before = page.before_new.get_value();
@@ -144,17 +147,64 @@ fn ProfileDetail(
         page.nav
             .go_unasked(&format!("{to}{}", page.nav.kept(super::LIST_KEYS)), true);
     });
+    // The delete question, opened from the header's menu or the editor's
+    // own row. Its plan is made as it opens, before the request, from the
+    // list as it shows the rows then; a "Keep it" drops it.
+    let delete_open = RwSignal::new(false);
+    let plan = StoredValue::new_local(None::<Box<dyn FnOnce()>>);
+    Effect::new(move |_| {
+        let open = delete_open.get();
+        let next = match (open, page.list_nav.get_value(), id) {
+            (true, Some(n), Some(id)) => {
+                let d = n.before_delete(&Sel::Row(id).path());
+                let q = page.nav.kept(super::LIST_KEYS);
+                Some(Box::new(move || {
+                    d.finish(page.nav, true, |next| {
+                        format!("{}{q}", next.map_or(super::BASE, String::as_str))
+                    })
+                }) as Box<dyn FnOnce()>)
+            }
+            _ => None,
+        };
+        plan.set_value(next);
+    });
+    // Deleted: its neighbour in the list is selected, the status page after
+    // the only one.
     let on_deleted = Callback::new(move |d: ProfileDeleted| {
         let name = row.get_untracked().map(|p| p.name).unwrap_or_default();
-        page.toasts.ok(deleted_words(&name, &d));
+        page.toasts
+            .ok_for("Deleting the profile", deleted_words(&name, &d));
+        match plan.try_update_value(Option::take).flatten() {
+            Some(go) => go(),
+            None => page.nav.go_unasked(&page.base_href(), true),
+        }
         page.load();
-        page.nav.go_unasked(&page.base_href(), true);
+    });
+    // The header's menu: Delete…, on a saved profile.
+    let more = Signal::derive(move || {
+        if row.with(Option::is_none) {
+            return Vec::new();
+        }
+        vec![
+            MenuItem::new("Delete profile…", move || delete_open.set(true))
+                .destructive()
+                .title("Asks first; the conversations and folders that use it use none"),
+        ]
     });
     view! {
-        <DetailHead narrow=narrow back=back title=title scrolled=scrolled/>
+        <DetailHead
+            narrow=narrow
+            back=back
+            title=title
+            scrolled=scrolled
+            more=more
+        />
         <div class="detail-scroll mdetail-scroll" tabindex="-1" on:scroll=move |ev| track_scroll(&ev, scrolled)>
             <div class="detail-flow single">
-                <Show when=move || loaded.get() fallback=|| view! { <div class="mdetail-empty">"Loading…"</div> }>
+                <Show
+                    when=move || loaded.get()
+                    fallback=move || view! { <Loading what="the profile list" retry=Callback::new(move |()| page.load())/> }
+                >
                     <ProfileEditor
                         profile=row.get_untracked()
                         thread_id=page.thread
@@ -166,6 +216,7 @@ fn ProfileDetail(
                         on_reset=on_reset
                         on_deleted=on_deleted
                         on_discard_new=on_discard_new
+                        delete_open=delete_open
                         install_save=Callback::new(SaveKey::install)
                         install_toast=Callback::new(move |t: Option<ViewFn>| toast.set(t))
                     />
@@ -178,7 +229,7 @@ fn ProfileDetail(
 
 /// Nothing selected: what the list holds, and the way to add one.
 #[component]
-fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
+fn Summary(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
     let scrolled = RwSignal::new(false);
     let count = move || {
         page.list
@@ -223,7 +274,7 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                         <Icon ico=Ico::Chat/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Chat profiles"</h1>
+                        <h2>"Chat profiles"</h2>
                         <div class="sub">
                             "How a chat's model talks, in text and in voice. Pick one in the list, or add one."
                         </div>
@@ -232,7 +283,7 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                 <PrefGroup title="In the list">
                     <InfoRow title="Profiles" value=move || dash_or(count())/>
                     <ActionRow
-                        title="Default for new threads"
+                        title="Default for new conversations"
                         sub="Set in Settings, under Chat"
                         chevron=true
                         on_click=Callback::new(move |()| {
@@ -241,7 +292,7 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                     >
                         <span class="prow-value pf-nowrap">{default_name}</span>
                     </ActionRow>
-                    <InfoRow title="Used by threads" value=move || dash_or(threads())/>
+                    <InfoRow title="Used by conversations" value=move || dash_or(threads())/>
                 </PrefGroup>
                 <PrefGroup title="Add">
                     <ActionRow
@@ -264,18 +315,18 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                     .map(|t| {
                         let to = format!("/chat?t={t}");
                         view! {
-                            <PrefGroup title="Opened from a thread">
+                            <PrefGroup title="Opened from a conversation">
                                 <InfoRow
                                     title="Preview, Test and Speak"
                                     value=move || {
                                         match page.test_model.get() {
-                                            Some(m) => format!("Assemble as thread {t} would, on its model {m}"),
-                                            None => format!("Assemble as thread {t} would"),
+                                            Some(m) => format!("Assemble as conversation {t} would, on its model {m}"),
+                                            None => format!("Assemble as conversation {t} would"),
                                         }
                                     }
                                 />
                                 <ActionRow
-                                    title="Back to the thread"
+                                    title="Back to the conversation"
                                     chevron=true
                                     on_click=Callback::new(move |()| {
                                         page.nav.go(&to, false);
@@ -297,12 +348,15 @@ fn Gone(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
         <DetailHead narrow=narrow back=back title="Not here" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll">
             <div class="detail-flow single">
-                <div class="mdetail-empty">
-                    <p>"This profile is not in the gateway: it was deleted, or the link names one that never was."</p>
+                <StatusPage
+                    icon=Ico::Chat
+                    title="Profile not found"
+                    text="This profile is not in the gateway: it was deleted, or the link names one that never was."
+                >
                     <button type="button" class="btn" on:click=move |_| back.run(())>
                         "Back to the list"
                     </button>
-                </div>
+                </StatusPage>
             </div>
         </div>
     }
@@ -330,7 +384,7 @@ mod tests {
         };
         assert_eq!(
             deleted_words("Concise", &d),
-            "Deleted 'Concise': 2 threads now use none, 'Assistant' no longer name it, new threads start with none"
+            "Deleted 'Concise': 2 conversations now use none, 'Assistant' no longer name it, new conversations start with none"
         );
     }
 }

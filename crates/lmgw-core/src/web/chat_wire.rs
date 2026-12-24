@@ -26,7 +26,7 @@ use crate::store::{self, ChatFolderListed, ChatThread};
 
 mod messages;
 pub(crate) use messages::{
-    attachment, input_path, message, message_context, message_voice, timing_of,
+    attachment, input_path, message, message_context, message_voice, timing_of, with_variants,
 };
 
 #[cfg(test)]
@@ -139,6 +139,9 @@ pub(crate) fn thread_row(
         reasoning_effort,
         reasoning_budget,
         agent_id,
+        // Where the title came from is the server's to know (the model
+        // titles only a derived one): not on the wire.
+        title_source: _,
         pinned,
         archived_at,
         folder_id,

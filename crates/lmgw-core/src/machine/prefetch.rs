@@ -18,11 +18,12 @@
 //!   `nmcli -t -f GENERAL.METERED device show <device>` within the load
 //!   timeout) — "yes", guessed or not, skips the whole pre-fetch with a log
 //!   line saying so; anything it cannot tell counts as not metered, and the
-//!   log says why. A switch to turn the pre-fetch off is not built yet. In
-//!   the server image the probe is not run at all (headless server design
-//!   §7): the image has no NetworkManager and the container's routes are
-//!   not the host's, so whether the connection is metered is not known, the
-//!   pre-fetch goes ahead, and the first turn to `ready` logs that once.
+//!   log says why. A switch of its own is not built yet (it goes off only
+//!   with every automatic download, below). In the server image the probe
+//!   is not run at all (headless server design §7): the image has no
+//!   NetworkManager and the container's routes are not the host's, so
+//!   whether the connection is metered is not known, the pre-fetch goes
+//!   ahead, and the first turn to `ready` logs that once.
 //! - **How:** each image is asked of podman (`podman image exists`, bounded
 //!   as a model download asks it, `web::hf::engine::within`); one that is
 //!   there is left alone, one podman cannot say anything about is left
@@ -32,6 +33,10 @@
 //!   `localhost/` build is never pulled (`pull::begin` refuses it, and the
 //!   log says why). Nothing waits for a pull and nothing is started:
 //!   pulling an image is not loading a model (the 2026-10-13 ruling).
+//! - **Off with every automatic download** (`LMGW_AUTO_PULL=off`,
+//!   [`crate::state::auto_pull`], which a dev copy and a dev instance set):
+//!   nothing is asked of podman or NetworkManager and nothing is fetched;
+//!   the boot log said so once.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -58,6 +63,9 @@ pub enum Prefetched {
     /// Nothing was fetched: the connection is metered (the device, and what
     /// NetworkManager says).
     Metered { how: String },
+    /// Nothing was fetched: lmgw downloads no image by itself here
+    /// (`LMGW_AUTO_PULL=off`).
+    Off,
 }
 
 /// NetworkManager's command line, where Fedora installs it.
@@ -186,6 +194,14 @@ pub async fn connection_metered(state: &SharedState) -> Metered {
 /// (module doc), and say what was done about each image that was not here
 /// — or that nothing was fetched on a metered connection.
 pub(super) async fn run(state: &SharedState) -> Vec<Prefetched> {
+    if !state.auto_pull() {
+        tracing::debug!(
+            "the machine check is ready; the engine pre-fetch is off with every automatic image \
+             download ({}=off)",
+            crate::state::auto_pull::ENV
+        );
+        return vec![Prefetched::Off];
+    }
     if state.deployment().is_container() {
         if !state.machine.metered_said.swap(true, Ordering::SeqCst) {
             tracing::info!(

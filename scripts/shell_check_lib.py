@@ -264,7 +264,10 @@ class Inspector:
     page target, messages wrapped in Target.sendMessageToTarget."""
 
     def __init__(self, addr, gateway):
-        import websocket  # websocket-client
+        try:
+            import websocket  # websocket-client
+        except ImportError:
+            import ws_mini as websocket  # the standard-library client beside this file
         self.ws_mod = websocket
 
         def page_socket():

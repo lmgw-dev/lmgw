@@ -34,9 +34,30 @@ const BYPASSES: &[(&str, &str)] = &[
 
 /// Known exceptions: (file, the use as written, why). A use is excused when
 /// its line holds the text named here, which holds the pattern it matched.
-/// None since WP3b: the realtime socket's URL and the session are the
-/// host's.
-const ALLOWED: &[(&str, &str, &str)] = &[];
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "chat/pending.rs",
+        "w.fetch_with_str_and_init(&url, &init)",
+        UNLOAD_DISCARD,
+    ),
+    (
+        "chat/pending.rs",
+        "let init = web_sys::RequestInit::new();",
+        UNLOAD_DISCARD,
+    ),
+    (
+        "chat/pending.rs",
+        "let _ = w.location().reload();",
+        "a page the browser kept for Back, whose new conversations were thrown away as it went, \
+         loads afresh when it shows again; it reads and writes no address",
+    ),
+];
+
+/// Why `chat/pending.rs` sends a request of its own.
+const UNLOAD_DISCARD: &str =
+    "a page that goes throws its unsent new conversations away with a keepalive request, which \
+     no transport can send after the page is gone; it goes only to the URL the host's own \
+     transport names as its link (`Http::link`), and a transport without links sends none";
 
 /// Whether `code` in file `rel` is an excused use of `pat`.
 fn excused(rel: &str, pat: &str, code: &str) -> bool {
@@ -125,10 +146,25 @@ fn every_allowed_exception_is_still_there() {
 
 #[test]
 fn an_exception_excuses_only_its_own_use() {
-    // Nothing is excused while the list is empty, whatever the line holds.
+    // Another file's use, or another use in the excused file, is not excused.
     assert!(!excused(
         "chat.rs",
         ".location()",
         "let l = window().location();"
+    ));
+    assert!(!excused(
+        "chat.rs",
+        "fetch_with",
+        "let _ = w.fetch_with_str_and_init(&url, &init);"
+    ));
+    assert!(!excused(
+        "chat/pending.rs",
+        "fetch_with",
+        "w.fetch_with_str(&url);"
+    ));
+    assert!(excused(
+        "chat/pending.rs",
+        "fetch_with",
+        "let _ = w.fetch_with_str_and_init(&url, &init);"
     ));
 }

@@ -93,13 +93,13 @@ pub(super) fn ExportMenu(
     view! {
         <span class="export-menu">
             {if icon {
-                view! { <RowMenu items=items title="Download this chat" icon=Ico::Download/> }
+                view! { <RowMenu items=items title="Download this conversation" icon=Ico::Download/> }
                     .into_any()
             } else {
                 view! {
                     <RowMenu
                         items=items
-                        title="Download this chat"
+                        title="Download this conversation"
                         label=Signal::derive(|| "Export".to_string())
                         chevron=true
                     />
@@ -126,7 +126,7 @@ pub(super) fn ExportAll(open: RwSignal<bool>) -> impl IntoView {
         open.set(false);
     };
     view! {
-        <Modal open=open title="Export all chats">
+        <Modal open=open title="Export all conversations">
             <div class="field">
                 <label>"Format"</label>
                 <Select
@@ -140,7 +140,7 @@ pub(super) fn ExportAll(open: RwSignal<bool>) -> impl IntoView {
                 />
             </div>
             <div class="field">
-                <label>"Which chats"</label>
+                <label>"Which conversations"</label>
                 <Select
                     value=archived
                     options=Signal::derive(|| {
@@ -153,7 +153,7 @@ pub(super) fn ExportAll(open: RwSignal<bool>) -> impl IntoView {
                 />
             </div>
             <p class="muted">
-                "One file per thread in a .zip, folders as directories. Temporary chats are not included: export one from its own banner."
+                "One file per conversation in a .zip, folders as directories. Temporary conversations are not included: export one from its own banner."
             </p>
             <ModalFooter>
                 <button class="btn ghost" on:click=move |_| open.set(false)>

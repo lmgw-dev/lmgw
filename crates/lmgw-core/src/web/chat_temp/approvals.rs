@@ -9,12 +9,13 @@ use crate::store::{
     Decider, Verdict,
 };
 
-/// Decline what the last reply of `messages` still waits on, as `by`
-/// moving on (as a stored thread's new message does).
-pub(super) fn decline_on_message(messages: &mut [ChatMessageRow], by: &Decider) {
-    let Some(last) = messages.last_mut().filter(|m| m.role == "assistant") else {
+/// Decline what `last`, the last message of the chosen line, still waits
+/// on when it is a reply, as `by` moving on (as a stored thread's new
+/// message does).
+pub(super) fn decline_on_message(last: &mut ChatMessageRow, by: &Decider) {
+    if last.role != "assistant" {
         return;
-    };
+    }
     let Some(pending) = last.pending_approvals.as_mut() else {
         return;
     };
@@ -59,9 +60,9 @@ impl TempChats {
             let message_id = row.id;
             let mut pending = row.pending_approvals.clone().unwrap_or_default();
             let decided = pending.decide(verdicts, by)?;
-            // Only the thread's last message can be resumed (as a stored
-            // thread's claim checks in its write).
-            if t.messages.last().map(|m| m.id) != Some(message_id) {
+            // Only the last message of the thread's chosen line can be
+            // resumed (as a stored thread's claim checks in its write).
+            if t.line_end() != Some(message_id) {
                 return Err(ApprovalRefusal::MovedOn);
             }
             if let Some(row) = t.messages.iter_mut().find(|m| m.id == message_id) {
@@ -125,6 +126,10 @@ impl TempChats {
             // (`chat_turn::resume::Prior::merged`).
             row.notices = r.notices.clone();
             row.pending_approvals = r.pending_approvals.clone();
+            row.end = r.end;
+            row.error = r.error.clone();
+            row.error_code = r.error_code.clone();
+            row.error_facts = r.error_facts.clone();
             t.touch();
             true
         })

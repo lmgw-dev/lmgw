@@ -830,8 +830,11 @@ labels or in messages; a download never starts a model (2026-10-13).
   skipped: metered connection (<device>: <what it said>)", and each model's first start
   downloads its engine; no default route, no `nmcli`, an error or anything but yes or no counts
   as not metered, and the log says why. Why nmcli and not D-Bus: it reads through the check's
-  `Facts` seam, so a test states it and nothing reaches the system bus; on an unmetered wired connection it says "no (guessed)". A switch to turn the pre-fetch off is not built
-  yet.
+  `Facts` seam, so a test states it and nothing reaches the system bus; on an unmetered wired connection it says "no (guessed)". A switch of the pre-fetch's own is not
+  built yet; it goes off with every image download lmgw begins by itself under `LMGW_AUTO_PULL=off`
+  (`state/auto_pull.rs`: the pre-fetch, the engine a model download fetches, a start's missing
+  engine; the Engines page's Pull still runs), which `scripts/dev-copy.sh` and
+  `scripts/dev-instance.sh` set for every dev instance, and the boot log says so once.
 - **D105 — The tray's item shows only after a `ready` seen since lmgw started.** §2.4 says "from
   `ready` to anything else", and that is built as written: a computer whose first verdict in this
   run is not `ready` (a card that never worked, a driver update that wants a restart before lmgw

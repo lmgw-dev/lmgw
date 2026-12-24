@@ -18,7 +18,7 @@ use crate::state::SharedState;
 use crate::store::{ChatMessageRow, ChatThread, MessageVoice, SendMessageOutcome};
 
 use super::super::agentchat::ADMIN_KIND;
-use super::super::chat_repo::ChatRepo;
+use super::super::chat_repo::{self, ChatRepo};
 
 mod answer;
 
@@ -224,7 +224,10 @@ pub(crate) async fn start_turn(
             message_id: r.message_id,
         },
         None if answer && user_message_id.is_none() => TurnMode::Answer,
-        None => TurnMode::Fresh { user_message_id },
+        None => TurnMode::Fresh {
+            user_message_id,
+            under: None,
+        },
     };
     match super::super::chat_turn::start_turn_into(state, repo, thread, mode, caps, out, opts).await
     {
@@ -270,9 +273,17 @@ pub(crate) async fn write_user(
         }
         Err(e) => return Err(e.to_string()),
     };
-    if thread.title == "New chat" || thread.title.trim().is_empty() {
+    if thread.title == crate::store::UNTITLED || thread.title.trim().is_empty() {
         let title = super::super::chat::derive_title(content);
-        let _ = repo.set_title(state, thread.id, &title, caller).await;
+        let _ = repo
+            .set_title(
+                state,
+                thread.id,
+                &title,
+                crate::store::TitleSource::Derived,
+                caller,
+            )
+            .await;
     }
     Ok((id, sent))
 }
@@ -307,9 +318,19 @@ pub(crate) async fn append_spoken_user(
         Err(e) => return Err(e.to_string()),
     };
     drop(proof);
-    if !content.is_empty() && (thread.title == "New chat" || thread.title.trim().is_empty()) {
+    if !content.is_empty()
+        && (thread.title == crate::store::UNTITLED || thread.title.trim().is_empty())
+    {
         let title = super::super::chat::derive_title(content);
-        let _ = repo.set_title(state, thread.id, &title, caller).await;
+        let _ = repo
+            .set_title(
+                state,
+                thread.id,
+                &title,
+                crate::store::TitleSource::Derived,
+                caller,
+            )
+            .await;
     }
     Ok(Some(id))
 }
@@ -397,26 +418,69 @@ pub(crate) async fn cut_if(
     }))
 }
 
+/// What [`delete_if`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unheard {
+    /// The reply went, alone.
+    Deleted,
+    /// It is one of several answers with messages under it, which could
+    /// not stay without it: it stays, cut to what was heard of it (nothing),
+    /// its whole text the unheard rest in its `voice`.
+    Cut,
+    /// It was not there (any more), or the store refused the write.
+    Gone,
+    /// Another turn started, or the history was rewritten, since the voice
+    /// turn saved: nothing was written.
+    Moved,
+}
+
 /// Delete a spoken reply nobody heard, while the thread's generation is
-/// still `generation`.
+/// still `generation`. Where a delete of it alone is refused it is cut, in
+/// the same hold of the thread, to what was heard of it, nothing, with
+/// `kept` as its `voice` (the whole text its unheard rest): the model reads
+/// what the user heard, as after any cut, and the reply keeps its place
+/// and what follows it.
 pub(crate) async fn delete_if(
     state: &SharedState,
     thread_id: i64,
     generation: u64,
     id: i64,
+    kept: &MessageVoice,
     caller: &Caller,
-) -> Guarded {
+) -> Unheard {
     let Some(proof) = state.chat_live.write_if(thread_id, generation).await else {
-        return Guarded::Moved;
+        return Unheard::Moved;
     };
-    let done = ChatRepo::of(thread_id)
+    let repo = ChatRepo::of(thread_id);
+    let following = match repo
         .delete_unheard(state, &proof, thread_id, id, caller)
-        .await;
-    Guarded::Written(done.unwrap_or_else(|e| {
-        tracing::warn!(
-            thread = thread_id,
-            "chat voice: the reply was not deleted: {e}"
-        );
-        false
-    }))
+        .await
+    {
+        Ok(chat_repo::Unheard::Deleted) => return Unheard::Deleted,
+        Ok(chat_repo::Unheard::Gone) => return Unheard::Gone,
+        Ok(chat_repo::Unheard::Kept { following }) => following,
+        Err(e) => {
+            tracing::warn!(
+                thread = thread_id,
+                "chat voice: the reply was not deleted: {e}"
+            );
+            return Unheard::Gone;
+        }
+    };
+    tracing::info!(
+        thread = thread_id,
+        "chat voice: reply {id} was heard by nobody, but it is one of several answers and \
+         {following} messages follow it: it stays, cut to what was heard of it (nothing)"
+    );
+    match repo
+        .cut_reply(state, &proof, thread_id, id, "", kept, caller)
+        .await
+    {
+        Ok(true) => Unheard::Cut,
+        Ok(false) => Unheard::Gone,
+        Err(e) => {
+            tracing::warn!(thread = thread_id, "chat voice: the reply was not cut: {e}");
+            Unheard::Gone
+        }
+    }
 }

@@ -8,7 +8,9 @@
 # the start builds the headless runner), seeds four chat threads through the UI
 # (scripts/drive/readme-chat.json, one reply each) and sends six /v1 chat requests (OpenAI and
 # Anthropic shaped, to the traffic model) and two embeddings. Every request goes to a local model,
-# none to a cloud upstream. It uses the GPU for one chat model: check that the hold is off and the
+# none to a cloud upstream. The copy is offline (dev-copy.sh copy's default), so the gallery's upstream
+# rows show the copy's mock address (http://127.0.0.1:<port + 100>/…) and list models only while
+# scripts/mock-openai.py runs there. It uses the GPU for one chat model: check that the hold is off and the
 # card has room first. The copy is left running. A request that does not finish in time (curl's
 # timeout) or fails, a reply that ends in an error, and an interrupt (Ctrl-C exits 130, SIGTERM
 # 143), stop the demo's models in the copy (the chat model, the traffic model and the CPU embedder)
@@ -31,8 +33,8 @@
 #   conversion jobs, model fit notes, chat profiles that are not built in, sign-in sessions and
 #   remembered browsers, device keys and their pairing tokens;
 # - deletes the model rows of every class, aliases, candidate aliases, Hugging Face downloads,
-#   model gets and prices that name a model matching README_HIDE_MODELS, takes such a model out
-#   of candidate lists, fallbacks and the settings;
+#   model gets and prices that name a model matching a README_HIDE_MODELS pattern, takes such a
+#   model out of candidate lists, fallbacks and the settings;
 # - deletes MCP servers named device:*, matching README_HIDE_MCP, or whose command, arguments,
 #   working directory or run arguments name a home directory (/home, /var/home, /root, ~) or a
 #   private host, or whose image is not from a public registry; the others keep their names, their
@@ -56,8 +58,8 @@
 #
 # Models, overridable: README_CHAT_MODEL (qwen3.5-4b, for the threads), README_TRAFFIC_MODEL (the
 # chat model, so one model on the card serves the whole demo), README_EMBED_MODEL
-# (embed/Qwen3-Embedding-0.6B-Q8_0-cpu, on the CPU), README_HIDE_MODELS (a SQL LIKE pattern,
-# %uncensored%), README_HIDE_MCP (a SQL LIKE pattern for more MCP servers to drop, none by
+# (embed/Qwen3-Embedding-0.6B-Q8_0-cpu, on the CPU), README_HIDE_MODELS (SQL LIKE patterns,
+# comma-separated, empty items ignored; %uncensored%), README_HIDE_MCP (a SQL LIKE pattern for more MCP servers to drop, none by
 # default), README_PRIVATE_DOMAINS (comma-separated domain suffixes, none by default, that the
 # private-host rule treats as private besides the IP literals, single-label names and the
 # private-use suffixes such as .internal, .lan and .ts.net; example.org covers example.org and
@@ -165,7 +167,15 @@ def like(pattern):
                               for ch in pattern), re.I | re.S)
 
 
-HIDDEN = like(hide)
+HIDE = [p.strip() for p in hide.split(",") if p.strip()]
+HIDDEN = [like(p) for p in HIDE]
+
+
+def hidden(name):
+    """Whether a model name matches any of README_HIDE_MODELS' patterns."""
+    return any(p.fullmatch(name) for p in HIDDEN)
+
+
 HOME = re.compile(r"/home/|/var/home/|/root(/|\b)|(^|[\s\"'=:,\[])~(/|$|[\s\"',\]])")
 PRIVATE_SUFFIX = (".internal", ".local", ".lan", ".home", ".home.arpa", ".localdomain", ".ts.net",
                   ".corp", ".intranet", ".private")
@@ -222,8 +232,8 @@ def slug(name):
 
 counts = {t: c.execute(f"DELETE FROM {t}").rowcount for t in EMPTIED}
 
-# Models matching README_HIDE_MODELS, in every place that can name one.
-counts["hidden model rows"] = sum(c.execute(q, (hide,) * q.count("?")).rowcount for q in [
+# Models matching a README_HIDE_MODELS pattern, in every place that can name one.
+counts["hidden model rows"] = sum(c.execute(q, (p,) * q.count("?")).rowcount for p in HIDE for q in [
     "DELETE FROM local_models WHERE model_id LIKE ? OR gguf_path LIKE ?",
     "DELETE FROM aux_models WHERE model_id LIKE ? OR gguf_path LIKE ?",
     "DELETE FROM audio_models WHERE model_id LIKE ? OR path LIKE ?",
@@ -235,9 +245,10 @@ counts["hidden model rows"] = sum(c.execute(q, (hide,) * q.count("?")).rowcount 
     "DELETE FROM prices WHERE scope_key LIKE ?",
 ])
 for t in ["local_models", "aux_models", "audio_models", "image_models", "models", "candidate_aliases"]:
-    c.execute(f"UPDATE {t} SET fallback = NULL WHERE fallback LIKE ?", (hide,))
+    for p in HIDE:
+        c.execute(f"UPDATE {t} SET fallback = NULL WHERE fallback LIKE ?", (p,))
 for cid, cands in c.execute("SELECT id, candidates FROM candidate_aliases").fetchall():
-    kept = [m for m in json.loads(cands or "[]") if not HIDDEN.fullmatch(str(m))]
+    kept = [m for m in json.loads(cands or "[]") if not hidden(str(m))]
     if kept:
         c.execute("UPDATE candidate_aliases SET candidates = ? WHERE id = ?", (json.dumps(kept), cid))
     else:
@@ -246,7 +257,7 @@ for cid, cands in c.execute("SELECT id, candidates FROM candidate_aliases").fetc
 
 def unhide(v):
     """A settings value without any key or string naming a hidden model."""
-    named = lambda x: isinstance(x, str) and HIDDEN.fullmatch(x)
+    named = lambda x: isinstance(x, str) and hidden(x)
     if isinstance(v, dict):
         return {k: unhide(x) for k, x in v.items() if not named(k) and not named(x)}
     if isinstance(v, list):
@@ -389,7 +400,7 @@ if ! bg python3 scripts/ui-drive.py scripts/drive/readme-chat.json --var "CHAT_M
     exit 1
 fi
 
-# The copy inherits the source database's "Require API key"; the keyless traffic below would log 401s.
+# The copy inherits the source database's "Require a client key on /v1"; the keyless traffic below would log 401s.
 curl -fsS -X POST "http://$addr/api/op/settings_set" -H "authorization: Bearer $token" \
     -H 'content-type: application/json' -d '{"auth_enabled":false}' > /dev/null
 
@@ -422,8 +433,7 @@ chat openai "List five uses for a Raspberry Pi." true
 chat anthropic "What is the capital of Australia? One word." false
 trap - INT TERM
 
-# The start-up probe (dev-copy.sh asks /v1/models before auth is off) logs one keyless 401 that is
-# not demo traffic: drop it. The Usage page's window ends at the current UTC hour, exclusive, so
+# A keyless 401 in the copied logs is not demo traffic: drop it. The Usage page's window ends at the current UTC hour, exclusive, so
 # traffic from this hour would not show on it: file the rollups under the previous hour.
 sqlite3 -cmd '.timeout 5000' "$dir/lmgw.sqlite" "DELETE FROM request_logs WHERE status = 401;
     DELETE FROM usage_hourly WHERE outcome = 'client_error';

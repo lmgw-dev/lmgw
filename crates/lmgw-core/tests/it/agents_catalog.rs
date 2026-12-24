@@ -509,7 +509,7 @@ async fn the_five_reads_answer_and_an_unknown_id_is_a_404() {
     for path in ["/api/agents/nope", "/api/agents/nope/export"] {
         let (status, body) = get(&base, path).await;
         assert_eq!(status, 404, "GET {path}: {body}");
-        assert!(body.contains("no agent with id 'nope'"), "{body}");
+        assert!(body.contains("No agent with id 'nope'"), "{body}");
     }
 }
 
@@ -586,7 +586,7 @@ async fn enable_duplicate_and_delete() {
     assert!(err["message"]
         .as_str()
         .unwrap()
-        .contains("no agent with id"));
+        .contains("No agent with id"));
 }
 
 #[tokio::test]
@@ -952,7 +952,7 @@ async fn opening_a_chat_agent_seeds_one_thread_from_its_manifest() {
         vec!["docs".to_string()],
     );
     // Left at the table default so the first message still names it.
-    assert_eq!(t.title, "New chat");
+    assert_eq!(t.title, "New conversation");
 
     // It counts as the agent's, on the card and on the detail.
     let detail = get_json(&base, &format!("/api/agents/{CHAT_AGENT}")).await;

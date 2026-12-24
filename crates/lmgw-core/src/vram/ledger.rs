@@ -1647,21 +1647,21 @@ pub(super) fn trigger_off(snap: &Snapshot) -> Option<String> {
     let s = &snap.settings;
     if !s.vram.fallback_on_external {
         return Some(format!(
-            "falling back when VRAM outside lmgw's control is short is off ({}), so only the GPU \
+            "Falling back when VRAM outside lmgw's control is short is off ({}), so only the GPU \
              hold sends a local request to its fallback.",
             crate::config::FALLBACK_ON_EXTERNAL_LABEL
         ));
     }
     if !s.vram.enabled {
         return Some(format!(
-            "GPU memory arbitration is off ({}), so admission does not arbitrate and there is no \
-             shortfall to measure.",
+            "Check that models fit is off ({}), so lmgw does not weigh what fits on the card \
+             and there is no shortfall to measure.",
             crate::config::ADMISSION_LABEL
         ));
     }
     if s.hold.active {
         return Some(
-            "while the hold is on, every local request goes to its own fallback or is refused."
+            "While the hold is on, every local request goes to its own fallback or is refused."
                 .into(),
         );
     }
@@ -1693,7 +1693,7 @@ pub(super) fn unmeasured_start(
 ) -> Option<String> {
     if let Some(e) = entries.iter().find(|e| e.state == RuntimeState::Starting) {
         return Some(format!(
-            "{}/{} is starting — its memory is not measured yet",
+            "{}/{} is starting: its memory is not measured yet",
             e.class.as_str(),
             e.model_id
         ));
@@ -1707,7 +1707,7 @@ pub(super) fn unmeasured_start(
         })
         .map(|r| {
             format!(
-                "{}/{} has just been admitted and its container is not measured yet",
+                "{}/{} has just been let onto the card and its container is not measured yet",
                 r.class.as_str(),
                 r.model_id
             )

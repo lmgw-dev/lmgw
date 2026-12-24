@@ -67,6 +67,7 @@ pub mod partial;
 pub mod peak;
 pub(crate) mod place;
 pub mod plan;
+mod qsa_engine;
 pub mod residency;
 pub mod wddm;
 
@@ -102,11 +103,12 @@ pub(crate) use beside::Crowded;
 mod download;
 mod on_cpu;
 pub(crate) use on_cpu::gpu_container_under_hold;
+mod frame_order;
 mod queue;
 pub mod stage_watch;
 mod stall;
 mod start_failed;
-pub(crate) use start_failed::start_error;
+pub(crate) use start_failed::{record_failed_start, start_error};
 mod verdict;
 pub(crate) use queue::*;
 

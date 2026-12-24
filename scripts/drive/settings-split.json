@@ -1,6 +1,6 @@
 [
  {
-  "js": "'Settings as categories beside the shown one: the split view at a wide window (a bare /settings shows Network, a click and the arrows select a category, the handle resizes the list and keeps its width), a deep link scrolled to and flashed, a change to Max request body (the accent dot, the category counting it, the save toast; a category switch keeps it without asking, leaving Settings asks; Ctrl+S saves, the saved value is read back after a reload, then put back), text that is no number blocking Save until Discard, the search (counts on the categories, every hit in the detail, Esc clears), and the narrow window (one pane at a time, the back button, the search listing the hits as links). It SAVES: run it on a dev copy, never on production. Run: scripts/ui-drive.py scripts/drive/settings-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+  "js": "'Settings as categories beside the shown one: the split view at a wide window (a bare /settings shows Network, a click and the arrows select a category, the handle resizes the list and keeps its width), a deep link scrolled to and flashed, a change to Max request body (the accent dot, the category counting it, the save toast; a category switch keeps it without asking, leaving Settings asks; Ctrl+S saves, the saved value is read back after a reload, then put back), text that is no number blocking Save until Discard, the search (counts on the categories, every hit in the detail, Esc clears), and the narrow window (one pane at a time, the back button, the search listing the hits as links). It SAVES: run it on a dev copy, never on production, and without --block-writes (the save and the read-back after a reload need the writes to reach the server). Run: scripts/ui-drive.py scripts/drive/settings-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
  },
  {
   "js": "localStorage.removeItem('lmgw.ui.settings.list.width'); 'reset'"
@@ -28,8 +28,8 @@
   "label": "wide: no horizontal overflow"
  },
  {
-  "expect": "__cat('gpu').querySelector('svg.lrow-ico') && [...document.querySelectorAll('.set-cats .lrow')].length === 13",
-  "label": "thirteen categories, each with its glyph"
+  "expect": "__cat('gpu').querySelector('svg.lrow-ico') && [...document.querySelectorAll('.set-cats .lrow')].length === 14",
+  "label": "fourteen categories, each with its glyph"
  },
  {
   "click": ".set-cats .lrow[data-key=\"gpu\"]"
@@ -38,6 +38,11 @@
   "until": "location.pathname === '/settings/gpu' && __sel().join() === 'gpu' && __shown().join() === 'gpu'",
   "timeout": 5,
   "label": "a click selects the category: its path, its page"
+ },
+ {
+  "until": "document.querySelector('.set-cats').getAttribute('role') === 'navigation' && !document.querySelector('.set-cats [role=option], .set-cats[role=listbox]') && [...document.querySelectorAll('.set-cats a.lrow-link[aria-current=page]')].map(a => a.querySelector('.lrow').dataset.key).join() === 'gpu' && [...document.querySelectorAll('.set-cats a.lrow-link[tabindex=\"0\"]')].length === 1",
+  "timeout": 3,
+  "label": "the categories are a navigation list of links: no listbox or options, the shown one aria-current=page, one Tab stop"
  },
  {
   "expect": "document.querySelector('.set-cats').contains(document.activeElement) && getComputedStyle(document.querySelector('.set-cats .lrow.sel')).backgroundColor !== getComputedStyle(__cat('network')).backgroundColor",
@@ -160,7 +165,7 @@
   "label": "leaving Settings asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -205,6 +210,33 @@
  {
   "expect": "document.querySelector('.save-toast-text').textContent === '1 field to fix' && document.querySelector('.save-toast .btn.suggested').disabled && __row().querySelector('.prow-err')",
   "label": "the toast says to fix it, Save waits, the row says why"
+ },
+ {
+  "expect": "__cat('network').querySelector('.lrow-state').textContent === '1 to fix' && getComputedStyle(__cat('network').querySelector('.lrow-state')).color === getComputedStyle(document.documentElement).getPropertyValue('--err-text').trim().replace(/^#(..)(..)(..)$/, (m, r, g, b) => `rgb(${parseInt(r, 16)}, ${parseInt(g, 16)}, ${parseInt(b, 16)})`)",
+  "label": "the category holding it says 1 to fix, in the error ink"
+ },
+ {
+  "click": ".set-cats .lrow[data-key=\"runtimes\"]"
+ },
+ {
+  "until": "location.pathname === '/settings/runtimes' && [...document.querySelectorAll('.prow')].some(r => r.querySelector('.prow-title')?.textContent === 'Request timeout')",
+  "timeout": 5
+ },
+ {
+  "js": "(() => { const r = [...document.querySelectorAll('.prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Request timeout'); const i = r.querySelector('input'); i.value = '-5'; i.dispatchEvent(new Event('change', {bubbles: true})); })(); 'set'"
+ },
+ {
+  "until": "__cat('runtimes').querySelector('.lrow-state').textContent === '1 to fix' && document.querySelector('.save-toast-text').textContent === '2 fields to fix'",
+  "timeout": 5,
+  "label": "a second category with one: both say 1 to fix, the pill 2 fields to fix"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.includes('to fix')).click(); 'pressed'"
+ },
+ {
+  "until": "location.pathname === '/settings/network' && document.activeElement === __field()",
+  "timeout": 5,
+  "label": "pressing it opens the first one's category (in the categories' order) and focuses its field"
  },
  {
   "click": ".save-toast .btn:not(.suggested)"
@@ -305,7 +337,7 @@
   "label": "narrow: a category shows alone, with a back button"
  },
  {
-  "expect": "document.querySelector('.mdetail-head h1').textContent === 'Retention'",
+  "expect": "document.querySelector('.mdetail-head h2').textContent === 'Retention'",
   "label": "narrow: its header says which"
  },
  {
@@ -317,9 +349,9 @@
   "label": "narrow: back shows the categories"
  },
  {
-  "until": "document.activeElement === document.querySelector('.set-cats')",
+  "until": "document.querySelector('.set-cats').contains(document.activeElement) && document.activeElement.matches('a.lrow-link')",
   "timeout": 3,
-  "label": "narrow: the list has the focus again"
+  "label": "narrow: the list has the focus again, on a category's link"
  },
  {
   "key": "ArrowDown"

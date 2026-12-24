@@ -35,10 +35,8 @@ pub(super) async fn check_decision_fallback(
     }
     let route = snap
         .resolve(name)
-        .map_err(|e| format!("fallback: '{name}' does not resolve ({e})"))?;
+        .map_err(|e| format!("The fallback '{name}' does not resolve ({e})"))?;
     crate::proxy::decision_route_guard(state, snap, &route, name)
         .await
-        .map_err(|e| {
-            format!("fallback: a decision model's fallback must answer /v1/systemone, and {e}")
-        })
+        .map_err(|e| format!("A decision model's fallback must answer /v1/systemone, and {e}"))
 }

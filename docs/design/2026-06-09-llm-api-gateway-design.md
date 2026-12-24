@@ -1095,6 +1095,25 @@ appindicator dev packages for the tray.
   `api_keys`. Binding `0.0.0.0` should prompt enabling auth in the UI.
 - **Upstream secrets:** plaintext in SQLite; DB file `0600`; never logged or
   rendered in full in the UI (masked). Optional at-rest encryption is a v2 item.
+- **Upstream redirects** *(2026-11-26)*: an upstream's key header (`Authorization`, Anthropic's
+  `x-api-key`, Gemini's `x-goog-api-key`) and its `extra_headers` go to its base URL's origin only.
+  The upstream client follows a redirect on that origin as reqwest does (any 3xx, up to ten hops)
+  and the upgrade from `http` to `https` on the same host with the default ports; any other
+  redirect is not followed, and the request fails as a `502` upstream error, on the wire and in
+  its Traffic row, that names where the redirect pointed and says to set the base URL there if
+  the upstream moved (`redirect.rs`, the rules shared with the MCP and forge clients). Nothing ran
+  upstream then, so on a cloud route of any request class a configured fallback answers it as it
+  answers an upstream that could not be connected to (reason `unreachable`, openai egress design
+  decision 28), and the attempt's Traffic row keeps the sentence. An upload (a transcription, an image edit, the
+  transcription warm-up) sends its body as a stream, which is not sent twice, so its redirect is
+  not followed even on the upstream's own origin: it fails the same way, in the same words, with
+  the reason that the body is a file upload. The reads whose redirects go on to another host
+  (the hub's file reads, ETags and listings for a download, the update feed, the audio.cpp
+  catalog, a docs corpus's pages) keep reqwest's default on a client of their own
+  (`fetch_http`), which carries no upstream key; the hub's token is an `Authorization` header,
+  which reqwest drops when the host changes. A private update feed's `PRIVATE-TOKEN` or
+  `Deploy-Token` still goes on to whatever host a redirect of the feed names: nothing confines it
+  to the feed's origin yet.
 
 ## 14. Error handling
 

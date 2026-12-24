@@ -1,9 +1,9 @@
 [
  {
-  "js": "'Agents as a list beside the detail (modern design WP6): the split view at a wide window (the status page, a click selects, the arrows move the selection, a read answered late after the selection moved on is dropped (the page holds the docs librarian's answer 1.5 s), the handle resizes and keeps its width), the detail's tabs carrying the list's search, a re-read (Enable, then Disable from the menu, which it puts back) moving the list row and the hero but leaving the config field and the manifest editor with its unsaved text in place, the search (/ and Ctrl+F focus it, Esc clears it, a second Esc goes back to the list), deep links (a tab path selects its row and shows its tab, the old ?tab= link lands on the tab path), the header tabs, a dirty change in the mail labeler config (the accent dot, the save toast, the guard asking when another row is picked, Ctrl+S saving, the saved value read back after a reload, then put back), and the narrow window (one pane at a time, the back button). It SAVES the mail labeler config: run it on a dev copy, never on production. Nothing starts a run or a container. Run: scripts/ui-drive.py scripts/drive/agents-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+  "js": "'Agents as a list beside the detail (modern design WP6): the split view at a wide window (the status page, a click selects, the arrows move the selection, a read answered late after the selection moved on is dropped (the page holds the docs librarian\\'s answer 1.5 s), the handle resizes and keeps its width), the detail\\'s tabs carrying the list\\'s search, a re-read (Enable, then Disable from the menu, which it puts back) moving the list row and the hero but leaving the config field and the manifest editor with its unsaved text in place, the search (/ and Ctrl+F focus it, Esc clears it, a second Esc goes back to the list), deep links (a tab path selects its row and shows its tab, the old ?tab= link lands on the tab path), the header tabs, a dirty change in the mail labeler config (the accent dot, the save toast, the guard asking when another row is picked, Ctrl+S saving, the saved value read back after a reload, then put back), the narrow window (one pane at a time, the back button), and the \"Shipped, not set up\" fold by keyboard (Enter and Space toggle it with an agent open, the focus stays on its button, an arrow on it moves nothing, the state is kept over a reload, the list\\'s arrows reach its agents while it is open), and the delete of agents it makes itself (drive-del-a, -b, -c): with the next agent\\'s read held 2 s the deleted one\\'s detail is gone at once and the list keeps the focus, a double click on Delete for the only agent shown opens nothing under it, and leaving the page while a delete is out (held 2.5 s) brings no panic and no move back. It SAVES the mail labeler config: run it on a dev copy, never on production. Nothing starts a run or a container. Run: scripts/ui-drive.py scripts/drive/agents-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
  },
  {
-  "js": "localStorage.removeItem('lmgw.ui.agents.list.width'); 'reset'"
+  "js": "localStorage.removeItem('lmgw.ui.agents.list.width'); localStorage.setItem('lmgw.ui.open.agents.group.shipped', 'true'); 'reset; the shipped agents that are not set up shown (their fold open)'"
  },
  {
   "size": "1229x691"
@@ -24,8 +24,12 @@
   "label": "wide: nothing selected shows the status page beside the list"
  },
  {
-  "expect": "[...document.querySelectorAll('.mlist .list-head')].map(h => h.firstChild.textContent).every(t => ['Chat agents', 'Batch agents', 'Container agents', 'Not readable'].includes(t))",
+  "expect": "[...document.querySelectorAll('.mlist .list-head')].map(h => h.firstChild.textContent).every(t => ['Chat agents', 'Batch agents', 'Container agents', 'Not readable', 'Shipped, not set up'].includes(t))",
   "label": "the rows sit under their run kind's heading"
+ },
+ {
+  "expect": "(() => { const f = document.querySelector('.list-fold'); const h = [...document.querySelectorAll('.mlist .list-head')].find(h => h.firstChild.textContent === 'Shipped, not set up'); return f && !f.closest('[role=listbox]') && f.getAttribute('aria-expanded') === 'true' && f.textContent.replace('▸', '').trim() === 'Hide shipped, not set up' && h && h.nextElementSibling && h.nextElementSibling.matches('.lrow'); })()",
+  "label": "the shipped agents that cannot run yet are the list's last group, open as it was kept; the fold's button stands outside the listbox"
  },
  {
   "expect": "document.querySelector('.content').scrollWidth <= document.querySelector('.content').clientWidth",
@@ -51,20 +55,20 @@
   "js": "window.__was = location.pathname; 'ok'"
  },
  {
-  "key": "ArrowDown"
+  "key": "ArrowUp"
  },
  {
   "until": "location.pathname !== __was && __sel()[0] === location.pathname",
   "timeout": 5,
-  "label": "ArrowDown moves the selection, and the detail follows"
+  "label": "ArrowUp moves the selection (the mail labeler is the last row, in the shipped fold), and the detail follows"
  },
  {
-  "key": "ArrowUp"
+  "key": "ArrowDown"
  },
  {
   "until": "location.pathname === __was",
   "timeout": 5,
-  "label": "ArrowUp moves it back"
+  "label": "ArrowDown moves it back"
  },
  {
   "js": "(() => { const f = window.fetch; window.__fetch0 = f; window.fetch = (u, o) => { const url = String((u && u.url) || u); return /\\/api\\/agents\\/docs-librarian$/.test(url) ? new Promise(r => setTimeout(r, 1500)).then(() => f(u, o)) : f(u, o); }; return 'the docs librarian answers 1.5 s late'; })()"
@@ -82,7 +86,7 @@
   "js": "window.fetch = window.__fetch0; 'fetch as it was'"
  },
  {
-  "expect": "location.pathname === __was && document.querySelector('.agent-hero h1').textContent === 'Mail labeler' && document.querySelector('.config-group')",
+  "expect": "location.pathname === __was && document.querySelector('.agent-hero h2').textContent === 'Mail labeler' && document.querySelector('.config-group')",
   "label": "a read that lands after the selection moved on is dropped: the selected agent stays on its page"
  },
  {
@@ -101,7 +105,7 @@
   "timeout": 5
  },
  {
-  "js": "window.__row = () => document.querySelector('.mlist .lrow[data-key=\"/agents/mail-labeler\"]').textContent; window.__menu = (t) => { document.querySelector('.mdetail-head .actions button[title=\"More\"]').click(); return new Promise(r => setTimeout(() => { const m = [...document.querySelectorAll('.menu-item')].find(e => e.checkVisibility() && e.textContent.trim() === t); if (m) m.click(); r(!!m); }, 300)); }; 're-read helpers'"
+  "js": "window.__row = () => document.querySelector('.mlist .lrow[data-key=\"/agents/mail-labeler\"]').textContent; window.__menu = (t) => { document.querySelector('.mdetail-head .actions button[title=\"More actions\"]').click(); return new Promise(r => setTimeout(() => { const m = [...document.querySelectorAll('.menu-item')].find(e => e.checkVisibility() && e.textContent.trim() === t); if (m) m.click(); r(!!m); }, 300)); }; 're-read helpers'"
  },
  {
   "js": "window.__inp = __input(); 'the Label prefix field'"
@@ -312,7 +316,7 @@
   "label": "picking another row asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -372,7 +376,7 @@
   "label": "Save puts the value back, read back after a reload"
  },
  {
-  "click": ".mdetail-head .actions button[title=\"More\"]"
+  "click": ".mdetail-head .actions button[title=\"More actions\"]"
  },
  {
   "until": "[...document.querySelectorAll('.menu-item')].some(e => e.textContent.includes('Export manifest'))",
@@ -380,8 +384,8 @@
   "label": "the header's menu has the agent's acts"
  },
  {
-  "expect": "(() => { const l = [...document.querySelectorAll('.menu-item')].filter(e => e.checkVisibility()).map(e => e.textContent.trim()); return (l.includes('Enable') || l.includes('Disable')) && ['Export manifest', 'Export with config values', 'Duplicate…', 'Copy agent token', 'Rotate token…'].every(x => l.includes(x)) && l[l.length - 1] === 'Delete agent…'; })()",
-  "label": "Enable or Disable, the exports, Duplicate, the token, and Delete last"
+  "expect": "(() => { const l = [...document.querySelectorAll('.menu-item')].filter(e => e.checkVisibility()).map(e => e.textContent.trim()); return (l.includes('Enable') || l.includes('Disable')) && ['Export manifest', 'Export with config values', 'Duplicate…', 'Copy agent key', 'Rotate agent key…'].every(x => l.includes(x)) && l[l.length - 1] === 'Delete agent…'; })()",
+  "label": "Enable or Disable, the exports, Duplicate, the agent key, and Delete last"
  },
  {
   "key": "Escape"
@@ -390,17 +394,17 @@
   "js": "[...document.querySelectorAll('.mdetail-scroll .prow.danger')].find(r => r.textContent.includes('Delete agent')).click(); 'delete row'"
  },
  {
-  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Delete this agent'))",
+  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Delete agent'))",
   "timeout": 5,
   "label": "the Delete row asks first"
  },
  {
-  "js": "[...document.querySelectorAll('dialog[open] .btn')].find(b => b.textContent === 'Cancel').click(); 'cancel'"
+  "js": "[...document.querySelectorAll('dialog[open] .btn')].find(b => b.textContent === 'Keep it').click(); 'keep'"
  },
  {
   "until": "!document.querySelector('dialog[open]') && location.pathname === '/agents/mail-labeler'",
   "timeout": 5,
-  "label": "Cancel keeps the agent"
+  "label": "Keep it keeps the agent"
  },
  {
   "size": "819x560"
@@ -432,7 +436,7 @@
   "label": "narrow: opening a row shows its detail alone, with a back button"
  },
  {
-  "expect": "document.querySelector('.mdetail-head h1').textContent === document.querySelector('.agent-hero h1').textContent",
+  "expect": "document.querySelector('.mdetail-head h2').textContent === document.querySelector('.agent-hero h2').textContent",
   "label": "narrow: the header has the agent's name"
  },
  {
@@ -484,5 +488,273 @@
   "until": "location.pathname.startsWith('/agents/') && getComputedStyle(document.querySelector('.mlist-pane')).display === 'none'",
   "timeout": 5,
   "label": "narrow: Enter opens the highlighted agent"
+ },
+ {
+  "size": "1229x691"
+ },
+ {
+  "js": "localStorage.setItem('lmgw.ui.open.agents.group.shipped', 'false'); 'the fold: kept folded'"
+ },
+ {
+  "nav": "/agents"
+ },
+ {
+  "until": "document.querySelector('.list-fold') && document.querySelector('.mlist .lrow')",
+  "timeout": 15,
+  "label": "fold: the list and its fold's button"
+ },
+ {
+  "js": "window.__first = document.querySelector('.mlist .lrow').dataset.key; window.__fold = () => document.querySelector('.list-fold'); window.__shipped = () => [...document.querySelectorAll('.mlist .list-head')].some(h => h.firstChild.textContent === 'Shipped, not set up'); __first"
+ },
+ {
+  "click": ".mlist .lrow"
+ },
+ {
+  "until": "location.pathname === __first && document.querySelector('.mdetail-head .head-tabs')",
+  "timeout": 10,
+  "label": "fold: an agent outside the fold is open"
+ },
+ {
+  "expect": "__fold().getAttribute('aria-expanded') === 'false' && !__shipped() && !__fold().closest('[role=listbox]')",
+  "label": "fold: folded, its agents out of the list, its button outside the listbox"
+ },
+ {
+  "focus": ".list-fold"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__fold().getAttribute('aria-expanded') === 'true' && __shipped()",
+  "timeout": 3,
+  "label": "fold: Enter opens it while an agent is open"
+ },
+ {
+  "expect": "document.activeElement === __fold() && location.pathname === __first",
+  "label": "fold: the focus stays on its button, the open agent stays"
+ },
+ {
+  "key": " "
+ },
+ {
+  "until": "__fold().getAttribute('aria-expanded') === 'false' && !__shipped()",
+  "timeout": 3,
+  "label": "fold: Space folds it"
+ },
+ {
+  "expect": "document.activeElement === __fold() && location.pathname === __first",
+  "label": "fold: the focus is still on its button"
+ },
+ {
+  "key": "ArrowDown"
+ },
+ {
+  "expect": "document.activeElement === __fold() && location.pathname === __first && __fold().getAttribute('aria-expanded') === 'false'",
+  "label": "fold: an arrow on its button moves nothing"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__fold().getAttribute('aria-expanded') === 'true'",
+  "timeout": 3,
+  "label": "fold: opened again"
+ },
+ {
+  "nav": "/agents"
+ },
+ {
+  "until": "document.querySelector('.list-fold') && document.querySelector('.mlist .lrow')",
+  "timeout": 15,
+  "label": "fold: read again after a reload"
+ },
+ {
+  "js": "window.__fold = () => document.querySelector('.list-fold'); window.__shipped = () => [...document.querySelectorAll('.mlist .list-head')].some(h => h.firstChild.textContent === 'Shipped, not set up'); 'fold helpers again'"
+ },
+ {
+  "expect": "__fold().getAttribute('aria-expanded') === 'true' && __shipped()",
+  "label": "fold: open after the reload, as it was left"
+ },
+ {
+  "focus": ".mlist"
+ },
+ {
+  "key": "End"
+ },
+ {
+  "until": "(() => { const s = document.querySelector('.mlist .lrow.sel'); const h = [...document.querySelectorAll('.mlist .list-head')].find(h => h.firstChild.textContent === 'Shipped, not set up'); return s && h && (h.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING); })()",
+  "timeout": 5,
+  "label": "fold: open, the list's arrows reach its agents (End lands on its last)"
+ },
+ {
+  "focus": ".list-fold"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__fold().getAttribute('aria-expanded') === 'false'",
+  "timeout": 3,
+  "label": "fold: folded once more by keyboard"
+ },
+ {
+  "nav": "/agents"
+ },
+ {
+  "until": "document.querySelector('.list-fold') && document.querySelector('.mlist .lrow')",
+  "timeout": 15,
+  "label": "fold: read again"
+ },
+ {
+  "js": "window.__fold = () => document.querySelector('.list-fold'); window.__shipped = () => [...document.querySelectorAll('.mlist .list-head')].some(h => h.firstChild.textContent === 'Shipped, not set up'); 'fold helpers again'"
+ },
+ {
+  "expect": "__fold().getAttribute('aria-expanded') === 'false' && !__shipped()",
+  "label": "fold: folded after the reload, as it was left"
+ },
+ {
+  "js": "localStorage.setItem('lmgw.ui.open.agents.group.shipped', 'true'); 'put back: open'"
+ },
+ {
+  "size": "1229x691"
+ },
+ {
+  "nav": "/agents"
+ },
+ {
+  "until": "document.querySelector('.mlist .lrow')",
+  "timeout": 15,
+  "label": "delete: the list"
+ },
+ {
+  "js": "window.__mk = id => fetch('/api/op/agent_set', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({replace: false, manifest: JSON.stringify({schema_version: 1, id, name: id, description: '', model: {alias: '{{config.model}}'}, config: {schema: {type: 'object', properties: {model: {type: 'string', format: 'model_alias', title: 'Model'}}, required: ['model']}}, tools: [], run: {kind: 'chat', system: 'You are a helpful assistant.'}})})}).then(r => r.ok); window.__hold = (re, ms) => { const f = window.fetch; window.fetch = (u, o) => re.test(String((u && u.url) || u)) ? new Promise(r => setTimeout(r, ms)).then(() => f(u, o)) : f(u, o); }; window.__ask = () => { document.querySelector('.mdetail-head .row-menu button').click(); return new Promise(r => setTimeout(r, 300)).then(() => { const i = [...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.trim().startsWith('Delete agent')); if (i) i.click(); return !!i; }); }; 'delete helpers'"
+ },
+ {
+  "expect": "Promise.all(['drive-del-a', 'drive-del-b', 'drive-del-c'].map(__mk)).then(a => a.every(Boolean))",
+  "label": "delete: three agents made for it"
+ },
+ {
+  "nav": "/agents/drive-del-a?q=drive-del-"
+ },
+ {
+  "until": "document.querySelector('.mdetail-head .head-tabs') && document.querySelectorAll('.mlist .lrow').length === 3",
+  "timeout": 15,
+  "label": "delete: drive-del-a open, the search shows the three"
+ },
+ {
+  "js": "window.__mk = id => fetch('/api/op/agent_set', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({replace: false, manifest: JSON.stringify({schema_version: 1, id, name: id, description: '', model: {alias: '{{config.model}}'}, config: {schema: {type: 'object', properties: {model: {type: 'string', format: 'model_alias', title: 'Model'}}, required: ['model']}}, tools: [], run: {kind: 'chat', system: 'You are a helpful assistant.'}})})}).then(r => r.ok); window.__hold = (re, ms) => { const f = window.fetch; window.fetch = (u, o) => re.test(String((u && u.url) || u)) ? new Promise(r => setTimeout(r, ms)).then(() => f(u, o)) : f(u, o); }; window.__ask = () => { document.querySelector('.mdetail-head .row-menu button').click(); return new Promise(r => setTimeout(r, 300)).then(() => { const i = [...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.trim().startsWith('Delete agent')); if (i) i.click(); return !!i; }); }; 'delete helpers'"
+ },
+ {
+  "js": "__hold(/\\/api\\/agents\\/drive-del-b$/, 2000), 'the read of drive-del-b answers 2 s late'"
+ },
+ {
+  "expect": "__ask()",
+  "label": "delete: Delete agent… from the header's menu"
+ },
+ {
+  "until": "document.querySelector('dialog[open] .btn.danger')",
+  "timeout": 5,
+  "label": "delete: the dialog"
+ },
+ {
+  "click": "dialog[open] .btn.danger"
+ },
+ {
+  "until": "location.pathname === '/agents/drive-del-b' && !document.querySelector('dialog[open]')",
+  "timeout": 5,
+  "label": "delete: the next agent is selected at once"
+ },
+ {
+  "expect": "document.querySelector('.mdetail-pane .loading') && !document.querySelector('.mdetail-pane .head-tabs') && !document.querySelector('.mdetail-pane .run-setup')",
+  "label": "delete: while its read is out the detail is the Loading line: nothing of the deleted agent is on screen"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "document.activeElement === document.querySelector('.mlist')",
+  "label": "delete: the list has the focus while the read is out"
+ },
+ {
+  "until": "document.querySelector('.mdetail-head .head-tabs')",
+  "timeout": 6,
+  "label": "delete: the next agent's detail once its read answered"
+ },
+ {
+  "expect": "document.activeElement === document.querySelector('.mlist')",
+  "label": "delete: the list keeps the focus"
+ },
+ {
+  "nav": "/agents/drive-del-b?q=drive-del-b"
+ },
+ {
+  "until": "document.querySelector('.mdetail-head .head-tabs') && document.querySelectorAll('.mlist .lrow').length === 1",
+  "timeout": 15,
+  "label": "delete: drive-del-b open as the only agent shown"
+ },
+ {
+  "js": "window.__mk = id => fetch('/api/op/agent_set', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({replace: false, manifest: JSON.stringify({schema_version: 1, id, name: id, description: '', model: {alias: '{{config.model}}'}, config: {schema: {type: 'object', properties: {model: {type: 'string', format: 'model_alias', title: 'Model'}}, required: ['model']}}, tools: [], run: {kind: 'chat', system: 'You are a helpful assistant.'}})})}).then(r => r.ok); window.__hold = (re, ms) => { const f = window.fetch; window.fetch = (u, o) => re.test(String((u && u.url) || u)) ? new Promise(r => setTimeout(r, ms)).then(() => f(u, o)) : f(u, o); }; window.__ask = () => { document.querySelector('.mdetail-head .row-menu button').click(); return new Promise(r => setTimeout(r, 300)).then(() => { const i = [...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.trim().startsWith('Delete agent')); if (i) i.click(); return !!i; }); }; 'delete helpers'"
+ },
+ {
+  "expect": "__ask()",
+  "label": "delete: Delete agent… again"
+ },
+ {
+  "until": "document.querySelector('dialog[open] .btn.danger')",
+  "timeout": 5,
+  "label": "delete: the dialog"
+ },
+ {
+  "dblclick": "dialog[open] .btn.danger"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "location.pathname === '/agents' && !document.querySelector('dialog[open]')",
+  "label": "delete: a double click deletes once and opens nothing under the pointer (no New agent dialog)"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "go": "/agents/drive-del-c",
+  "via": "history"
+ },
+ {
+  "until": "document.querySelector('.mdetail-head .head-tabs')",
+  "timeout": 15,
+  "label": "delete: drive-del-c open, come from the Chat"
+ },
+ {
+  "js": "window.__mk = id => fetch('/api/op/agent_set', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({replace: false, manifest: JSON.stringify({schema_version: 1, id, name: id, description: '', model: {alias: '{{config.model}}'}, config: {schema: {type: 'object', properties: {model: {type: 'string', format: 'model_alias', title: 'Model'}}, required: ['model']}}, tools: [], run: {kind: 'chat', system: 'You are a helpful assistant.'}})})}).then(r => r.ok); window.__hold = (re, ms) => { const f = window.fetch; window.fetch = (u, o) => re.test(String((u && u.url) || u)) ? new Promise(r => setTimeout(r, ms)).then(() => f(u, o)) : f(u, o); }; window.__ask = () => { document.querySelector('.mdetail-head .row-menu button').click(); return new Promise(r => setTimeout(r, 300)).then(() => { const i = [...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.trim().startsWith('Delete agent')); if (i) i.click(); return !!i; }); }; 'delete helpers'"
+ },
+ {
+  "js": "__hold(/agent_delete/, 2500), 'the delete answers 2.5 s late'"
+ },
+ {
+  "expect": "__ask()",
+  "label": "delete: Delete agent… once more"
+ },
+ {
+  "until": "document.querySelector('dialog[open] .btn.danger')",
+  "timeout": 5,
+  "label": "delete: the dialog"
+ },
+ {
+  "click": "dialog[open] .btn.danger"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "history.back(), 'back to the Chat while the delete is out'"
+ },
+ {
+  "wait": 4
+ },
+ {
+  "expect": "location.pathname === '/chat' && [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('drive-del-c'))",
+  "label": "delete: the answer lands on the Chat as a toast; the page stays, and no panic (the probe)"
  }
 ]

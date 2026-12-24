@@ -1,0 +1,109 @@
+[
+ {
+  "js": "'The number rows of Upstreams and MCP servers stop at 0 under the keyboard: ArrowDown and PageDown at 0 leave 0, ArrowUp from 0 gives 1, and each draft is discarded. Run: scripts/ui-drive.py scripts/drive/connect-number-bounds.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --var UP=<an upstream id> --var MCP=<an MCP server id>'"
+ },
+ {
+  "nav": "/upstreams/@UP@"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "js": "window.__num = (t) => [...document.querySelectorAll('.mdetail-pane .prow')].find(r => r.querySelector('.prow-title')?.textContent.trim() === t)?.querySelector('input'); 'ok'"
+ },
+ {
+  "until": "!!__num('Timeout')",
+  "timeout": 10,
+  "label": "the upstream's Timeout row is up"
+ },
+ {
+  "js": "(() => { const i = __num('Timeout'); i.scrollIntoView({block: 'center'}); i.focus(); i.select(); return i.value; })()"
+ },
+ {
+  "type": "0"
+ },
+ {
+  "key": "ArrowDown"
+ },
+ {
+  "key": "PageDown"
+ },
+ {
+  "expect": "__num('Timeout').value === '0'",
+  "label": "upstream Timeout: ArrowDown and PageDown at 0 stay at 0"
+ },
+ {
+  "key": "ArrowUp"
+ },
+ {
+  "expect": "__num('Timeout').value === '1'",
+  "label": "upstream Timeout: ArrowUp from 0 gives 1"
+ },
+ {
+  "shot": "upstream-timeout"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.trim() === 'Discard')?.click(); 'discarded'"
+ },
+ {
+  "until": "!document.querySelector('.save-toast.show')",
+  "timeout": 5
+ },
+ {
+  "nav": "/mcp-servers/@MCP@"
+ },
+ {
+  "js": "window.__num = (t) => [...document.querySelectorAll('.mdetail-pane .prow')].find(r => r.querySelector('.prow-title')?.textContent.trim() === t)?.querySelector('input'); 'ok'"
+ },
+ {
+  "until": "!!__num('Timeout') && !!__num('Stop when idle')",
+  "timeout": 10,
+  "label": "the MCP server's Timeout and Stop when idle rows are up"
+ },
+ {
+  "js": "(() => { const i = __num('Timeout'); i.scrollIntoView({block: 'center'}); i.focus(); i.select(); return i.value; })()"
+ },
+ {
+  "type": "0"
+ },
+ {
+  "key": "ArrowDown"
+ },
+ {
+  "expect": "__num('Timeout').value === '0'",
+  "label": "MCP Timeout: ArrowDown at 0 stays at 0"
+ },
+ {
+  "js": "(() => { const i = __num('Stop when idle'); i.scrollIntoView({block: 'center'}); i.focus(); i.select(); return i.value; })()"
+ },
+ {
+  "type": "0"
+ },
+ {
+  "key": "ArrowDown"
+ },
+ {
+  "key": "PageDown"
+ },
+ {
+  "expect": "__num('Stop when idle').value === '0'",
+  "label": "MCP Stop when idle: ArrowDown and PageDown at 0 stay at 0"
+ },
+ {
+  "key": "PageUp"
+ },
+ {
+  "expect": "__num('Stop when idle').value === '10'",
+  "label": "MCP Stop when idle: PageUp from 0 gives 10"
+ },
+ {
+  "shot": "mcp-idle"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.trim() === 'Discard')?.click(); 'discarded'"
+ },
+ {
+  "until": "!document.querySelector('.save-toast.show')",
+  "timeout": 5
+ }
+]

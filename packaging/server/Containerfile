@@ -22,10 +22,11 @@ ARG TESSERACT_LANGS="eng deu"
 # Then the base's packages are brought up to date in the same RUN, so the image never carries a
 # base older than the packages installed on top of it. The document tools (document-conversion
 # design §6.2): PDF text (poppler-utils), text recognition with its language packs (tesseract)
-# and its orientation data (tesseract-osd: pages scanned on their side), and the sound of videos
-# (ffmpeg-free). Weak dependencies stay off, so each is named here.
-# pandoc and LibreOffice are not in the image yet: Settings > Documents shows the derived image
-# that adds them (docs/documents.md).
+# and its orientation data (tesseract-osd: pages scanned on their side), the sound of videos
+# (ffmpeg-free), RTF, LaTeX and the other text markups and Word equations (pandoc-cli), and old
+# Word and PowerPoint files (LibreOffice's Writer and Impress, which lmgw's document reader runs
+# confined by Landlock). Weak dependencies stay off, so each is named here. pandoc and LibreOffice
+# add about 885 MiB to the image (measured on Fedora 45, 2026-12-07).
 COPY nvidia-container-toolkit.repo /etc/yum.repos.d/lmgw-nvidia-container-toolkit.repo
 COPY RPM-GPG-KEY-lmgw-nvidia-container-toolkit /etc/pki/rpm-gpg/RPM-GPG-KEY-lmgw-nvidia-container-toolkit
 RUN rpmkeys --list | cut -d' ' -f1 | sort > /tmp/keys.before \
@@ -43,6 +44,7 @@ RUN rpmkeys --list | cut -d' ' -f1 | sort > /tmp/keys.before \
         nvidia-container-toolkit-base \
         git opus \
         poppler-utils tesseract tesseract-osd ffmpeg-free \
+        pandoc-cli libreoffice-writer libreoffice-impress \
         $(for lang in ${TESSERACT_LANGS}; do printf 'tesseract-langpack-%s ' "$lang"; done) \
         procps-ng iproute curl jq util-linux-core shadow-utils libcap \
     && dnf clean all \

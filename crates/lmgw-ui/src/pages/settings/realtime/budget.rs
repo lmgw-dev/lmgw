@@ -87,7 +87,11 @@ pub(in crate::pages::settings) fn BudgetPanel(
     let body = move || match budget.get() {
         None => view! { <div class="dim">"Sizing the cascade…"</div> }.into_any(),
         Some(Err(e)) => view! {
-            <div class="notice err">"The budget could not be read: " {e}</div>
+            <crate::widgets::LoadError
+                what="the cascade's budget"
+                error=Signal::stored(Some(e))
+                retry=Callback::new(move |()| refresh.update(|n| *n += 1))
+            />
         }
         .into_any(),
         Some(Ok(b)) => budget_view(b).into_any(),

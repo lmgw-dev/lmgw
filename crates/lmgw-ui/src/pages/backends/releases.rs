@@ -17,7 +17,7 @@ use lmgw_api_types::engine_releases::{
     EngineBuild, EngineRelease, NoKernelImage, ReleaseCheck, SupportRelease,
 };
 
-use super::{ago, local_ts, use_bk};
+use super::{ago, tip_ts, use_bk};
 use crate::fmt::fmt_bytes;
 
 const COLS: u32 = 5;
@@ -37,7 +37,7 @@ pub fn release_chip(pinned: &str, r: Option<&ReleaseCheck>) -> (&'static str, St
         format!(
             "\nchecked {} ({})",
             ago(&r.checked_at),
-            local_ts(&r.checked_at)
+            tip_ts(&r.checked_at)
         )
     };
     if let Some(e) = &r.error {
@@ -53,7 +53,7 @@ pub fn release_chip(pinned: &str, r: Option<&ReleaseCheck>) -> (&'static str, St
                  pinned builds; the newer one comes with the lmgw release that pins it.{when}",
                 r.latest_published
                     .as_deref()
-                    .map(|p| format!(" ({})", local_ts(p)))
+                    .map(|p| format!(" ({})", tip_ts(p)))
                     .unwrap_or_default()
             ),
         )
@@ -92,7 +92,7 @@ pub fn mark_reason(m: &NoKernelImage) -> String {
         t.push_str(&format!(
             "\nMarked {} ({}).",
             ago(&m.marked_at),
-            local_ts(&m.marked_at)
+            tip_ts(&m.marked_at)
         ));
     }
     t.push_str("\nThe engine runs its Vulkan build until the mark is cleared.");
@@ -181,7 +181,7 @@ fn ReleasesTable() -> impl IntoView {
                 <tbody>
                     <Show when=move || bk.releases.with(Option::is_none) && bk.releases_err.with(Option::is_none)>
                         <tr>
-                            <td colspan=COLS class="dim">"Loading…"</td>
+                            <td colspan=COLS><crate::widgets::Loading what="the release list"/></td>
                         </tr>
                     </Show>
                     {move || {

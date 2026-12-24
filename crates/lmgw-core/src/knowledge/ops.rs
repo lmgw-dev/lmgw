@@ -14,6 +14,7 @@ use quickdoc_core::embed::Embedder;
 use serde_json::Value;
 
 use crate::jobs::{JobKind, JobView, Spawn};
+use crate::principal::Refusal;
 use crate::quickdoc::{alias_for_identity, InProcessEmbedder, InProcessReranker};
 use crate::state::SharedState;
 
@@ -65,14 +66,14 @@ async fn kb_or_err(state: &SharedState, id: i64) -> Result<Kb, String> {
     store::get_kb(&state.knowledge.pool, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no knowledge base {id}"))
+        .ok_or_else(|| format!("No knowledge base {id}"))
 }
 
 async fn file_or_err(state: &SharedState, id: i64) -> Result<KbFile, String> {
     store::get_file(&state.knowledge.pool, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no knowledge-base file {id}"))
+        .ok_or_else(|| format!("No knowledge base file {id}"))
 }
 
 /// The embedding model's context length, when this gateway knows it: a
@@ -94,13 +95,13 @@ async fn check_sizes(
 ) -> Result<Option<String>, String> {
     if chunk_tokens < 1 {
         return Err(format!(
-            "chunk_tokens must be at least 1 (got {chunk_tokens})"
+            "The chunk size must be at least 1 (got {chunk_tokens})"
         ));
     }
     if overlap < 0 || overlap >= chunk_tokens {
         return Err(format!(
-            "chunk_overlap must be at least 0 and smaller than chunk_tokens ({chunk_tokens}); \
-             got {overlap}"
+            "The chunk overlap must be at least 0 and smaller than the chunk size \
+             ({chunk_tokens}): got {overlap}"
         ));
     }
     let limit = super::limit::input_limit(state, embed_alias).await;
@@ -133,28 +134,28 @@ async fn check_vision(state: &SharedState, alias: &str) -> Result<(), String> {
     state
         .snapshot()
         .resolve(alias)
-        .map_err(|e| format!("the vision model '{alias}' does not resolve: {e}"))?;
+        .map_err(|e| format!("The vision model '{alias}' does not resolve: {e}"))?;
     let vision = crate::capabilities::exposed::exposed_entry(state, alias)
         .await
         .and_then(|e| e.capabilities)
         .and_then(|c| c.vision);
     if vision == Some(false) {
         return Err(format!(
-            "'{alias}' does not take image input, so it cannot read a page without text — \
+            "'{alias}' does not take image input, so it cannot read a page without text: \
              pick a model with vision, or leave the vision model empty to skip such pages"
         ));
     }
     Ok(())
 }
 
-pub async fn create(state: &SharedState, req: CreateKb) -> Result<KbView, String> {
+pub async fn create(state: &SharedState, req: CreateKb) -> Result<KbView, Refusal> {
     let name = req.name.trim().to_string();
     if name.is_empty() {
-        return Err("a knowledge base needs a name".into());
+        return Err(Refusal::invalid("name", "A knowledge base needs a name"));
     }
     let embed_alias = req.embed_alias.trim().to_string();
     if embed_alias.is_empty() {
-        return Err("a knowledge base needs an embedding model (embed_alias)".into());
+        return Err("A knowledge base needs an embedding model".into());
     }
     let chunk_tokens = req.chunk_tokens.unwrap_or(DEFAULT_CHUNK_TOKENS);
     let chunk_overlap = req.chunk_overlap.unwrap_or(DEFAULT_CHUNK_OVERLAP);
@@ -168,7 +169,7 @@ pub async fn create(state: &SharedState, req: CreateKb) -> Result<KbView, String
         .map_err(|e| e.to_string())?
         .is_some()
     {
-        return Err(format!("a knowledge base named '{name}' already exists"));
+        return Err(name_taken(&name));
     }
     // The identity this base will be pinned to, learnt by embedding a probe.
     let embedder = InProcessEmbedder::probe(state.clone(), &embed_alias)
@@ -190,7 +191,7 @@ pub async fn create(state: &SharedState, req: CreateKb) -> Result<KbView, String
     )
     .await
     .map_err(|e| e.to_string())?;
-    view(state, &kb_or_err(state, id).await?).await
+    Ok(view(state, &kb_or_err(state, id).await?).await?)
 }
 
 /// What an edit changed besides the row.
@@ -207,13 +208,26 @@ pub struct EditOutcome {
     pub rechunk_files: u64,
 }
 
-pub async fn edit(state: &SharedState, id: i64, req: EditKbRequest) -> Result<EditOutcome, String> {
+/// A name another base has: `name_taken` on `name`, for the create and the
+/// rename alike.
+fn name_taken(name: &str) -> Refusal {
+    Refusal::taken(
+        "name",
+        format!("A knowledge base named '{name}' exists already: pick another name"),
+    )
+}
+
+pub async fn edit(
+    state: &SharedState,
+    id: i64,
+    req: EditKbRequest,
+) -> Result<EditOutcome, Refusal> {
     let kb = kb_or_err(state, id).await?;
     let pool = &state.knowledge.pool;
 
     let name = req.name.as_deref().map(str::trim).map(str::to_string);
     if name.as_deref() == Some("") {
-        return Err("a knowledge base needs a name".into());
+        return Err(Refusal::invalid("name", "A knowledge base needs a name"));
     }
     if let Some(n) = &name {
         if let Some(other) = store::get_kb_by_name(pool, n)
@@ -221,7 +235,7 @@ pub async fn edit(state: &SharedState, id: i64, req: EditKbRequest) -> Result<Ed
             .map_err(|e| e.to_string())?
         {
             if other.id != kb.id {
-                return Err(format!("a knowledge base named '{n}' already exists"));
+                return Err(name_taken(n));
             }
         }
     }
@@ -361,10 +375,9 @@ fn live_job(state: &SharedState, kb_id: i64) -> Option<JobView> {
 fn refuse_if_busy(state: &SharedState, kb: &Kb, allow: Option<JobKind>) -> Result<(), String> {
     match live_job(state, kb.id) {
         Some(j) if Some(j.kind.as_str()) != allow.map(|k| k.as_str()) => Err(format!(
-            "{} has a {} job running (job {}) — wait for it or cancel it first",
-            kb.label(),
-            j.kind,
-            j.id
+            "The knowledge base '{}' has a {} job running (job {}): wait for it or cancel it \
+             first",
+            kb.name, j.kind, j.id
         )),
         _ => Ok(()),
     }
@@ -442,7 +455,8 @@ pub async fn resume(state: &SharedState, kb_id: i64) -> Result<api::ResumeResult
                     job: Some(s.id()),
                     kind: Some(JobKind::KbIngest.as_str().to_string()),
                     message: Some(format!(
-                        "re-chunking {n} file(s) for {}: {why}",
+                        "Re-chunking {} for {}: {why}",
+                        crate::ops::counted(n as usize, "file", "files"),
                         kb.embed_alias
                     )),
                     rechunk: Some(why),
@@ -456,10 +470,10 @@ pub async fn resume(state: &SharedState, kb_id: i64) -> Result<api::ResumeResult
             kind: Some(JobKind::KbReembed.as_str().to_string()),
             message: Some(
                 if unembedded > 0 {
-                    "measuring the stored chunks against the model first — the files that do \
+                    "Measuring the stored chunks against the model first: the files that do \
                      not fit are re-chunked, the rest re-embedded"
                 } else {
-                    "clearing the re-embed mark"
+                    "Clearing the re-embed mark"
                 }
                 .to_string(),
             ),
@@ -469,8 +483,8 @@ pub async fn resume(state: &SharedState, kb_id: i64) -> Result<api::ResumeResult
     if pending == 0 {
         return Ok(api::ResumeResult {
             message: Some(format!(
-                "{} has nothing waiting — no job started",
-                kb.label()
+                "The knowledge base '{}' has nothing waiting: no job started",
+                kb.name
             )),
             ..Default::default()
         });
@@ -487,7 +501,10 @@ pub async fn resume(state: &SharedState, kb_id: i64) -> Result<api::ResumeResult
 pub async fn cancel(state: &SharedState, kb_id: i64) -> Result<api::CancelResult, String> {
     let kb = kb_or_err(state, kb_id).await?;
     let Some(j) = live_job(state, kb.id) else {
-        return Err(format!("{} has no job running", kb.label()));
+        return Err(format!(
+            "The knowledge base '{}' has no job running",
+            kb.name
+        ));
     };
     let message = crate::jobs::cancel(state, j.id).await?;
     Ok(api::CancelResult { job: j.id, message })
@@ -562,7 +579,7 @@ pub async fn upload(
             reason: Some(reason),
         };
         if bytes.is_empty() {
-            items.push(refuse("the file is empty".into()));
+            items.push(refuse("The file is empty".into()));
             continue;
         }
         let sniffed = match crate::extract::sniff_async(bytes.clone()).await {
@@ -608,7 +625,7 @@ pub async fn upload(
                     name: name.clone(),
                     outcome: UploadVerdict::Replaced,
                     reason: Some(format!(
-                        "the earlier attempt to ingest these bytes failed ({why}) — queued again"
+                        "The earlier attempt to ingest these bytes failed ({why}): queued again"
                     )),
                     file: store::get_file(pool, existing.id)
                         .await
@@ -624,12 +641,12 @@ pub async fn upload(
                     UploadVerdict::Duplicate
                 },
                 reason: Some(if same_name && existing.status != "ready" {
-                    "the same file is already queued for ingestion — skipped".to_string()
+                    "The same file is already queued for ingestion: skipped".to_string()
                 } else if same_name {
-                    "the same file is already in this knowledge base — skipped".to_string()
+                    "The same file is already in this knowledge base: skipped".to_string()
                 } else {
                     format!(
-                        "the same bytes are already in this knowledge base as '{}' — skipped",
+                        "The same bytes are already in this knowledge base as '{}': skipped",
                         existing.name
                     )
                 }),
@@ -667,11 +684,11 @@ pub async fn upload(
                     UploadVerdict::Replaced,
                     old.id,
                     Some(format!(
-                        "replaced the earlier '{name}' ({} bytes); its chunks stay searchable \
-                         until the new content is ingested{}",
-                        old.size,
+                        "Replaced the earlier '{name}' ({}): its chunks stay searchable until \
+                         the new content is ingested{}",
+                        lmgw_api_types::units::fmt_bytes(old.size.max(0) as u64),
                         if old.status == "ingesting" {
-                            " (it was being ingested — the new version follows right after)"
+                            " (it was being ingested: the new version follows right after)"
                         } else {
                             ""
                         }
@@ -720,7 +737,7 @@ pub async fn delete_file(
     let file = file_or_err(state, file_id).await?;
     if file.status == "ingesting" {
         return Err(format!(
-            "'{}' is being ingested right now — cancel the job first",
+            "'{}' is being ingested right now: cancel the job first",
             file.name
         ));
     }
@@ -830,8 +847,8 @@ pub async fn view_with(state: &SharedState, kb: &Kb, counts: KbCounts) -> Result
     let mut notes = Vec::new();
     if !resolvable {
         notes.push(format!(
-            "no model on this gateway resolves to {} any more — searches fall back to \
-             keywords and new files cannot be embedded until the model is back or the base \
+            "No model on this gateway resolves to {} any more: searches fall back to \
+             keywords, and new files cannot be embedded until the model is back or the base \
              is moved to another one",
             kb.embed_identity()
         ));
@@ -839,15 +856,15 @@ pub async fn view_with(state: &SharedState, kb: &Kb, counts: KbCounts) -> Result
     notes.extend(super::limit::notes(&limit, &kb.embed_alias));
     if let Some(max) = limit.tokens.filter(|m| kb.chunk_tokens as u64 > *m) {
         notes.push(format!(
-            "chunk_tokens {} is above what '{}' takes per input ({max} tokens: {}) — files \
-             fail to embed until the limit is raised or chunk_tokens lowered",
+            "The chunk size of {} tokens is above what '{}' takes per input ({max} tokens: \
+             {}): files fail to embed until the limit is raised or the chunk size lowered",
             kb.chunk_tokens, kb.embed_alias, limit.source
         ));
     }
     if live.is_none() && counts.pending > 0 {
         notes.push(format!(
-            "{} file(s) waiting and no job running — Resume ingests them",
-            counts.pending
+            "{} waiting and no job running: Resume ingests them",
+            crate::ops::counted(counts.pending as usize, "file", "files")
         ));
     }
     // Chunks without a vector, split by whose they are: a failed file's stale
@@ -864,25 +881,36 @@ pub async fn view_with(state: &SharedState, kb: &Kb, counts: KbCounts) -> Result
         unembedded.iter().partition(|f| f.status == "failed");
     let waiting: i64 = waiting_files.iter().map(|f| f.chunks).sum();
     for f in &failed_files {
+        // The verb and the pronoun count with the chunks.
+        let (have, them) = if f.chunks == 1 {
+            ("chunk has", "it")
+        } else {
+            ("chunks have", "them")
+        };
         notes.push(format!(
-            "'{}' failed ({}) and its {} earlier chunk(s) have no vector — they are found by \
-             keyword search only. Re-ingest the file once the cause is fixed, or delete it; \
-             Resume does not retry it",
+            "'{}' failed ({}), and its {} earlier {have} no vector: keyword search finds \
+             {them}, the vector search does not. Re-ingest the file once the cause is fixed, or \
+             delete it; Resume does not retry it",
             f.name,
             f.error.as_deref().unwrap_or("no reason recorded"),
-            f.chunks
+            f.chunks,
         ));
     }
     if waiting > 0 {
+        let (has, them) = if waiting == 1 {
+            ("has", "it")
+        } else {
+            ("have", "them")
+        };
         notes.push(format!(
-            "{waiting} of {} chunks have no vector — Resume re-embeds them, first re-chunking \
+            "{waiting} of {} chunks {has} no vector: Resume re-embeds {them}, first re-chunking \
              the files whose chunks are larger than '{}' takes",
             counts.chunks, kb.embed_alias
         ));
     } else if live.is_none() && kb.status == "re_embed_required" {
         notes.push(
-            "the base is marked as needing a re-embed but no chunk that can be embedded \
-             lacks a vector — Resume clears the mark"
+            "The base is marked as needing a re-embed but no chunk that can be embedded \
+             lacks a vector: Resume clears the mark"
                 .to_string(),
         );
     }
@@ -893,7 +921,7 @@ pub async fn view_with(state: &SharedState, kb: &Kb, counts: KbCounts) -> Result
             .filter(|j| j.kind == JobKind::KbReembed.as_str() && j.status == "failed")
         {
             if let Some(e) = &j.error {
-                notes.push(format!("the last re-embed failed: {e}"));
+                notes.push(format!("The last re-embed failed: {e}"));
             }
         }
     }
@@ -912,8 +940,8 @@ pub async fn view_with(state: &SharedState, kb: &Kb, counts: KbCounts) -> Result
                 .unwrap_or_default();
             if !files.is_empty() {
                 notes.push(format!(
-                    "{} file(s) are re-chunked for '{}' because {} ({}): {}",
-                    files.len(),
+                    "{} re-chunked for '{}' because {} ({}): {}",
+                    crate::ops::counted(files.len(), "file is", "files are"),
                     kb.embed_alias,
                     j.detail["rechunk_why"]
                         .as_str()
@@ -952,8 +980,8 @@ async fn rerank_note(state: &SharedState, kb: &Kb) -> Option<String> {
     let need = kb.chunk_tokens as u64 + super::limit::PAIR_SPECIAL_TOKENS as u64;
     (need >= max).then(|| {
         format!(
-            "the reranker '{alias}' takes {max} tokens per query + chunk pair ({}), and \
-             chunks of {} tokens leave the query no room — such pairs are not reranked \
+            "The reranker '{alias}' takes {max} tokens per query and chunk pair ({}), and \
+             chunks of {} tokens leave the query no room: such pairs are not reranked \
              (they keep their search order behind the reranked ones)",
             limit.source, kb.chunk_tokens
         )

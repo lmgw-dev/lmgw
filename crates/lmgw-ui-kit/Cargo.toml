@@ -27,6 +27,10 @@ web-sys = { version = "0.3", features = [
   "MediaQueryList", "CssStyleDeclaration",
   # Element sizes (a chart or pane follows its card, not the window).
   "HtmlElement", "ResizeObserver", "ResizeObserverEntry", "DomRectReadOnly",
+  # A model picker reads the catalog once it is first on screen (on_screen.rs).
+  "IntersectionObserver", "IntersectionObserverEntry",
+  # An open dialog hands the focus on when a change inside takes its control.
+  "MutationObserver", "MutationObserverInit",
   # Bringing a control into view; popovers placed from their anchor's rectangle.
   "ScrollIntoViewOptions", "ScrollLogicalPosition", "DomRect", "EventInit",
   "HtmlCollection", "FocusOptions", "KeyboardEvent", "MouseEvent", "Url",

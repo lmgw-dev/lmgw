@@ -16,6 +16,9 @@ use axum::Router;
 
 use crate::state::SharedState;
 
+/// Which bytes go out: a file's brotli copy or the file.
+mod encoding;
+
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../lmgw-ui/dist/"]
 struct UiDist;
@@ -25,13 +28,14 @@ struct UiDist;
 /// API call with HTML and hide the mistake. Prefixes end in `/` so a sibling
 /// SPA route can't be swallowed (`/mcp-servers` is a page, `/mcp` is the MCP
 /// protocol endpoint and matches its own route anyway).
-const API_PREFIXES: [&str; 10] = [
+const API_PREFIXES: [&str; 11] = [
     "api/",
     "v1/",
     "chat/api/",
     "audio-lab/api/",
     "image-lab/api/",
     "documents-lab/api/",
+    "video-lab/api/",
     "decision-lab/api/",
     "voice-lab/api/",
     "labs/api/",
@@ -86,6 +90,11 @@ async fn redirect_legacy(uri: Uri) -> Response {
 /// and hashes it (rust-embed's ETag), which for the debug wasm is most of the
 /// response time, so the file found here is the one served.
 async fn asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    // A file's brotli copy goes out in its place ([`encoding`]), never by
+    // its own name.
+    if path.ends_with(".br") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if let Some(file) = UiDist::get(&path) {
         respond(&path, file, &headers)
     } else if !path.contains('.') && !API_PREFIXES.iter().any(|p| path.starts_with(p)) {
@@ -158,6 +167,18 @@ fn serve(path: &str, req: &HeaderMap) -> Response {
 
 fn respond(path: &str, file: rust_embed::EmbeddedFile, req: &HeaderMap) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
+    // The build's brotli copy, when the browser takes it ([`encoding`]): the
+    // same type and cache rule, its own bytes, length and ETag.
+    let brotli = UiDist::get(&format!("{path}.br"));
+    let choice = encoding::choose(
+        req.get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        brotli.is_some(),
+    );
+    let file = match brotli {
+        Some(br) if choice.brotli => br,
+        _ => file,
+    };
     let csp = if mime.essence_str() == "text/html" {
         DASHBOARD_CSP
     } else {
@@ -193,6 +214,18 @@ fn respond(path: &str, file: rust_embed::EmbeddedFile, req: &HeaderMap) -> Respo
         header::CACHE_CONTROL,
         header::HeaderValue::from_static(cache),
     );
+    if choice.brotli {
+        h.insert(
+            header::CONTENT_ENCODING,
+            header::HeaderValue::from_static("br"),
+        );
+    }
+    if choice.vary {
+        h.append(
+            header::VARY,
+            header::HeaderValue::from_static("accept-encoding"),
+        );
+    }
     if let Ok(v) = header::HeaderValue::from_str(&etag) {
         h.insert(header::ETAG, v);
     }

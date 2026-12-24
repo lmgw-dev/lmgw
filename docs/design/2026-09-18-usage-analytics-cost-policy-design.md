@@ -265,6 +265,38 @@ question is "what is this month costing me", not "what is key #3 costing me".
 | Concurrency | auth middleware, guard released on drop | **429** + `Retry-After` | `key_rate` *(rev)* |
 | Budget exhausted (key or global) | after resolve, before dispatch | **403** | `key_budget` |
 
+**A scoped key is shown what it may use** *(rev 2026-11-26)*. `GET /v1/models`
+lists, in both dialects and before Anthropic's paging, only the names the key's
+scope admits, and `GET /v1/models/{id}` answers an id outside it with the 404 an
+id that does not exist gets, byte for byte. Both ask `policy::in_scope`, which
+is `policy::check_scope`, the check behind the 403 above, with the same inputs:
+the key the request resolved to and the name a client would send as `model`.
+The scope is matched against that name as asked, never against what an alias
+resolves to or its fallback, so an alias is listed on its own name and the
+passthrough id behind it only if the scope admits that id too. An entry's notes
+name the key no other model it may not ask for: a candidate alias's note names
+the candidates the scope admits and counts the rest, and an alias whose
+upstream's catalog does not list its target names that target only when the
+scope admits the name it is passed through under (`ExposedEntry::fit_to_scope`).
+`GET /v1/audio/voices` checks the scope as `/v1/audio/speech` does (`403
+key_scope`), so a key neither reads a model's voices nor starts its container
+through it. `POST /v1/responses` checks the scope before its routing stages, as
+the other model routes do, so a name outside the scope is the one 403 whether
+it exists, is held or is of another class. `/v1/realtime`, `POST
+/v1/realtime/calls` and `session.update` check the scope on a name of the
+client's own (the chat, transcription and speech model, never a
+`realtime.model_map` name or an OpenAI model name, which the owner's settings
+answer) before they resolve it, so outside the scope it is the one 403 whether
+it exists or not. A model the owner's settings chose (`realtime.default_model`,
+a `realtime.model_map` target, the default speech-to-text and text-to-speech
+models) that the scope does not admit is refused without its name ("key 'k' is
+not allowed to use the default realtime model (the setting
+realtime.default_model): it is outside this key's scope"), and a broken setting
+is reported naming it only to a key that may use it; the Logs row still names
+it. Documents model help says the same of its picture-description and
+page-reading models. No key, the owner and an unscoped key are shown
+everything.
+
 **Budget is a 403, deliberately not a 429.** The gpu-hold spec already
 established the reasoning for its own refusal: a 429 is the signal every SDK
 reads as "retry with backoff", and a budget that resets on the first of the

@@ -16,17 +16,17 @@
   "label": "the folder is listed"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "expect": "document.querySelector('.thread-folder .menu-pop .menu-item').textContent==='New chat here'",
+  "expect": "document.querySelector('.thread-folder + .thread-row-menu .menu-pop .menu-item').textContent==='New conversation here'",
   "label": "a plain folder's menu starts a chat"
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -48,7 +48,7 @@
   "wait": 0.3
  },
  {
-  "expect": "!!document.querySelector('dialog[open] .ongoing-grid')&&[...document.querySelectorAll('dialog[open] .folder-settings label')].some(l=>l.textContent.includes('required for an ongoing conversation'))",
+  "expect": "!!document.querySelector('dialog[open] .ongoing-grid')&&[...document.querySelectorAll('dialog[open] .folder-settings label')].some(l=>l.textContent.includes('required for an ongoing chat'))",
   "label": "ticked: the idle minutes show and the model is marked required"
  },
  {
@@ -86,17 +86,17 @@
   "label": "stored: ongoing 30 min, purge 365 days, archive global"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "expect": "document.querySelector('.thread-folder .menu-pop .menu-item').textContent==='New conversation'",
+  "expect": "document.querySelector('.thread-folder + .thread-row-menu .menu-pop .menu-item').textContent==='New conversation'",
   "label": "an ongoing folder's menu offers New conversation"
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 0
  },
  {
@@ -119,13 +119,13 @@
   "wait": 1.5
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 0
  },
  {
@@ -136,13 +136,13 @@
   "label": "New conversation once it has a message: a second thread, only it marked current"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 0
  },
  {
@@ -156,13 +156,13 @@
   "shot": "chat-ongoing-sidebar"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -229,7 +229,7 @@
   "wait": 2
  },
  {
-  "expect": "!document.querySelector('dialog[open]')&&(document.querySelector('.toast-host')||{textContent:''}).textContent.includes('folder 999999')",
+  "expect": "!document.querySelector('dialog[open]')&&(document.querySelector('.toast-host')||{textContent:''}).textContent.includes('Folder 999999')",
   "label": "a folder not in the list: no form, a toast says so"
  }
 ]

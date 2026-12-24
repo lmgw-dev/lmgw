@@ -136,7 +136,10 @@ fn WizardForm(seed: WizardSeed, open: RwSignal<bool>) -> impl IntoView {
             match res {
                 Ok(r) => {
                     let corpus = r.corpus;
-                    toasts.ok(format!("corpus {} created", corpus.corpus_id));
+                    toasts.ok_for(
+                        "Creating the corpus",
+                        format!("Corpus '{}' created", corpus.corpus_id),
+                    );
                     created.set(Some((corpus.id, corpus.corpus_id)));
                     state.bump();
                     // Saved: the modal stays up to show the ingest, and
@@ -208,13 +211,13 @@ fn WizardForm(seed: WizardSeed, open: RwSignal<bool>) -> impl IntoView {
                                 // one definition of "what this gateway can embed
                                 // with", so the two forms cannot disagree.
                                 <StackRow title="Embedding model" sub="Pinned at ingest" class="kb-picker">
-                                    <ModelPicker value=embed_model tasks=&["embedding"] recent_key="docs.embed"/>
+                                    <ModelPicker value=embed_model label="Embedding model" tasks=&["embedding"] recent_key="docs.embed"/>
                                 </StackRow>
                                 // Small local models are the intended ones (§8) —
                                 // ingestion is batch work — but any chat model the
                                 // gateway serves will do.
                                 <StackRow title="Extraction model" sub="Drives the span emitter; a small local model will do" class="kb-picker">
-                                    <ModelPicker value=ingest_model tasks=&["chat"] recent_key="docs.ingest"/>
+                                    <ModelPicker value=ingest_model label="Extraction model" tasks=&["chat"] recent_key="docs.ingest"/>
                                 </StackRow>
                             </PrefGroup>
                             <For each=move || sources.get() key=|s| s.key let:draft>

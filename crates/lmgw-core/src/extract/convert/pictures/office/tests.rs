@@ -238,7 +238,7 @@ fn a_workbook_with_media_says_its_pictures_are_not_exported_yet() {
         let mut f = z.by_index(i).unwrap();
         let mut b = Vec::new();
         std::io::Read::read_to_end(&mut f, &mut b).unwrap();
-        entries.push((f.name().to_string(), b));
+        entries.push((f.name().unwrap().into_owned(), b));
     }
     entries.push(("xl/media/image1.png".into(), png(2, 2)));
     let refs: Vec<(&str, &[u8])> = entries

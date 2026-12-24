@@ -55,6 +55,10 @@ pub struct McpServerView {
     /// never reaped for idleness (T17).
     pub open_tasks: i64,
     pub status_detail: Option<String>,
+    /// An offline device row's last sighting (RFC 3339 UTC), for the page to
+    /// say in its own time format; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_last_seen: Option<String>,
     /// A `device` row's key id (`api_keys.id`); `null` for every other row.
     pub device_key_id: Option<i64>,
     /// A `device` row's device, by its short name (`desktop`); `null` for

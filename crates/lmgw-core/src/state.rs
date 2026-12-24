@@ -20,11 +20,13 @@ use crate::store;
 use crate::telemetry::TelemetryBus;
 use crate::vram::VramScheduler;
 
+pub mod auto_pull;
 pub mod data_dir_lock;
 pub mod data_dirs;
 pub use data_dirs::{default_data_dir, home_default_data_dir, local_data_dir};
 pub mod dev_instance;
 pub mod fresh_install;
+mod runtime_frame;
 
 /// The host an entry point boots a gateway on: podman, the GPU and the rest
 /// of the machine (driver files, `nvidia-ctk`, `XDG_RUNTIME_DIR`).
@@ -124,6 +126,10 @@ pub struct AppState {
     /// post of one is the lab's 409, not a second dispatch. Here rather than
     /// in a `static` for [`Self::agent_ledger`]'s reason.
     pub lab_cells: crate::labs::claims::CellClaims,
+    /// The lab jobs running now, each with its latest progress report
+    /// (video-generation design §5): what a page reads while its run route
+    /// has not answered yet.
+    pub lab_progress: crate::labs::progress::LabProgress,
     /// What each open run has spent on traffic that stamped itself with
     /// `X-Lmgw-Run` (§3.1). An in-process run meters itself; a container's own
     /// `/v1` and `/mcp` calls arrive as ordinary requests and are folded in
@@ -138,10 +144,24 @@ pub struct AppState {
     /// container runtime. Live `rmcp` peers, reconciled against the snapshot
     /// on every reload.
     pub mcp: McpManager,
-    /// Every upstream request and stream, and the hub's file reads. Decodes
-    /// nothing (`no_gzip`): its wire behaviour is what it was before the
-    /// build turned the `gzip` feature on (find-a-model design D141).
+    /// Every upstream request and stream, a local model's container's
+    /// included. Decodes nothing (`no_gzip`): its wire behaviour is what it
+    /// was before the build turned the `gzip` feature on (find-a-model design
+    /// D141). Its redirects stay where an upstream's key and `extra_headers`
+    /// go already ([`crate::redirect::Rules::UPSTREAM`]): the request's own
+    /// origin, or `https` on its host; any other fails the request with an
+    /// error that names where it pointed.
     pub http: reqwest::Client,
+    /// The reads of public services whose redirects cross to another host
+    /// (the hub's file reads and ETags, which go on to its CDN; the update
+    /// feed, which GitHub sends on to its asset host; the audio.cpp catalog;
+    /// a docs corpus's pages): [`Self::http`] with reqwest's default
+    /// redirects. It carries no upstream key: the hub's token is an
+    /// `Authorization` header, which reqwest drops when the host changes. A
+    /// private update feed's `PRIVATE-TOKEN` or `Deploy-Token` is not
+    /// dropped: a redirect of that feed to another host gets it too, which
+    /// nothing guards yet (the `lmgw-update` crate's doc).
+    pub fetch_http: reqwest::Client,
     /// The Hugging Face hub's metadata reads (search, listings, trees,
     /// uploads, overviews), the one client that asks for gzip and decodes it:
     /// the hub's search pages are about 600 KB plain. Same connect timeout and
@@ -149,7 +169,7 @@ pub struct AppState {
     pub hub_http: reqwest::Client,
     /// The client the service-mode proxy and its health probe use
     /// (container-runtime §3.3), and the **only** thing that distinguishes it
-    /// from [`Self::http`]: `redirect::Policy::none()`.
+    /// from [`Self::fetch_http`]: `redirect::Policy::none()`.
     ///
     /// reqwest follows up to ten redirects by default and does not confine them
     /// to the origin it started on. Through a reverse proxy that is two bugs at
@@ -174,6 +194,20 @@ pub struct AppState {
     /// (llama egress design §4.2): probed in the background, kept until an
     /// edit, a transport failure, a media refusal or the row's Test drops it.
     pub llama_facts: crate::llama_facts::ExternalFacts,
+    /// The local models whose last start failed, until their next start
+    /// succeeds (`/api/models/full`'s `failed_starts`).
+    pub failed_starts: crate::ops::FailedStarts,
+    /// The local models whose container ended while ready without lmgw
+    /// stopping it, until their next start (`/api/models/full`'s
+    /// `stopped_by_itself`, `runtime::registry::exit_watch`).
+    pub stopped_by_itself: crate::ops::StoppedByItself,
+    /// The live stream's `runtime` frame as last sent, and whether a read of
+    /// it is on its way (`state/runtime_frame.rs`).
+    pub(crate) runtime_frame: runtime_frame::RuntimeFrame,
+    /// What each managed chat row's llama-server last said about its chat
+    /// template (model-capabilities design §3.7): kept after the container
+    /// stops and in the store, for the capabilities `/v1/models` publishes.
+    pub llama_said: crate::llama_facts::Remembered,
     /// How a reasoning "off" goes out on the cloud models whose provider
     /// refused the protocol's own off form (model-capabilities design §5.6):
     /// learned from the refusal, kept per route for the process's life.
@@ -299,6 +333,11 @@ pub struct AppState {
     /// ([`Self::set_dev_for_tests`]), nothing in production writes it after
     /// boot.
     dev: std::sync::atomic::AtomicBool,
+    /// Whether lmgw downloads a container image by itself
+    /// ([`auto_pull`], `LMGW_AUTO_PULL`): read at [`AppState::init_started`],
+    /// on in [`AppState::init_for_tests`]. Read through [`Self::auto_pull`];
+    /// an `AtomicBool` only so a test can flip it.
+    auto_pull: std::sync::atomic::AtomicBool,
     /// Where this lmgw runs and what its start was told (headless server
     /// design D2, D20): read once by the entry point, given to
     /// [`AppState::init_started`]. Read through [`Self::deployment`] and
@@ -808,6 +847,8 @@ impl AppState {
                  podman image store is shared with production"
             );
         }
+        let auto_pull = auto_pull::from_env();
+        auto_pull::say_at_boot(auto_pull);
         let snapshot = store::load_snapshot(&db)
             .await
             .map_err(|e| anyhow::anyhow!("loading config snapshot: {e}"))?;
@@ -819,6 +860,11 @@ impl AppState {
         // D141): the feature is on for the build, and an upstream's request
         // and stream stay as they were.
         let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .no_gzip()
+            .redirect(crate::redirect::policy(crate::redirect::Rules::UPSTREAM))
+            .build()?;
+        let fetch_http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .no_gzip()
             .build()?;
@@ -863,6 +909,10 @@ impl AppState {
         );
         #[cfg(not(windows))]
         let registry = runtime::registry::Registry::new(runner, http.clone());
+        // A ready container that ends by itself is seen when it ends
+        // (`registry/exit_watch.rs`): the gateway's own registry only, never
+        // a test's.
+        registry.watch_exits();
         // The tool pool's size by hand, as stored (document-conversion
         // design §7.7); every publish applies it again (`publish_over`).
         crate::extract::convert::pool::configure(snapshot.settings.documents.tool_slots);
@@ -893,14 +943,20 @@ impl AppState {
             login_nonces: Default::default(),
             accounts: Default::default(),
             lab_cells: Default::default(),
+            lab_progress: Default::default(),
             agent_meters: Default::default(),
             agent_services: Default::default(),
             mcp: McpManager::new(),
             http,
+            fetch_http,
             hub_http,
             proxy_http,
             catalog: CatalogCache::default(),
             llama_facts: Default::default(),
+            failed_starts: Default::default(),
+            stopped_by_itself: Default::default(),
+            runtime_frame: Default::default(),
+            llama_said: Default::default(),
             reasoning_learned: Default::default(),
             upstream_quota: Default::default(),
             gguf_cache: GgufSummaryCache::default(),
@@ -927,6 +983,7 @@ impl AppState {
             routing_write: Default::default(),
             snapshot_loads: SnapshotLoads::default(),
             dev: std::sync::atomic::AtomicBool::new(dev),
+            auto_pull: std::sync::atomic::AtomicBool::new(auto_pull),
             start: std::sync::RwLock::new(start_facts),
             update_notice: Default::default(),
             builds: Default::default(),
@@ -1065,6 +1122,13 @@ impl AppState {
         ChatTurnHold(self.chat_live.begin_as(id, None, 0).await)
     }
 
+    /// Whether a turn answers Chat thread `id` now, or a user message waits
+    /// for one (a test waits for a stopped turn to let the thread go).
+    #[doc(hidden)]
+    pub fn chat_turn_running_for_tests(&self, id: i64) -> bool {
+        self.chat_live.running(id)
+    }
+
     /// What waits to enter Chat thread `id` enters now, if no turn of it
     /// runs, as an ended task's follower delivers it (MCP Tasks design
     /// §3.1): how many results entered. A test that seeds its task rows by
@@ -1136,10 +1200,16 @@ impl AppState {
             login_nonces: Default::default(),
             accounts: Default::default(),
             lab_cells: Default::default(),
+            lab_progress: Default::default(),
             agent_meters: Default::default(),
             agent_services: Default::default(),
             mcp: McpManager::new(),
             http: reqwest::Client::builder()
+                .no_gzip()
+                .redirect(crate::redirect::policy(crate::redirect::Rules::UPSTREAM))
+                .build()
+                .expect("a client with a custom redirect policy always builds"),
+            fetch_http: reqwest::Client::builder()
                 .no_gzip()
                 .build()
                 .expect("a default client always builds"),
@@ -1151,6 +1221,10 @@ impl AppState {
                 .expect("a client with no redirect policy always builds"),
             catalog: CatalogCache::default(),
             llama_facts: Default::default(),
+            failed_starts: Default::default(),
+            stopped_by_itself: Default::default(),
+            runtime_frame: Default::default(),
+            llama_said: Default::default(),
             reasoning_learned: Default::default(),
             upstream_quota: Default::default(),
             gguf_cache: GgufSummaryCache::default(),
@@ -1232,6 +1306,7 @@ impl AppState {
             // from a dev shell must not get a different gateway. A test that
             // wants one says so with `set_dev_for_tests`.
             dev: std::sync::atomic::AtomicBool::new(false),
+            auto_pull: std::sync::atomic::AtomicBool::new(true),
             start: Default::default(),
             update_notice: Default::default(),
             builds: Default::default(),
@@ -1251,6 +1326,9 @@ impl AppState {
         let _ = app.me.set(Arc::downgrade(&app));
         app.wire_runtime(&app.runtime());
         app.mcp.set_state(&app);
+        // A test gateway connects MCP servers from its first reload: no boot
+        // (`server::spawn_background_tasks`) opens the manager here.
+        app.mcp.open();
         // No boot runs in a test state (`server::run` is what spawns it), so
         // there is no reconciliation to wait for; a test of the boot window
         // clears this itself.
@@ -1311,6 +1389,18 @@ impl AppState {
     #[doc(hidden)]
     pub fn set_dev_for_tests(&self, dev: bool) {
         self.dev.store(dev, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether lmgw downloads a container image by itself ([`auto_pull`]).
+    pub fn auto_pull(&self) -> bool {
+        self.auto_pull.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Test-only: switch [`Self::auto_pull`] as `LMGW_AUTO_PULL` would.
+    #[doc(hidden)]
+    pub fn set_auto_pull_for_tests(&self, on: bool) {
+        self.auto_pull
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// What this gateway's start was told and did (headless server design
@@ -1404,19 +1494,61 @@ impl AppState {
 
     /// What a registry learns from the state around it: whose containers it
     /// starts — this data dir's instance id, the `lmgw.owner` label the
-    /// reconciliation pass after boot keys on (`registry/unheld.rs`) — and
-    /// what a settled start tells the rest of lmgw: the new container's PID
-    /// (§4.7) and the dashboard's VRAM frame, whether or not its requester is
-    /// still there (`registry/owned.rs`).
+    /// reconciliation pass after boot keys on (`registry/unheld.rs`) — that
+    /// a model's runtime state changed (the `runtime` frame,
+    /// `state/runtime_frame.rs`, which sends the VRAM frame after it), what a
+    /// settled start tells the rest of lmgw: the new container's PID (§4.7)
+    /// and what a chat container said about its chat template, whether or
+    /// not its requester is still there (`registry/owned.rs`), and what a
+    /// start that failed or a container that ended by itself leaves for the
+    /// Models page, before its entry goes.
     fn wire_runtime(&self, registry: &runtime::registry::Registry) {
         registry.set_owner(self.builds.instance_id().to_string());
         self.wire_cdi(&self.cdi());
         registry.set_cdi(self.cdi());
         let me = self.me.get().cloned();
-        registry.set_on_started(Box::new(move || {
+        let exited = me.clone();
+        let failed = me.clone();
+        let changed = me.clone();
+        // Any model's runtime state changed (starting, ready, stopping,
+        // gone, a climb's mark): the dashboard is told now rather than at
+        // the next status tick (`state/runtime_frame.rs`).
+        registry.set_on_changed(Box::new(move || {
+            if let Some(state) = changed.as_ref().and_then(std::sync::Weak::upgrade) {
+                state.runtime_changed();
+            }
+        }));
+        registry.set_on_started(Box::new(move |class, model_id, generation| {
             if let Some(state) = me.as_ref().and_then(std::sync::Weak::upgrade) {
+                // It started again: what ended it last time is over.
+                state.stopped_by_itself.clear(class, model_id);
                 state.vram.cache_pids(&state);
-                crate::vram::broadcast(&state);
+                // What the new container said about its chat template
+                // (model-capabilities design §3.7): that container's alone,
+                // off the start's own path, which waits for nothing of it.
+                if class == runtime::Class::Chat {
+                    let model_id = model_id.to_string();
+                    tokio::spawn(async move {
+                        crate::llama_facts::remember(&state, &model_id, Some(generation)).await;
+                    });
+                }
+            }
+        }));
+        // A container that ended by itself: kept for the Models page before
+        // its entry goes (the registry calls this before it stops the entry,
+        // and the entry's going is the runtime frame a page reads the list
+        // again on).
+        registry.set_on_exited(Box::new(move |class, model_id, sentence| {
+            if let Some(state) = exited.as_ref().and_then(std::sync::Weak::upgrade) {
+                state.stopped_by_itself.record(class, model_id, sentence);
+            }
+        }));
+        // A start that failed: kept for the Models page in the same order,
+        // before the entry's going goes out. Its requester's answer records
+        // it too (`vram::start_failed`), which changes nothing once this ran.
+        registry.set_on_start_failed(Box::new(move |class, model_id, err| {
+            if let Some(state) = failed.as_ref().and_then(std::sync::Weak::upgrade) {
+                crate::vram::record_failed_start(&state, class, model_id, err);
             }
         }));
     }
@@ -1647,7 +1779,7 @@ impl AppState {
     /// the live connections towards the snapshot it is given, so the newest
     /// is always the right one.
     pub async fn reconcile_mcp(&self) {
-        self.mcp.reconcile(&self.snapshot()).await;
+        self.mcp.reconcile().await;
     }
 
     /// Publish `snap` with whatever lease and serving TLS listener the
@@ -1779,7 +1911,7 @@ impl AppState {
     /// connection-config change.
     pub async fn reload_snapshot(&self) -> Result<Arc<Snapshot>, GatewayError> {
         let snap = self.publish_snapshot().await?;
-        self.mcp.reconcile(&snap).await;
+        self.mcp.reconcile().await;
         Ok(snap)
     }
 
@@ -1795,7 +1927,7 @@ impl AppState {
         let published = self.publish_snapshot().await;
         drop(routing);
         let snap = published?;
-        self.mcp.reconcile(&snap).await;
+        self.mcp.reconcile().await;
         Ok(snap)
     }
 

@@ -7,22 +7,59 @@
 //             score and a noul answer on two cells (as written, order reversed);
 //   voices:   GET /voice-lab/api/model (the facts of a voice-design model) and /voice-lab/api/rounds
 //             (one round of three candidates, silent WAVs as data URLs).
+//   audio:    GET /audio-lab/api/models (one text-to-speech model, audio/tts-demo, so the page has one to
+//             pick) and its voice list (empty), the history of the groups this page made (empty to start with);
+//   documents: the history of the groups this page made (empty to start with).
 // Everything else goes to the dev instance as it is.
+//
+// The runs (a press of Generate / Ask / Convert / Run) are answered too, with a canned answer per lab,
+// and the group a press made is kept in the page (its history shows it, newest first, and reading it by id
+// finds it, so the card lands as it does after a real run). No request reaches a model:
+//   image:     POST /image-lab/api/groups, .../groups/{id}/run: one 512x512 SVG data-URL picture;
+//   audio:     POST /audio-lab/api/groups, then /speech (a one-second silent WAV), /transcriptions and
+//              /tasks/run (a short transcript as JSON);
+//   decision:  POST /decision-lab/api/groups, .../groups/{id}/cells/{n}, /decision-lab/api/count: one
+//              choice with its probabilities, a score and a noul per question the form has;
+//   documents: POST /documents-lab/api/groups, .../groups/{id}/run: one converted file with a short
+//              Markdown text (GET /labs/api/artifacts/<id> answers it);
+//   voices:    POST /voice-lab/api/rounds: one round of the number of candidates asked, silent WAVs.
+// The answers have the shapes of lmgw-api-types (`LabGroupView`, `ImageLabAnswer`, `LabCellResult`,
+// `DocumentsLabAnswer`, `VoiceRound`), not a guess.
 //
 // Loaded with `scripts/ui-matrix.py --init-script scripts/drive/lab-fake.js` (or ui-drive.py), before
 // the page's own scripts. The scenario is sessionStorage's "lmgw.fake.lab", a JSON object
-// {image: bool, decision: bool, voices: bool}; `?fake-lab=all` on any URL sets all three. Without
-// either nothing is faked. window.__labFakeAnswered counts the answers by key.
+// {image, decision, voices, audio, documents: bool}; `?fake-lab=all` on any URL sets image, decision
+// and voices (the histories and facts the shots need, the real audio and documents labs left as they
+// are); `?fake-lab=runs` sets all five (what labs-run.json uses). Without either nothing is faked. window.__labFakeAnswered counts the answers by key.
+//
+// Forced failure, one lab at a time: sessionStorage's "lmgw.fake.lab.fail", a JSON object of the same
+// keys, or `?fake-lab-fail=image,audio` (a comma list; `all` for every lab) on any URL. The run request
+// of a lab named there answers 500 with the admin plane's flat error body,
+// {"code": "fake_failure", "message": "fake failure: ..."}, which every lab's run call reads with
+// `api::checked`. The group is kept all the same, with no run, as the gateway keeps it when a run
+// fails to start. Reload after setting it by hand.
 //
 // The data is made up and looks it: models are *-demo, texts are about example.com tickets.
 (() => {
   "use strict";
   let want = null;
+  let fail = {};
   try {
-    if (new URL(location.href).searchParams.get("fake-lab") === "all") {
+    const q = new URL(location.href).searchParams;
+    if (q.get("fake-lab") === "all") {
       sessionStorage.setItem("lmgw.fake.lab", JSON.stringify({ image: true, decision: true, voices: true }));
     }
+    if (q.get("fake-lab") === "runs") {
+      sessionStorage.setItem("lmgw.fake.lab", JSON.stringify(
+        { image: true, decision: true, voices: true, audio: true, documents: true }));
+    }
+    const f = q.get("fake-lab-fail");
+    if (f !== null) {
+      const names = f === "all" ? ["image", "decision", "voices", "audio", "documents"] : f.split(",");
+      sessionStorage.setItem("lmgw.fake.lab.fail", JSON.stringify(Object.fromEntries(names.map((n) => [n, true]))));
+    }
     want = JSON.parse(sessionStorage.getItem("lmgw.fake.lab") || "null");
+    fail = JSON.parse(sessionStorage.getItem("lmgw.fake.lab.fail") || "{}") || {};
   } catch (_) {
     want = null;
   }
@@ -154,14 +191,241 @@
       candidates: [1, 2, 3].map((i) => ({ index: i - 1, seed: 4100 + i, duration_ms: 1000, bytes: 16044, mime: "audio/wav", url: wav })) },
   ] };
 
+  // --- the runs ------------------------------------------------------------------------------
+  // Groups the page made, newest first, and the texts a run kept (GET /labs/api/artifacts/<id>).
+  const made = { image: [], audio: [], decision: [], documents: [] };
+  const texts = {};
+  let seq = 9600;
+  const next = () => ++seq;
+  const refuse = () => json({ code: "fake_failure", message: "fake failure: the run was refused by lab-fake.js" }, 500);
+  const bodyOf = async (input, init) => {
+    try {
+      if (init && init.body !== undefined && init.body !== null) {
+        if (typeof init.body === "string") return JSON.parse(init.body);
+        return init.body;
+      }
+      if (typeof Request !== "undefined" && input instanceof Request) {
+        const c = input.clone();
+        if ((input.headers.get("content-type") || "").includes("multipart")) return await c.formData();
+        const t = await c.text();
+        return t ? JSON.parse(t) : null;
+      }
+    } catch (_) { /* no body */ }
+    return null;
+  };
+  const wavBytes = () => {
+    const n = 8000, buf = new Uint8Array(44 + n * 2), v = new DataView(buf.buffer);
+    const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    s(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); s(8, "WAVE"); s(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); s(36, "data"); v.setUint32(40, n * 2, true);
+    return buf;
+  };
+  const group = (lab, title, form, plan) => {
+    const g = { id: next(), lab, title, form, plan, override: null, created_at: T, runs: [], artifacts: [],
+      item: null, in_flight: false };
+    made[lab].unshift(g);
+    return g;
+  };
+  const find = (lab, id) => made[lab].find((g) => g.id === Number(id));
+  const attach = (g, o) => {
+    const r = run(Object.assign({ id: next(), group_id: g.id, cell: g.runs.length }, o));
+    r.artifacts.forEach((a) => { a.run_id = r.id; });
+    g.runs.push(r);
+    return r;
+  };
+  const art2 = (name, mime, href, size, role) => ({ id: next(), run_id: null, role: role || "output", ord: 0, name, mime,
+    size, sha256: "0".repeat(64), data_url_head: null, href, created_at: T });
+
+  // Answers a request of the runs' plane, or null when it is not one of them.
+  const runRoute = async (path, method, input, init) => {
+    let m;
+    if (method === "POST" && want.image && path === "/image-lab/api/groups") {
+      const f = (await bodyOf(input, init)) || {};
+      return json(group("image", f.prompt || "a picture", { form: f, image: null, mask: null },
+        [{ model: f.model || "image/sdxl-demo", variant: "" }]));
+    }
+    if (method === "POST" && want.image && (m = path.match(/^\/image-lab\/api\/groups\/(\d+)\/run$/))) {
+      const g = find("image", m[1]);
+      if (!g) return json({ code: "not_found", message: "no such group" }, 404);
+      if (fail.image) return refuse();
+      const model = (g.plan[0] || {}).model || "image/sdxl-demo";
+      attach(g, { endpoint: "/v1/images/generations", model_asked: model, answered_by: model, latency_ms: 9100,
+        request: JSON.stringify({ model, prompt: g.title, n: 1, size: "512x512" }),
+        artifacts: [art2("image-demo-1.png", "image/svg+xml", svg("#3b6ea8", "#e0a65a", "1 of 1"), 734003)] });
+      return json({ group: g, store_error: null });
+    }
+    if (method === "POST" && want.audio && path === "/audio-lab/api/groups") {
+      const a = (await bodyOf(input, init)) || {};
+      const f = a.form || {};
+      const title = (f.speech && f.speech.input) || f.input || "a spoken line";
+      return json(group("audio", title, f, [{ model: a.model || "audio/tts-demo", variant: "" }]));
+    }
+    if (method === "POST" && want.audio
+      && (m = path.match(/^\/audio-lab\/api\/(speech|transcriptions|tasks\/run)$/))) {
+      return { route: m[1] };
+    }
+    if (method === "POST" && want.decision && path === "/decision-lab/api/groups") {
+      const a = (await bodyOf(input, init)) || {};
+      const f = a.form || {};
+      const variants = ["as_written", ...(a.variants || []).filter((v) => v !== "as_written")];
+      const plan = (a.models || []).flatMap((model) => variants.map((variant) => ({ model, variant })));
+      const g = group("decision", (f.state || "").split("\n")[0] || "a question", f, plan);
+      g.override = a.override || null;
+      return json(g);
+    }
+    if (method === "POST" && want.decision && (m = path.match(/^\/decision-lab\/api\/groups\/(\d+)\/cells\/(\d+)$/))) {
+      const g = find("decision", m[1]);
+      const cell = Number(m[2]);
+      if (!g || !g.plan[cell]) return json({ code: "not_found", message: "no such cell" }, 404);
+      if (fail.decision) return refuse();
+      const ans = {};
+      for (const q of (g.form.questions || [])) {
+        const k = q.kind || {};
+        if (k.type === "choice") {
+          const names = (k.options || []).map((o) => o.name);
+          const probs = Object.fromEntries(names.map((n, i) => [n, i === 0 ? 0.7 : 0.3 / Math.max(1, names.length - 1)]));
+          ans[q.id] = { type: "choice", choice: names[0] || "", probabilities: probs, confidence: 0.7 };
+        } else if (k.type === "score") {
+          const lv = k.levels || [];
+          ans[q.id] = { type: "score", score: 1.8, legend: Object.fromEntries(lv.map((l, i) => [i, l])),
+            probabilities: Object.fromEntries(lv.map((l, i) => [i, i === 2 ? 0.6 : 0.4 / Math.max(1, lv.length - 1)])), confidence: 0.6 };
+        } else {
+          ans[q.id] = { type: "noul", noul: 0.8, confidence: 0.6 };
+        }
+      }
+      const model = g.plan[cell].model;
+      const r = attach(g, { cell, variant: g.plan[cell].variant, endpoint: "/v1/systemone", model_asked: model,
+        answered_by: model, latency_ms: 140, request: "{}", input_tokens: 212, output_tokens: 0,
+        response: JSON.stringify({ model, answers: ans, usage: { input_tokens: 212, output_tokens: 0 } }) });
+      return json({ run: r, store_error: null });
+    }
+    if (method === "POST" && want.decision && path === "/decision-lab/api/count") {
+      const a = (await bodyOf(input, init)) || {};
+      return json({ model: a.model || "", not_counted: "counting is not available in the demo", state: null,
+        questions: [], approx: [], estimates: [], answered_by: null });
+    }
+    if (method === "POST" && want.documents && path === "/documents-lab/api/groups") {
+      const data = await bodyOf(input, init);
+      let form = {};
+      let files = [];
+      try {
+        if (data && typeof data.get === "function") {
+          form = JSON.parse(data.get("form") || "{}");
+          files = data.getAll("file");
+        }
+      } catch (_) { /* a form that does not read */ }
+      const refs = [];
+      const inputs = [];
+      let up = 0;
+      for (const ref of (form.files || [])) {
+        if (ref.id) { refs.push(ref); continue; }
+        const f = files[up++];
+        const a = art2(ref.name, (f && f.type) || "text/plain", "/labs/api/artifacts/0", (f && f.size) || 0, "input");
+        a.href = "/labs/api/artifacts/" + a.id;
+        inputs.push(a);
+        refs.push({ id: a.id, name: ref.name });
+      }
+      form.files = refs;
+      const g = group("documents", refs.length === 1 ? refs[0].name : (refs[0] ? refs[0].name + " and " + (refs.length - 1) + " more" : "no files"),
+        form, [{ model: "documents/convert", variant: "native" }]);
+      g.artifacts = inputs;
+      return json(g);
+    }
+    if (method === "POST" && want.documents && (m = path.match(/^\/documents-lab\/api\/groups\/(\d+)\/run$/))) {
+      const g = find("documents", m[1]);
+      if (!g) return json({ code: "not_found", message: "no such group" }, 404);
+      if (fail.documents) return refuse();
+      const outs = [];
+      const docs = (g.form.files || []).map((f, index) => {
+        const id = next();
+        texts[id] = "# " + f.name + "\n\nA short converted text from example.com.\n\n- the first point\n- the second point\n";
+        outs.push(Object.assign(art2(f.name.replace(/\.[^.]*$/, "") + ".md", "text/markdown", "/labs/api/artifacts/" + id, texts[id].length), { id, ord: index }));
+        return { index, name: f.name, status: "converted", format: "txt", parts: 1, content: "lab-artifact:" + id, structure: null,
+          warnings: [], error: null, stats: { parts_by_source: { text_layer: 1, ocr: 0, vision: 0, native: 0 },
+            headings: [1, 0, 0, 0, 0, 0], tables: 0, table_cells: 0, pictures: 0, model_calls: 0, time_ms: 12 } };
+      });
+      attach(g, { variant: "native", endpoint: "/v1/documents/convert", model_asked: "documents/convert",
+        answered_by: "documents/convert", latency_ms: 40, request: "{}", response_type: "application/json",
+        response: JSON.stringify({ documents: docs, summary: { files: docs.length, converted: docs.length, partial: 0, failed: 0, skipped: 0 },
+          tools: [], warnings: [] }), artifacts: outs });
+      return json({ group: g, store_error: null, job: null });
+    }
+    if (method === "POST" && want.voices && path === "/voice-lab/api/rounds") {
+      const a = (await bodyOf(input, init)) || {};
+      if (fail.voices) return refuse();
+      const r = Object.assign({}, rounds.rounds[0], { id: "r-demo-" + next(), alias: a.alias || "audio/voice-design-demo",
+        answered_by: a.alias || "audio/voice-design-demo", text: a.text || "", description: a.description || null,
+        language: a.language || "en", voice: a.voice || null, asked: a.count || 3,
+        candidates: Array.from({ length: a.count || 3 }, (_, i) => ({ index: i, seed: 4200 + i, duration_ms: 1000,
+          bytes: 16044, mime: "audio/wav", url: wav })) });
+      rounds.rounds.unshift(r);
+      return json(r);
+    }
+    if (method === "GET" && (m = path.match(/^\/labs\/api\/artifacts\/(\d+)$/)) && texts[m[1]] !== undefined) {
+      return new Response(texts[m[1]], { status: 200, headers: { "content-type": "text/markdown" } });
+    }
+    if (method === "GET" && (m = path.match(/^\/labs\/api\/(image|audio|decision|documents)\/groups\/(\d+)$/)) && want[m[1]]) {
+      const g = find(m[1], m[2]) || (m[1] === "image" ? imageGroups : m[1] === "decision" ? decisionGroups : []).find((x) => x.id === Number(m[2]));
+      return g ? json(g) : json({ code: "not_found", message: "no such group" }, 404);
+    }
+    if (method === "GET" && (m = path.match(/^\/labs\/api\/(audio|documents)\/groups$/)) && want[m[1]]) {
+      return json({ groups: made[m[1]], total: made[m[1]].length, older: 0 });
+    }
+    if (method === "GET" && (m = path.match(/^\/labs\/api\/(audio|documents)\/usage$/)) && want[m[1]]) {
+      return json(usage(m[1], made[m[1]].length, made[m[1]].length, 0, 0));
+    }
+    if (method === "GET" && want.audio && path === "/audio-lab/api/voices") {
+      return json({ voices: [], missing: [] });
+    }
+    if (method === "GET" && want.audio && path === "/audio-lab/api/models") {
+      return json({ models: [{ alias: "audio/tts-demo", model_id: "tts-demo", family: "demo_tts", task: "tts", mode: "offline" }] });
+    }
+    return null;
+  };
+  // A speech, transcription or task run of the Audio lab, once its group is known.
+  const audioRun = (route, g) => {
+    if (!g) return json({ error: "no such group" }, 404);
+    if (fail.audio) return refuse();
+    const model = (g.plan[0] || {}).model || "audio/tts-demo";
+    if (route === "speech") {
+      attach(g, { endpoint: "/v1/audio/speech", model_asked: model, answered_by: model, latency_ms: 800, request: "{}",
+        response_type: "audio/wav", artifacts: [art2("speech.wav", "audio/wav", wav, 16044)] });
+      return new Response(wavBytes(), { status: 200, headers: { "content-type": "audio/wav" } });
+    }
+    const out = { text: "The North Wind and the Sun were disputing which was the stronger." };
+    attach(g, { endpoint: route === "transcriptions" ? "/v1/audio/transcriptions" : "/v1/tasks/run", model_asked: model,
+      answered_by: model, latency_ms: 600, request: "{}", response_type: "application/json", response: JSON.stringify(out) });
+    return json(out);
+  };
+
   const realFetch = window.fetch;
   window.fetch = function (input, init) {
     const url = typeof input === "string" ? input : (input && input.url) || String(input);
     const u = new URL(url, location.href);
     const path = u.pathname;
+    const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      const self = this, args = arguments;
+      return runRoute(path, method, input, init).then((r) => {
+        if (r && r.route) { count("audio_" + r.route); return audioRun(r.route, find("audio", u.searchParams.get("group"))); }
+        if (r) { count("run " + path.replace(/\d+/g, "N")); return r; }
+        return realFetch.apply(self, args);
+      });
+    }
+    if (method === "GET") {
+      const hit = runRoute(path, method, input, init);
+      return hit.then((r) => r || fake(path, u, this, arguments));
+    }
+    return fake(path, u, this, arguments);
+  };
+  const fake = (path, u, self, args) => {
+    const input = args[0];
     if (want.image && path === "/labs/api/image/groups") {
       count("image_groups");
-      return Promise.resolve(json({ groups: imageGroups, total: imageGroups.length, older: 0 }));
+      const all = made.image.concat(imageGroups);
+      return Promise.resolve(json({ groups: all, total: all.length, older: 0 }));
     }
     if (want.image && path === "/labs/api/image/usage") {
       return Promise.resolve(json(usage("image", 2, 2, 2, 1535129)));
@@ -172,7 +436,8 @@
     }
     if (want.decision && path === "/labs/api/decision/groups") {
       count("decision_groups");
-      return Promise.resolve(json({ groups: decisionGroups, total: decisionGroups.length, older: 0 }));
+      const all = made.decision.concat(decisionGroups);
+      return Promise.resolve(json({ groups: all, total: all.length, older: 0 }));
     }
     if (want.decision && path === "/labs/api/decision/usage") {
       return Promise.resolve(json(usage("decision", 2, 3, 0, 0)));
@@ -185,6 +450,6 @@
       count("voice_rounds");
       return Promise.resolve(json(rounds));
     }
-    return realFetch.apply(this, arguments);
+    return realFetch.apply(self, args);
   };
 })();

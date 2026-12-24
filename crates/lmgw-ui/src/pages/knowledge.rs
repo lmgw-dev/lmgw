@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::scope::Scope;
-use crate::widgets::list_pane::{ListRefs, Nav};
+use crate::widgets::list_pane::{ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
 use crate::widgets::{use_toasts, Dot};
 
@@ -126,8 +126,8 @@ fn cancel_job(toasts: crate::widgets::Toasts, id: i64) {
         match crate::api::post::<Value, _>(format!("/api/knowledge/bases/{id}/cancel"), &json!({}))
             .await
         {
-            Ok(_) => toasts.ok("cancel requested"),
-            Err(e) => toasts.err(e.to_string()),
+            Ok(_) => toasts.ok_for("Cancelling the job", "Cancel requested"),
+            Err(e) => toasts.err_for("Cancelling the job", e),
         }
     });
 }
@@ -141,8 +141,11 @@ pub fn resume_kb(toasts: crate::widgets::Toasts, ctx: KbCtx) {
         )
         .await
         {
-            Ok(v) => toasts.ok(v.message.unwrap_or_else(|| "resumed".into())),
-            Err(e) => toasts.err(e.to_string()),
+            Ok(v) => toasts.ok_for(
+                "Resuming the work",
+                v.message.unwrap_or_else(|| "Resumed".into()),
+            ),
+            Err(e) => toasts.err_for("Resuming the work", e),
         }
         if ctx.scope.alive() {
             ctx.bump();
@@ -271,11 +274,41 @@ pub struct KbPage {
     /// The jobs running against the bases, by base id.
     pub jobs: Memo<BTreeMap<i64, JobRow>>,
     nav: Nav,
+    /// The list pane's keys and rows, once it is built: a delete plans the
+    /// row that is selected after it from them.
+    pub list: StoredValue<Option<ListNav<i64>>>,
 }
 
 impl KbPage {
     pub fn bump(&self) {
         self.reload.update(|n| *n += 1);
+    }
+
+    /// Delete base `id` (the dialog's answer): the open base gone, its
+    /// neighbour in the list is selected and focused (the next row, the
+    /// previous one for the last); `done` gets the answer first.
+    pub fn delete(self, id: i64, done: impl FnOnce(Result<(), String>) + 'static) {
+        let planned = self.list.get_value().map(|l| l.before_delete(&id));
+        leptos::task::spawn_local(async move {
+            let res = crate::api::post::<Value, _>(
+                format!("/api/knowledge/bases/{id}/delete"),
+                &json!({}),
+            )
+            .await;
+            let ok = res.is_ok();
+            if ok {
+                self.bump();
+            }
+            done(res.map(|_| ()).map_err(|e| e.to_string()));
+            match planned {
+                // Its unsaved settings have no base left to go to: no question.
+                Some(d) => d.finish(self.nav, ok, |next| {
+                    next.map_or_else(|| "/knowledge".to_string(), |n| format!("/knowledge/{n}"))
+                }),
+                None if ok => self.nav.go_unasked("/knowledge", false),
+                None => {}
+            }
+        });
     }
 
     /// The job running against base `id` right now, of either kind. Tracked.
@@ -306,11 +339,6 @@ impl KbPage {
     /// Whether it moved now.
     pub fn go(self, to: &str, replace: bool) -> bool {
         self.nav.go(to, replace)
-    }
-
-    /// Go without asking: what would be asked about is gone already.
-    pub fn go_unasked(self, to: &str, replace: bool) {
-        self.nav.go_unasked(to, replace);
     }
 
     pub fn guard(self) -> crate::widgets::DirtyGuard {
@@ -363,7 +391,7 @@ const LIST_KEYS: &[&str] = &["q"];
 const CONF: SplitConf = SplitConf {
     class: "kb-split",
     width_key: "knowledge.list.width",
-    list_width: (240, 30, 380),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 460,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -385,6 +413,7 @@ pub fn Knowledge() -> impl IntoView {
         new_open: RwSignal::new(false),
         jobs: kb_jobs(),
         nav: Nav::new(),
+        list: StoredValue::new(None),
     };
     provide_context(page);
 

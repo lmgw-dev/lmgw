@@ -75,11 +75,11 @@ const ALL_OPTIONAL: &[(&str, &str)] = &[
         "b64_json or url, whichever response_format asked for (an anyOf of required lists)",
     ),
     (
-        "post /api/op/local_model_test/200/content/application/json/schema/anyOf/3/allOf/1",
+        "post /api/op/local_model_test/200/content/application/json/schema/anyOf/4/allOf/1",
         "the allOf arm that only pins the discriminating `class` constant of the arm's $ref",
     ),
     (
-        "post /api/op/local_model_test/200/content/application/json/schema/anyOf/4/allOf/1",
+        "post /api/op/local_model_test/200/content/application/json/schema/anyOf/5/allOf/1",
         "the allOf arm that only pins the discriminating `class` constant of the arm's $ref",
     ),
 ];

@@ -268,3 +268,185 @@ async fn the_local_model_test_refreshes_the_entry() {
     let held = hold(&gpu).await.llama().expect("a llama container");
     assert!(held.facts().is_some(), "the resolver still reads them");
 }
+
+/// A newer official llama-server's answer (b12648) about a chat template:
+/// it renders the tools, and took three efforts of its list.
+fn newer() -> Value {
+    json!({
+        "default_generation_settings": {"params": {}, "n_ctx": 8192},
+        "total_slots": 1,
+        "modalities": {"vision": false, "video": false, "audio": false},
+        "chat_template_caps": {
+            "supports_tools": true,
+            "supports_parallel_tool_calls": true,
+            "supports_reasoning_effort": true,
+            "reasoning_effort_levels": ["none", "low", "max"],
+            "reasoning_effort_rejected": [],
+        },
+        "build_info": "b12648-44d50873b",
+    })
+}
+
+/// A chat template in no shape lmgw's text rules know: tools behind a marker
+/// of its own, the effort handed to a macro.
+const UNSEEN: &str = "{%- if tools -%}{{ '<|declare|>' ~ (tools | tojson) }}{%- endif -%}\
+    {%- for m in messages -%}{{ m.content }}{%- endfor -%}\
+    {{ '<|effort|>' ~ lookup(reasoning_effort) }}{{ message.reasoning_content }}";
+
+async fn published(gpu: &Gpu) -> lmgw_core::capabilities::ModelCapabilities {
+    lmgw_core::capabilities::exposed::exposed_entry(&gpu.state, "seer")
+        .await
+        .expect("the row is exposed")
+        .capabilities
+        .expect("its header reads")
+}
+
+/// What a chat container says about its chat template is what `/v1/models`
+/// publishes for the row from its first start on (model-capabilities design
+/// §3.7): while it runs, after it stopped, and after lmgw started again,
+/// from the store. A row edited to another configuration is published from
+/// its template's text until it starts again.
+#[tokio::test]
+async fn what_a_server_said_about_its_template_is_published_after_it_stopped() {
+    let gpu = world(Some(newer())).await;
+    let mut header = lmgw_core::gguf::synth::Header::default();
+    header
+        .str("general.architecture", "qwen3")
+        .str("tokenizer.chat_template", UNSEEN);
+    header.write_to(&gpu.models_dir().join("seer.gguf"));
+
+    // Before any start: the text's reading.
+    let text = published(&gpu).await;
+    assert_eq!(text.source, "gguf+config");
+    assert_eq!(text.tool_calls.as_ref().unwrap().kind, "text");
+    assert_eq!(text.reasoning.as_ref().unwrap().kind, "toggle");
+
+    let by_the_server = |caps: &lmgw_core::capabilities::ModelCapabilities| {
+        assert_eq!(caps.source, "gguf+props+config", "{caps:?}");
+        let t = caps.tool_calls.as_ref().unwrap();
+        assert_eq!((t.kind.as_str(), t.parallel), ("native", Some(true)));
+        let r = caps.reasoning.as_ref().unwrap();
+        assert_eq!(
+            (r.kind.as_str(), &r.levels[..]),
+            ("levels", &["low".to_string(), "max".into()][..])
+        );
+    };
+
+    start(&gpu).await;
+    // Remembered beside the start, not on its path: shortly after.
+    for _ in 0..200 {
+        if published(&gpu).await.source != "gguf+config" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    by_the_server(&published(&gpu).await);
+
+    // The container goes; the answer stays.
+    crate::common::container_wire(
+        lmgw_core::ops::container(&gpu.state, None, Some("seer"), "stop", false, None)
+            .await
+            .expect("the model stops"),
+    );
+    assert!(gpu.state.runtime().list().is_empty());
+    by_the_server(&published(&gpu).await);
+
+    // It is stored, under the key of the template, the image and the row's
+    // arguments, and an lmgw that starts again reads it from there.
+    let mut stored = Vec::new();
+    for _ in 0..200 {
+        stored = lmgw_core::store::list_llama_template_said(&gpu.state.db)
+            .await
+            .unwrap();
+        if !stored.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let image = gpu.state.snapshot().settings.router.image.clone();
+    let key = lmgw_core::llama_facts::template_key(Some(UNSEEN), &image, &[]);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(
+        (stored[0].0.as_str(), stored[0].1.as_str()),
+        ("seer", key.as_str())
+    );
+    let again = lmgw_core::llama_facts::Remembered::default();
+    again.load_once(&gpu.state.db).await;
+    let said = again.get("seer", &key).expect("read from the store");
+    assert_eq!(said.cap("supports_tools"), Some(true));
+    assert_eq!(said.build_info.as_deref(), Some("b12648-44d50873b"));
+    assert!(said.took_effort("none"));
+
+    // Another configuration of the row: the answer is not its own.
+    let row = gpu.state.snapshot().local_models[0].clone();
+    lmgw_core::store::update_local_model(
+        &gpu.state.db,
+        row.id,
+        &NewLocalModel {
+            model_id: row.model_id,
+            gguf_path: row.gguf_path,
+            params: row.params,
+            args: vec!["--no-webui".into()],
+            idle_seconds: row.idle_seconds,
+            enabled: row.enabled,
+            public: row.public,
+            image: row.image,
+            extra_run_args: row.extra_run_args,
+            warm_start: row.warm_start,
+            fallback: row.fallback,
+            capabilities_override: row.capabilities_override,
+            ladder: row.ladder,
+        },
+    )
+    .await
+    .unwrap();
+    gpu.state.reload_snapshot().await.unwrap();
+    assert_eq!(published(&gpu).await, text);
+
+    // The stored line goes with its row.
+    let lines = || lmgw_core::store::list_llama_template_said(&gpu.state.db);
+    assert_eq!(lines().await.unwrap().len(), 1, "an edit keeps it");
+    lmgw_core::store::delete_local_model(&gpu.state.db, row.id)
+        .await
+        .unwrap();
+    assert!(lines().await.unwrap().is_empty());
+}
+
+/// A container's answer is filed under the key of the template it was
+/// started with (model-capabilities design §3.7): the weights' template
+/// edited while it runs is published from its text, and remembering that
+/// container again, as the next start's hook or a model test does, keeps
+/// its answer under its start's key rather than the new template's.
+#[tokio::test]
+async fn an_answer_stays_with_the_template_its_container_started_with() {
+    let gpu = world(Some(newer())).await;
+    let write = |template: &str| {
+        let mut header = lmgw_core::gguf::synth::Header::default();
+        header
+            .str("general.architecture", "qwen3")
+            .str("tokenizer.chat_template", template);
+        header.write_to(&gpu.models_dir().join("seer.gguf"));
+    };
+    write(UNSEEN);
+    start(&gpu).await;
+    let image = gpu.state.snapshot().settings.router.image.clone();
+    let started = lmgw_core::llama_facts::template_key(Some(UNSEEN), &image, &[]);
+    for _ in 0..200 {
+        if gpu.state.llama_said.get("seer", &started).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(gpu.state.llama_said.get("seer", &started).is_some());
+    assert_eq!(published(&gpu).await.source, "gguf+props+config");
+
+    // The header's template changes under the running container.
+    const EDITED: &str = "{%- for m in messages -%}{{ m.content }}{%- endfor -%}";
+    write(EDITED);
+    let edited = lmgw_core::llama_facts::template_key(Some(EDITED), &image, &[]);
+    lmgw_core::llama_facts::remember(&gpu.state, "seer", None).await;
+    assert!(gpu.state.llama_said.get("seer", &edited).is_none());
+    assert!(gpu.state.llama_said.get("seer", &started).is_some());
+    let caps = published(&gpu).await;
+    assert_eq!(caps.source, "gguf+config", "{caps:?}");
+}

@@ -69,7 +69,7 @@ pub(super) fn check_defaults(d: &mut ThreadDefaults) -> Result<(), String> {
     if let Some(v) = d.voice.as_mut() {
         if v.seed.is_some() {
             return Err(
-                "voice.seed cannot be a folder default: each thread draws its own seed on \
+                "A voice seed (voice.seed) cannot be a folder default: each thread draws its own seed on \
                  first use"
                     .into(),
             );
@@ -257,11 +257,11 @@ fn check_ongoing(idle_minutes: Option<i64>, defaults: &ThreadDefaults) -> Result
     not_negative(
         "ongoing.idle_minutes",
         Some(minutes),
-        "minutes without a message before a new thread starts; 0 starts one only when asked",
+        "minutes without a message before a new conversation starts; 0 starts one only when asked",
     )?;
     if defaults.model_alias.is_none() {
         return Err(bad_request(
-            "an ongoing conversation needs a model: set defaults.model_alias",
+            "An ongoing conversation needs a model: set the default model (defaults.model_alias)",
         ));
     }
     Ok(())

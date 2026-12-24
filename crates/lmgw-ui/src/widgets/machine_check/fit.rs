@@ -408,7 +408,7 @@ pub(crate) fn FitConfirm(
             Some(Some(_)) if outdated.with(Option::is_some) => None,
             Some(Some(s)) => Some(view! { <p>{s}</p> }.into_any()),
             None => {
-                Some(view! { <p class="mc-sub">"Reading what the switch changes…"</p> }.into_any())
+                Some(view! { <crate::widgets::Loading what="the list of changes"/> }.into_any())
             }
             Some(None) => {
                 let n = o.changes.len();
@@ -464,8 +464,9 @@ pub(crate) fn FitConfirm(
                                 </button>
                                 <button
                                     class="btn primary"
-                                    disabled=move || busy.get()
-                                    on:click=confirm
+                                    aria-disabled=crate::widgets::Busy::new(busy).aria_disabled()
+                                    aria-busy=crate::widgets::Busy::new(busy).aria_busy()
+                                    on:click=crate::widgets::Busy::new(busy).press(confirm)
                                 >
                                     {move || shown.with(|o| o.label.clone())}
                                 </button>
@@ -511,8 +512,8 @@ mod tests {
             "Model 'qwen-demo' (Chat) · Image override"
         );
         assert_eq!(
-            place("chat", None, "Settings → Runtimes → Chat → Image"),
-            "Settings → Runtimes → Chat → Image"
+            place("chat", None, "Settings → Model containers → Chat → Image"),
+            "Settings → Model containers → Chat → Image"
         );
     }
 
@@ -534,7 +535,7 @@ mod tests {
         offer.changes.push(SettingsFitChange {
             class: "chat".into(),
             model: None,
-            field: "Settings → Runtimes → Chat → Image".into(),
+            field: "Settings → Model containers → Chat → Image".into(),
             from: Some(SettingsFitValue::Text("a".into())),
             to: Some(SettingsFitValue::Text("b".into())),
         });

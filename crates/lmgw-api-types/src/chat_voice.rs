@@ -285,6 +285,8 @@ pub struct ChatReply {
     )]
     pub voice: Option<MessageVoice>,
     /// Heard by nobody, and no tool ran: the reply is gone from the thread.
+    /// A reply nobody heard that is one of several answers with messages
+    /// under it stays instead, with `content` empty and its text `unheard`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     /// The reply was not cut to what was heard, and why: it stays whole.

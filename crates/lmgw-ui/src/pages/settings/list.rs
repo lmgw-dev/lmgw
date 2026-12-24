@@ -29,6 +29,8 @@ pub(super) fn CatList(
     narrow: Memo<bool>,
     refs: ListRefs<&'static str>,
     dirty_by_cat: Memo<BTreeMap<&'static str, usize>>,
+    /// Fields to fix per category: said in place of the unsaved count.
+    fix_by_cat: Memo<BTreeMap<&'static str, usize>>,
     matches_by_cat: Memo<BTreeMap<&'static str, usize>>,
     #[prop(into)] sub: Signal<String>,
     /// Open a category (a click, Enter, or the selection moving in a wide
@@ -65,9 +67,13 @@ pub(super) fn CatList(
                 let slug: &'static str = slug;
                 let dirty = move || dirty_by_cat.with(|m| m.get(slug).copied().unwrap_or(0));
                 let hits = move || matches_by_cat.with(|m| m.get(slug).copied().unwrap_or(0));
+                let to_fix = move || fix_by_cat.with(|m| m.get(slug).copied().unwrap_or(0));
+                let fixing = move || !page.searching() && to_fix() != 0;
                 let state_text = move || {
                     if page.searching() {
                         hits().to_string()
+                    } else if to_fix() > 0 {
+                        format!("{} to fix", to_fix())
                     } else if dirty() > 0 {
                         format!("{} unsaved", dirty())
                     } else {
@@ -79,6 +85,7 @@ pub(super) fn CatList(
                 view! {
                     <a
                         class="lrow-link"
+                        class:fixing=fixing
                         href=format!("/settings/{slug}")
                         tabindex="-1"
                         title=super::prow::sentence(blurb)
@@ -132,7 +139,7 @@ pub(super) fn CatList(
                             key=d.key.to_string()
                             name=d.label
                             icon=cat_icon(d.cat)
-                            meta=format!("{cat} › {group}")
+                            meta=format!("{cat} → {group}")
                         />
                     </a>
                 }
@@ -151,7 +158,7 @@ pub(super) fn CatList(
             untracked=true
             on_key=on_search_key
         />
-        <ListBox nav=nav label="Settings categories" class="set-cats">
+        <ListBox nav=nav label="Settings categories" class="set-cats" links=true>
             {move || {
                 if narrow.get() && page.searching() { results().into_any() } else { cats().into_any() }
             }}

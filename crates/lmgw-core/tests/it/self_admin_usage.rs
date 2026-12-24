@@ -595,12 +595,12 @@ async fn the_usage_refusals_name_the_argument_and_the_spellings() {
     let state = AppState::init_for_tests().await.unwrap();
     let admin = Admin::new(&state).await;
     for (args, needle) in [
-        (json!({"group_by": "tenant"}), "unknown group_by 'tenant'"),
-        (json!({"class": "video"}), "unknown class 'video'"),
-        (json!({"from": "yesterday"}), "invalid 'from' date"),
+        (json!({"group_by": "tenant"}), "Unknown group_by 'tenant'"),
+        (json!({"class": "video"}), "Unknown class 'video'"),
+        (json!({"from": "yesterday"}), "Invalid 'from' date"),
         (json!({"from": "999999999d"}), "reaches before the calendar"),
         (json!({"from": "0d"}), "at least 1"),
-        (json!({"to": "tomorrow"}), "invalid 'to' date"),
+        (json!({"to": "tomorrow"}), "Invalid 'to' date"),
         (
             json!({"from": "2026-10-11", "to": "2026-10-06"}),
             "is after 'to'",
@@ -666,7 +666,7 @@ async fn the_price_write_tools_answer_the_types_their_http_ops_do() {
     // An id no row has is a refusal naming it, not an ack for nothing.
     let (failed, text) = admin.call("lmgw__price_delete", json!({"id": id})).await;
     assert!(
-        failed && text.contains(&format!("no price row {id}")),
+        failed && text.contains(&format!("No price row {id}")),
         "{text}"
     );
 

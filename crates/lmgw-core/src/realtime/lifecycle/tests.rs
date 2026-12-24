@@ -46,7 +46,7 @@ impl Rig {
         let (responder_tx, calls): (responder::Tx, _) = mpsc::unbounded_channel();
         let (asr_tx, _) = mpsc::unbounded_channel();
         let (score_tx, _) = mpsc::unbounded_channel();
-        let speech = super::super::session::speech::initial(&state)
+        let speech = super::super::session::speech::initial(&state, None)
             .await
             .unwrap();
         let init = SessionInit {

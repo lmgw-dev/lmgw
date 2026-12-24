@@ -12,7 +12,8 @@ use lmgw_api_types::{AccountDone, AccountLink, AccountList, AccountView, Account
 use serde_json::json;
 
 use super::{f, labels, Ctl, Def, Page};
-use crate::widgets::{use_toasts, MenuItem, RowMenu};
+use crate::fmt::count_of;
+use crate::widgets::{use_toasts, ConfirmDelete, MenuItem, RowMenu};
 
 /// The audit log's list.
 mod audit;
@@ -100,12 +101,14 @@ pub(super) const TURN_ON: &str = "Everyone who signs in to this dashboard will n
 
 /// What turning accounts off says, with the numbers (§5.11).
 pub(super) fn turn_off(s: &AccountsStatus) -> String {
+    let n = |v: i64| v.max(0) as usize;
     format!(
-        "Turning accounts off signs every browser out and pauses the keys of {} other \
-         account(s) ({} key(s)). The {} account(s), their passwords and the audit log (its \
-         size is under Audit log, below) are kept and come back when you turn accounts on \
-         again.",
-        s.other_accounts, s.other_keys, s.accounts,
+        "Turning accounts off signs every browser out and pauses the keys of {} ({}). The \
+         {}, their passwords and the audit log (its size is under Audit log, below) are kept \
+         and come back when you turn accounts on again.",
+        count_of(n(s.other_accounts), "other accounts"),
+        count_of(n(s.other_keys), "keys"),
+        count_of(n(s.accounts), "accounts"),
     )
 }
 
@@ -117,11 +120,14 @@ pub(super) fn kept_line(s: &AccountsStatus) -> Option<String> {
         } else {
             ""
         };
+        let n = |v: i64| v.max(0) as usize;
         format!(
-            "Kept from when accounts were on: {} account(s) with their passwords, {} known \
-             browser(s), {} set-password link(s){log}; the keys of the {} other account(s) \
-             are paused.",
-            s.accounts, s.known_browsers, s.links, s.other_accounts
+            "Kept from when accounts were on: {} with their passwords, {}, {}{log}; the keys \
+             of the {} are paused.",
+            count_of(n(s.accounts), "accounts"),
+            count_of(n(s.known_browsers), "known browsers"),
+            count_of(n(s.links), "set-password links"),
+            count_of(n(s.other_accounts), "other accounts"),
         )
     })
 }
@@ -158,7 +164,7 @@ pub(super) fn AccountsPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
                     toasts.ok_after_reload(d.message);
                     let _ = window().location().reload();
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Switching accounts", e),
             }
         });
     };
@@ -166,7 +172,7 @@ pub(super) fn AccountsPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
         <div class="set-about" id=id hidden=move || hidden.get()>
             {move || {
                 let Some(s) = status(page) else {
-                    return view! { <p class="dim">"…"</p> }.into_any();
+                    return view! { <crate::widgets::Loading what="the accounts"/> }.into_any();
                 };
                 let transport = (!s.secure_transport).then(|| {
                     view! {
@@ -200,11 +206,30 @@ pub(super) fn AccountsPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
                 let banner = s.door_without_password.then(|| {
                     view! {
                         <div class="notice warn">
-                            "account 'owner' has no password: set one before signing in from \
+                            "Account 'owner' has no password: set one before signing in from \
                              another browser"
                         </div>
                     }
                 });
+                view! {
+                    {unread}
+                    {banner}
+                    <p class="dim">
+                        "Everyone with an account here administers this gateway and sees its \
+                         chats and usage."
+                    </p>
+                    {transport}
+                }
+                .into_any()
+            }}
+            // Drawn once while accounts are on, not again with every read of
+            // the status (a delete reads it again): its table keeps its rows,
+            // and a deleted row's focus goes to the row that took its place.
+            <Show when=move || status(page).is_some_and(|s| s.on)>
+                <AccountsCard page=page/>
+            </Show>
+            {move || {
+                let s = status(page).filter(|s| s.on)?;
                 let off = (!s.container).then(|| {
                     view! {
                         <SwitchRow
@@ -219,19 +244,10 @@ pub(super) fn AccountsPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
                 let always = s.container.then(|| {
                     view! { <p class="dim">"Always on in the server image."</p> }
                 });
-                view! {
-                    {unread}
-                    {banner}
-                    <p class="dim">
-                        "Everyone with an account here administers this gateway and sees its \
-                         chats and usage."
-                    </p>
-                    {transport}
-                    <AccountsCard page=page/>
+                Some(view! {
                     {always}
                     {off}
-                }
-                .into_any()
+                })
             }}
         </div>
     }
@@ -264,8 +280,9 @@ fn SwitchRow(
                 <div class="row" style="gap:8px;margin-top:8px">
                     <button
                         class="btn primary"
-                        disabled=move || busy.get()
-                        on:click=move |_| go.run(())
+                        aria-disabled=crate::widgets::Busy::new(busy).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(busy).aria_busy()
+                        on:click=crate::widgets::Busy::new(busy).press(move |_| go.run(()))
                     >
                         "Confirm"
                     </button>
@@ -306,16 +323,29 @@ fn AccountsCard(page: Page) -> impl IntoView {
                     link.set(Some(v));
                     refresh.run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Adding the account", e),
             }
         });
     };
     view! {
-        <Suspense fallback=|| view! { <p class="dim">"reading the accounts…"</p> }>
+        // A read again (after an add or a delete) keeps the table until its
+        // answer is in: the rows are drawn anew once, and a deleted row's
+        // focus goes to the row that took its place.
+        <Transition fallback=|| view! { <p class="dim">"reading the accounts…"</p> }>
             {move || {
                 list.get()
                     .map(|r| match r {
-                        Err(e) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
+                        Err(e) => {
+                        let e = e.to_string();
+                        view! {
+                            <crate::widgets::LoadError
+                                what="the accounts"
+                                error=Signal::stored(Some(e))
+                                retry=Callback::new(move |()| tick.update(|t| *t = t.wrapping_add(1)))
+                            />
+                        }
+                            .into_any()
+                    }
                         Ok(l) => {
                             let limits = format!(
                                 "Passwords: at least {} characters, up to {}. After a failed \
@@ -362,7 +392,7 @@ fn AccountsCard(page: Page) -> impl IntoView {
                         }
                     })
             }}
-        </Suspense>
+        </Transition>
         <div class="row" style="gap:8px;margin-top:8px;align-items:end">
             <input
                 class="input"
@@ -392,25 +422,56 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
     let open = RwSignal::new(false);
     let pw_open = RwSignal::new(false);
     let link = RwSignal::new(None::<AccountLink>);
-    let done = move |res: crate::api::Result<AccountDone>| match res {
+    let done = move |action: &'static str, res: crate::api::Result<AccountDone>| match res {
         Ok(d) => {
-            toasts.ok(d.message);
+            toasts.ok_for(action, d.message);
             refresh.run(());
         }
-        Err(e) => toasts.err(e.to_string()),
+        Err(e) => toasts.err_for(action, e),
     };
     let set_enabled = move |on: bool| {
-        spawn_local(
-            async move { done(op("account_set", json!({ "id": id, "enabled": on })).await) },
-        )
+        let action = if on {
+            "Enabling the account"
+        } else {
+            "Disabling the account"
+        };
+        spawn_local(async move {
+            done(
+                action,
+                op("account_set", json!({ "id": id, "enabled": on })).await,
+            )
+        })
     };
-    let delete =
-        move || spawn_local(async move { done(op("account_delete", json!({ "id": id })).await) });
+    // Asked once in the one delete dialog, then really done.
+    let asking = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let failed = RwSignal::new(None::<String>);
+    let delete = move || {
+        if deleting.get_untracked() {
+            return;
+        }
+        deleting.set(true);
+        spawn_local(async move {
+            let res = op::<AccountDone>("account_delete", json!({ "id": id })).await;
+            deleting.try_set(false);
+            match res {
+                Ok(d) => {
+                    asking.try_set(false);
+                    toasts.ok_for("Deleting the account", d.message);
+                    refresh.run(());
+                }
+                Err(e) => {
+                    failed.try_set(Some(crate::widgets::err_line("Deleting the account", e)));
+                }
+            }
+        })
+    };
+    let login = a.login.clone();
     let mint = move || {
         spawn_local(async move {
             match op::<AccountLink>("account_password_link", json!({ "id": id })).await {
                 Ok(l) => link.set(Some(l)),
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Making the set-password link", e),
             }
         })
     };
@@ -421,7 +482,7 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
                 Ok(_) if mine => {
                     let _ = crate::session::sign_out().await;
                 }
-                other => done(other),
+                other => done("Ending the sessions", other),
             }
         })
     };
@@ -467,7 +528,8 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
         if on {
             items.last_mut().unwrap().danger = true;
         }
-        items.push(MenuItem::new("Delete", delete).danger().title(
+        // Its dialog asks: the item opens it at the first pick.
+        items.push(MenuItem::new("Delete…", move || asking.set(true)).destructive().title(
             "deletes the account with its owner keys and sessions; the keys it made keep working",
         ));
     }
@@ -475,11 +537,11 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
         <tr>
             <td class="mono-sm nowrap">
                 {a.login.clone()}
-                {you.then(|| view! { " " <span class="chip">"you"</span> })}
-                {(!a.enabled).then(|| view! { " " <span class="chip off">"disabled"</span> })}
+                {you.then(|| view! { " " <span class="chip">"You"</span> })}
+                {(!a.enabled).then(|| view! { " " <span class="chip off">"Disabled"</span> })}
             </td>
             <td class="clip">{a.display_name.clone()}</td>
-            <td class="nowrap">{if a.has_password { "set" } else { "none yet" }}</td>
+            <td class="nowrap">{if a.has_password { "Set" } else { "None yet" }}</td>
             <td class="dim nowrap">{last}</td>
             <td class="num" title="failed sign-ins since the last good one">{a.failed_logins}</td>
             <td class="num" title="its owner keys, its sign-in key included">{a.keys}</td>
@@ -490,7 +552,16 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
             </td>
             <td class="actions">
                 <div class="row-acts">
-                    <RowMenu items=Signal::stored(items) title="Account actions"/>
+                    <RowMenu items=Signal::stored(items) title="Account actions" for_name=a.login.clone()/>
+                    <ConfirmDelete
+                        open=asking
+                        kind="account"
+                        name=Signal::stored(login)
+                        consequence=Signal::stored(delete_consequence(a.keys, a.sessions))
+                        busy=deleting
+                        error=failed
+                        on_confirm=Callback::new(move |()| delete())
+                    />
                 </div>
             </td>
         </tr>
@@ -514,9 +585,55 @@ fn AccountRow(a: AccountView, refresh: Callback<()>) -> impl IntoView {
     }
 }
 
+/// What deleting an account takes with it, with the row's counts: "Its 1
+/// owner key and 2 sessions go with it; the keys it made keep working."
+fn delete_consequence(keys: i64, sessions: i64) -> String {
+    let n = |v: i64| usize::try_from(v).unwrap_or(0);
+    let (keys, sessions) = (n(keys), n(sessions));
+    let goes = match (keys, sessions) {
+        (0, 0) => "It has no owner keys and no sessions".to_string(),
+        (k, 0) => format!("Its {} {}", count_of(k, "owner keys"), verb(k)),
+        (0, s) => format!("Its {} {}", count_of(s, "sessions"), verb(s)),
+        (k, s) => format!(
+            "Its {} and {} go with it",
+            count_of(k, "owner keys"),
+            count_of(s, "sessions")
+        ),
+    };
+    format!("{goes}; the keys it made keep working.")
+}
+
+fn verb(n: usize) -> &'static str {
+    if n == 1 {
+        "goes with it"
+    } else {
+        "go with it"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_delete_names_what_goes_with_its_counts() {
+        assert_eq!(
+            delete_consequence(1, 0),
+            "Its 1 owner key goes with it; the keys it made keep working."
+        );
+        assert_eq!(
+            delete_consequence(2, 1),
+            "Its 2 owner keys and 1 session go with it; the keys it made keep working."
+        );
+        assert_eq!(
+            delete_consequence(0, 3),
+            "Its 3 sessions go with it; the keys it made keep working."
+        );
+        assert_eq!(
+            delete_consequence(0, 0),
+            "It has no owner keys and no sessions; the keys it made keep working."
+        );
+    }
 
     #[test]
     fn the_switch_names_its_numbers() {
@@ -529,10 +646,10 @@ mod tests {
         };
         let off = turn_off(&s);
         assert!(
-            off.contains("2 other account(s)") && off.contains("The 3 account(s)"),
+            off.contains("2 other accounts (4 keys)") && off.contains("The 3 accounts,"),
             "{off}"
         );
-        assert!(kept_line(&s).unwrap().contains("1 known browser(s)"));
+        assert!(kept_line(&s).unwrap().contains("1 known browser,"));
         assert_eq!(
             kept_line(&AccountsStatus {
                 accounts: 1,

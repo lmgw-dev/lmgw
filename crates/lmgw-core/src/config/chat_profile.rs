@@ -385,8 +385,10 @@ impl Written {
 /// answer it with (§1.1, §3.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileRefusal {
-    /// A field that is wrong as given, said in the text.
-    Invalid(String),
+    /// A field that is wrong as given: the request's key it is about
+    /// (`name`, `examples[0].user`, `voice.tts_alias`, [`Self::field`]) and
+    /// the sentence that says why.
+    Invalid(String, String),
     /// The name is `default` in some case.
     NameReserved,
     /// Another profile has the name, in some case: its name.
@@ -414,16 +416,27 @@ impl ProfileRefusal {
             Self::NameTaken(_) | Self::BuiltinExists(_) => 409,
             Self::NotFound(_) => 404,
             Self::InAdminUse { .. } => 403,
-            Self::Invalid(_)
+            Self::Invalid(..)
             | Self::NameReserved
             | Self::UnknownBuiltin(_)
             | Self::NotBuiltin(_) => 400,
         }
     }
 
+    /// The request's key the refusal is about ([`lmgw_api_types::ApiError::field`]):
+    /// the name for a reserved or taken one, an [`Self::Invalid`]'s own key;
+    /// `None` for the rest.
+    pub fn field(&self) -> Option<String> {
+        match self {
+            Self::NameReserved | Self::NameTaken(_) => Some("name".into()),
+            Self::Invalid(field, _) => Some(field.clone()),
+            _ => None,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) => "bad_request",
+            Self::Invalid(..) => "bad_request",
             Self::NameReserved => "profile_name_reserved",
             Self::NameTaken(_) => "profile_name_taken",
             Self::BuiltinExists(_) => "profile_builtin_exists",
@@ -438,24 +451,24 @@ impl ProfileRefusal {
 impl std::fmt::Display for ProfileRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(m) => f.write_str(m),
+            Self::Invalid(_, m) => f.write_str(m),
             Self::NameReserved => write!(
                 f,
                 "\"{RESERVED_NAME}\" is reserved: it is no profile at all (a thread with \
                  profile_id null)"
             ),
-            Self::NameTaken(n) => write!(f, "a profile named \"{n}\" exists already"),
+            Self::NameTaken(n) => write!(f, "A profile named \"{n}\" exists already"),
             Self::BuiltinExists(k) => write!(
                 f,
-                "the built-in profile \"{k}\" exists; it can be created again only after it \
+                "The built-in profile \"{k}\" exists; it can be created again only after it \
                  was deleted"
             ),
-            Self::UnknownBuiltin(k) => write!(f, "there is no built-in profile \"{k}\""),
-            Self::NotBuiltin(id) => write!(f, "profile {id} is not a built-in profile"),
-            Self::NotFound(id) => write!(f, "no profile with id {id}"),
+            Self::UnknownBuiltin(k) => write!(f, "There is no built-in profile \"{k}\""),
+            Self::NotBuiltin(id) => write!(f, "Profile {id} is not a built-in profile"),
+            Self::NotFound(id) => write!(f, "No profile with id {id}"),
             Self::InAdminUse { threads, folders } => write!(
                 f,
-                "this profile steers lmgw's admin tools ({threads} thread(s) with Admin Chat or \
+                "This profile steers lmgw's admin tools ({threads} thread(s) with Admin Chat or \
                  the self-admin toolset, {folders} folder default(s) with the toolset); a device \
                  may change, reset or delete it only while it may use lmgw's admin tools with \
                  writes (its own level and the gateway's self-admin level both 'full'). The \
@@ -476,7 +489,8 @@ pub fn normalise_name(name: &str) -> Result<String, ProfileRefusal> {
     let name = name.trim();
     if name.is_empty() {
         return Err(ProfileRefusal::Invalid(
-            "name: a profile needs a name".into(),
+            "name".into(),
+            "A name is needed".into(),
         ));
     }
     if name_key(name) == RESERVED_NAME {
@@ -532,9 +546,10 @@ fn normalise_examples(examples: &mut [Example]) -> Result<(), ProfileRefusal> {
         e.reply = e.reply.trim().to_string();
         for (side, text) in [("user", &e.user), ("reply", &e.reply)] {
             if text.is_empty() {
-                return Err(ProfileRefusal::Invalid(format!(
-                    "examples[{i}].{side}: an example's sides must not be empty"
-                )));
+                return Err(ProfileRefusal::Invalid(
+                    format!("examples[{i}].{side}"),
+                    "An example's sides must not be empty".into(),
+                ));
             }
         }
     }
@@ -572,8 +587,8 @@ pub fn create_kind(c: &ProfileCreate) -> Result<CreateKind, ProfileRefusal> {
     if let Some(key) = &c.builtin {
         if c.name.is_some() || c.draft() != ProfileDraft::default() {
             return Err(ProfileRefusal::Invalid(
-                "builtin: a built-in profile is created from its key alone, with its own name \
-                 and texts"
+                "builtin".into(),
+                "A built-in profile is created from its key alone, with its own name and texts"
                     .into(),
             ));
         }

@@ -208,7 +208,7 @@ pub struct GgufFile {
     pub size_bytes: u64,
     pub size: String,
     pub used_by: Vec<String>,
-    /// `weights | mmproj | drafter` (filename guess).
+    /// `weights | mmproj | drafter | imatrix` (filename guess).
     pub role_guess: String,
 }
 

@@ -34,7 +34,18 @@ pub use r#try::{preview_profile, speak_profile, test_profile};
 
 fn refused(e: ProfileError) -> Response {
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    err_json(status, e.code(), e.to_string())
+    match e.field() {
+        Some(field) => (
+            status,
+            Json(lmgw_api_types::ApiError::for_field(
+                e.code(),
+                field,
+                e.to_string(),
+            )),
+        )
+            .into_response(),
+        None => err_json(status, e.code(), e.to_string()),
+    }
 }
 
 /// `GET /chat/api/profiles` — `{profiles, default_profile_id}`: every

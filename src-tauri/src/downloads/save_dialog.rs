@@ -12,6 +12,21 @@
 //!
 //! Hooked once per web context: a window rebuilt after a gateway restart
 //! gets the same context, and two handlers would ask twice.
+//!
+//! wry hooks every download of the context before the shell does. wry 0.55.1
+//! gives every web view a default download handler (`src/lib.rs:830`,
+//! `download_started_handler: Some(Box::new(|_, _| true))`) and Tauri sets
+//! no `on_download` of its own on Linux, so wry's
+//! `src/webkitgtk/web_context.rs:317` connects `decide-destination` on every
+//! download, answers it with the Downloads folder and returns `true`, which
+//! stops the signal: the Save As was never asked. The shell blocks, per
+//! download, the destination handlers connected before its own
+//! ([`block_earlier_answers`]). When wry is updated, read those two places
+//! again: a wry that connects its handler after the shell's, or none at all,
+//! still leaves the Save As asking (the shell's handler runs first and stops
+//! the signal); a wry that sets the destination in `download-started`
+//! itself would skip it with nothing blocked (the debug log line says how
+//! many handlers were).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -74,6 +89,8 @@ pub(crate) fn install(window: &tauri::WebviewWindow) {
 
 /// Follow one download: ask where it goes, then tell the page how it ended.
 fn watch(app: &tauri::AppHandle, download: &Download) {
+    let blocked = block_earlier_answers(download);
+    tracing::debug!("download started: {blocked} earlier destination handler(s) blocked");
     let fate = Rc::new(RefCell::new(Fate::default()));
     download.connect_decide_destination({
         let fate = fate.clone();
@@ -128,9 +145,41 @@ fn watch(app: &tauri::AppHandle, download: &Download) {
     });
 }
 
+/// Block, for `download` only, the `decide-destination` handlers connected
+/// before the shell's (wry 0.55.1's, `src/webkitgtk/web_context.rs:317`;
+/// the module docs say what to read again when wry is updated), so the
+/// Save As is what answers. They stay blocked: they go with the download.
+/// The number blocked.
+fn block_earlier_answers(download: &Download) -> u32 {
+    use webkit2gtk::glib::gobject_ffi;
+    use webkit2gtk::glib::subclass::SignalId;
+    use webkit2gtk::glib::translate::IntoGlib;
+
+    let Some(signal) = SignalId::lookup("decide-destination", Download::static_type()) else {
+        return 0;
+    };
+    // SAFETY: `download` is a live WebKitDownload for the whole call, the
+    // signal id is one of its class's, and matching by id alone reads none
+    // of the null closure, function and data arguments.
+    unsafe {
+        gobject_ffi::g_signal_handlers_block_matched(
+            download.as_ptr().cast(),
+            gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal.into_glib(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
 /// Show the Save As dialog for `download`, suggested as `suggested`, and
 /// set its destination or cancel it when the owner answers. With no window
-/// to ask in, it goes to the Downloads folder.
+/// to ask in, it goes to the Downloads folder. Every download the page
+/// starts comes with its web view, inside the main window, so the dialog
+/// needs no other window to fall back on: the Downloads folder is only for
+/// one with no web view at all.
 fn ask(download: &Download, suggested: &str, fate: &Rc<RefCell<Fate>>) {
     let parent = download
         .web_view()

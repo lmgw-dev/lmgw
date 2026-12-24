@@ -11,6 +11,7 @@ use lmgw_api_types::{
 };
 use serde_json::{json, Map, Value};
 
+use super::editor_host::FormSave;
 use super::fallback_field::{fallback_arg, fallback_value, same_type_tasks, FallbackField, Saves};
 use crate::catalog::CatalogEntry;
 use crate::model_ops::ContainerStatusRow;
@@ -20,25 +21,32 @@ mod aux_fields;
 mod aux_models;
 pub(super) mod aux_plan;
 mod aux_save;
+pub(crate) mod field_input;
 pub(super) mod fit_again;
 mod image_chat;
 mod run_args_note;
 use crate::widgets::model_picker::ListStatus;
 use crate::widgets::{
-    use_toasts, CopyBtn, Ico, Icon, ImageClass, ImagePicker, MenuItem, Modal, ModalFooter,
+    use_toasts, CopyBtn, Field, Ico, Icon, ImageClass, ImagePicker, MenuItem, Modal, ModalFooter,
     ModalSize, ModelPicker, RowMenu, Select,
 };
 pub use aux_models::AuxEditor;
 pub(crate) use aux_models::AuxForm;
+use field_input::{FieldArea, FieldInput};
 
 fn num_field<T: std::str::FromStr>(label: &str, raw: &str) -> Result<Option<T>, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
     }
-    raw.parse::<T>()
-        .map(Some)
-        .map_err(|_| format!("{label}: '{raw}' is not a number"))
+    raw.parse::<T>().map(Some).map_err(|_| {
+        let mut c = label.chars();
+        let label: String = c
+            .next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default();
+        format!("{label}: '{raw}' is not a number")
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -158,7 +166,8 @@ pub(crate) fn AliasForm(
             .map(|(v, l)| (v.to_string(), l.to_string()))
             .collect::<Vec<_>>()
     });
-    let saving = RwSignal::new(false);
+    let fs = FormSave::new();
+    let saving = fs.saving;
 
     let upstreams = LocalResource::new(|| crate::api::get::<UpstreamsResponse>("/api/upstreams"));
     let upstream_opts = Signal::derive(move || {
@@ -245,7 +254,8 @@ pub(crate) fn AliasForm(
         if saving.get_untracked() {
             return;
         }
-        let overrides = (|| -> Result<Params, String> {
+        // A refusal names the field it is about, so the pill points there.
+        let overrides = (|| -> Result<Params, (&'static str, String)> {
             let reasoning_enabled_v = match reasoning_enabled.get_untracked().as_str() {
                 "on" => Some(true),
                 "off" => Some(false),
@@ -257,7 +267,8 @@ pub(crate) fn AliasForm(
                 (!e.is_empty()).then(|| e.to_string())
             };
             let reasoning_budget_v =
-                num_field("reasoning budget", &reasoning_budget.get_untracked())?;
+                num_field("reasoning budget", &reasoning_budget.get_untracked())
+                    .map_err(|m| ("reasoning_budget", m))?;
             let reasoning = if reasoning_enabled_v.is_none()
                 && reasoning_effort_v.is_none()
                 && reasoning_budget_v.is_none()
@@ -271,18 +282,23 @@ pub(crate) fn AliasForm(
                 })
             };
             Ok(Params {
-                temperature: num_field("temperature", &temperature.get_untracked())?,
-                top_p: num_field("top-p", &top_p.get_untracked())?,
-                top_k: num_field("top-k", &top_k.get_untracked())?,
-                min_p: num_field("min-p", &min_p.get_untracked())?,
-                repeat_penalty: num_field("repeat penalty", &repeat_penalty.get_untracked())?,
-                max_tokens: num_field("max tokens", &max_tokens.get_untracked())?,
-                presence_penalty: num_field("presence penalty", &presence_penalty.get_untracked())?,
+                temperature: num_field("temperature", &temperature.get_untracked())
+                    .map_err(|m| ("temperature", m))?,
+                top_p: num_field("top-p", &top_p.get_untracked()).map_err(|m| ("top_p", m))?,
+                top_k: num_field("top-k", &top_k.get_untracked()).map_err(|m| ("top_k", m))?,
+                min_p: num_field("min-p", &min_p.get_untracked()).map_err(|m| ("min_p", m))?,
+                repeat_penalty: num_field("repeat penalty", &repeat_penalty.get_untracked())
+                    .map_err(|m| ("repeat_penalty", m))?,
+                max_tokens: num_field("max tokens", &max_tokens.get_untracked())
+                    .map_err(|m| ("max_tokens", m))?,
+                presence_penalty: num_field("presence penalty", &presence_penalty.get_untracked())
+                    .map_err(|m| ("presence_penalty", m))?,
                 frequency_penalty: num_field(
                     "frequency penalty",
                     &frequency_penalty.get_untracked(),
-                )?,
-                seed: num_field("seed", &seed.get_untracked())?,
+                )
+                .map_err(|m| ("frequency_penalty", m))?,
+                seed: num_field("seed", &seed.get_untracked()).map_err(|m| ("seed", m))?,
                 reasoning,
                 stop: stop
                     .get_untracked()
@@ -295,15 +311,15 @@ pub(crate) fn AliasForm(
         })();
         let overrides = match overrides {
             Ok(o) => o,
-            Err(e) => {
-                toasts.err(e);
+            Err((field, e)) => {
+                fs.refused(e, Some(field));
                 return;
             }
         };
         let uid: i64 = match upstream_id.get_untracked().parse() {
             Ok(v) => v,
             Err(_) => {
-                toasts.err("pick an upstream");
+                fs.refused("Pick an upstream", Some("upstream_id"));
                 return;
             }
         };
@@ -324,10 +340,10 @@ pub(crate) fn AliasForm(
             "fallback": fallback_v,
             "clear": clear.join(","),
         });
-        saving.set(true);
+        fs.begin();
         spawn_local(async move {
             let res = crate::api::post::<RowSaved, _>("/api/op/alias_set", &args).await;
-            saving.set(false);
+            fs.end();
             match res {
                 Ok(saved) => {
                     toasts.ok(saved.message);
@@ -339,25 +355,19 @@ pub(crate) fn AliasForm(
                     on_saved();
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        toasts.err(e);
+                        fs.failed(&e);
                     }
                 }
             }
         });
     };
 
-    let text = |label: &'static str, sig: RwSignal<String>| {
+    let text = |label: &'static str, field: &'static str, sig: RwSignal<String>| {
         view! {
-            <div class="field">
-                <label>{label}</label>
-                <input
-                    class="input mono"
-                    prop:value=move || sig.get()
-                    on:input=move |ev| sig.set(event_target_value(&ev))
-                />
-            </div>
+            <Field label=label field=field>
+                <FieldInput value=sig/>
+            </Field>
         }
     };
 
@@ -366,20 +376,9 @@ pub(crate) fn AliasForm(
             <section class="card edit-section">
                 <h3>"Route"</h3>
                 <div class="field-grid">
-                    <div class="field">
-                        <label>"Alias" <span class="field-unit">"the name clients request"</span></label>
-                        <input
-                            class="input mono"
-                            prop:value=move || alias.get()
-                            on:input=move |ev| alias.set(event_target_value(&ev))
-                        />
-                    </div>
-                    <div class="field">
-                        <label>"Upstream"</label>
-                        <Select value=upstream_id options=upstream_opts placeholder="pick an upstream"/>
-                    </div>
-                    <div class="field wide">
-                        <label>"Upstream model id" <span class="field-unit">"what the upstream calls it"</span></label>
+                    <Field label="Alias" unit="the name clients request" field="alias"><FieldInput value=alias/></Field>
+                    <Field label="Upstream" field="upstream_id"><Select value=upstream_id options=upstream_opts placeholder="pick an upstream"/></Field>
+                    <Field label="Upstream model id" unit="what the upstream calls it" wide=true field="upstream_model">
                         <ModelPicker
                             value=upstream_model
                             entries=Signal::from(entries)
@@ -413,36 +412,33 @@ pub(crate) fn AliasForm(
                                     ListStatus::Failed(_) => String::new(),
                                     ListStatus::Ready => {
                                         format!(
-                                            "{} lists {} models — pick one, or type an id it does not list.",
+                                            "{} lists {} — pick one, or type an id it does not list.",
                                             upstream_name(),
-                                            crate::fmt::grouped(entries.with(Vec::len) as u64),
+                                            crate::fmt::count_of(entries.with(Vec::len), "models"),
                                         )
                                     }
                                 }
                             }}
                         </div>
-                    </div>
+                    </Field>
                 </div>
             </section>
             <section class="card edit-section">
                 <h3>"Parameter overrides"</h3>
                 <div class="field-grid">
-                    {text("Temperature", temperature)}
-                    {text("Top-p", top_p)}
-                    {text("Top-k", top_k)}
-                    {text("Min-p", min_p)}
-                    {text("Repeat penalty", repeat_penalty)}
-                    {text("Presence penalty", presence_penalty)}
-                    {text("Frequency penalty", frequency_penalty)}
-                    {text("Max tokens", max_tokens)}
-                    {text("Seed", seed)}
-                    {text("Stop sequences (comma-separated)", stop)}
-                    <div class="field">
-                        <label>"Reasoning"</label>
-                        <Select value=reasoning_enabled options=reasoning_enabled_opts placeholder="Server default"/>
-                    </div>
-                    {text("Reasoning effort", reasoning_effort)}
-                    {text("Reasoning budget (tokens)", reasoning_budget)}
+                    {text("Temperature", "temperature", temperature)}
+                    {text("Top-p", "top_p", top_p)}
+                    {text("Top-k", "top_k", top_k)}
+                    {text("Min-p", "min_p", min_p)}
+                    {text("Repeat penalty", "repeat_penalty", repeat_penalty)}
+                    {text("Presence penalty", "presence_penalty", presence_penalty)}
+                    {text("Frequency penalty", "frequency_penalty", frequency_penalty)}
+                    {text("Max tokens", "max_tokens", max_tokens)}
+                    {text("Seed", "seed", seed)}
+                    {text("Stop sequences (comma-separated)", "stop", stop)}
+                    <Field label="Reasoning"><Select value=reasoning_enabled options=reasoning_enabled_opts placeholder="Server default"/></Field>
+                    {text("Reasoning effort", "reasoning_effort", reasoning_effort)}
+                    {text("Reasoning budget (tokens)", "reasoning_budget", reasoning_budget)}
                 </div>
                 <p class="field-hint">"Blank leaves the upstream's default. A request's own fields win over these."</p>
             </section>
@@ -477,14 +473,7 @@ pub(crate) fn AliasForm(
             </section>
             <section class="card edit-section">
                 <h3>"Capability override"</h3>
-                <div class="field">
-                    <label>"JSON object"</label>
-                    <textarea
-                        class="input mono ta"
-                        prop:value=move || capabilities_override.get()
-                        on:input=move |ev| capabilities_override.set(event_target_value(&ev))
-                    ></textarea>
-                </div>
+                <Field label="JSON object" field="capabilities_override"><FieldArea value=capabilities_override/></Field>
                 <p class="dim mini-note">
                     "Merged over what lmgw derives for /v1/models — optional keys capabilities "
                     "(deep-merged), max_output_tokens, notes (appended). Use it only for facts the "
@@ -634,7 +623,7 @@ pub(crate) fn AudioForm(
     let voice_presets = RwSignal::new(pretty_json_obj(&m.voice_presets));
     let default_voice_preset = RwSignal::new(default_voice_preset_text(&m.default_voice_preset));
     // Per-model container overrides (per-model-containers §3.1) — empty
-    // inherits the audio class settings (Settings → Runtimes → Audio).
+    // inherits the audio class settings (Settings → Model containers → Audio).
     let image = RwSignal::new(m.image.clone().unwrap_or_default());
     let extra_run_args = RwSignal::new(
         m.extra_run_args
@@ -683,7 +672,8 @@ pub(crate) fn AudioForm(
             pin.read(d.gpu_pin.as_deref());
         }
     });
-    let saving = RwSignal::new(false);
+    let fs = FormSave::new();
+    let saving = fs.saving;
     let task_opts = Signal::derive(|| {
         AUDIO_TASKS
             .iter()
@@ -748,7 +738,7 @@ pub(crate) fn AudioForm(
         let load_opts = match json_obj_field("load options", &load_options.get_untracked()) {
             Ok(v) => v,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, Some("load_options"));
                 return;
             }
         };
@@ -756,7 +746,7 @@ pub(crate) fn AudioForm(
         {
             Ok(v) => v,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, Some("session_options"));
                 return;
             }
         };
@@ -764,14 +754,14 @@ pub(crate) fn AudioForm(
             match json_obj_field("request defaults", &request_defaults.get_untracked()) {
                 Ok(v) => v,
                 Err(e) => {
-                    toasts.err(e);
+                    fs.refused(e, Some("default_request_options"));
                     return;
                 }
             };
         let presets = match json_obj_field("voice presets", &voice_presets.get_untracked()) {
             Ok(v) => v,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, Some("voice_presets"));
                 return;
             }
         };
@@ -779,7 +769,7 @@ pub(crate) fn AudioForm(
         {
             Ok(v) => v,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, Some("default_voice_preset"));
                 return;
             }
         };
@@ -801,7 +791,10 @@ pub(crate) fn AudioForm(
             match busy_raw.parse::<i64>() {
                 Ok(v) if v >= 0 => Some(v),
                 _ => {
-                    toasts.err("busy timeout: whole milliseconds, 0 or more (blank inherits)");
+                    fs.refused(
+                        "Busy timeout: whole milliseconds, 0 or more (blank inherits)",
+                        Some("busy_timeout_ms"),
+                    );
                     return;
                 }
             }
@@ -809,7 +802,7 @@ pub(crate) fn AudioForm(
         let (backend, threads, mut clear) = match placement.body() {
             Ok(b) => b,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, None);
                 return;
             }
         };
@@ -860,11 +853,11 @@ pub(crate) fn AudioForm(
         });
         let mut body = body;
         pin.add_to(&mut body);
-        saving.set(true);
+        fs.begin();
         spawn_local(async move {
             let res =
                 crate::api::post::<AudioModelSaved, _>("/api/op/audio_model_set", &body).await;
-            saving.set(false);
+            fs.end();
             match res {
                 Ok(v) => {
                     toasts.ok(v.message);
@@ -877,9 +870,8 @@ pub(crate) fn AudioForm(
                     on_saved();
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        toasts.err(e);
+                        fs.failed(&e);
                     }
                 }
             }
@@ -891,57 +883,24 @@ pub(crate) fn AudioForm(
             <section class="card edit-section">
                 <h3>"Model"</h3>
                 <div class="field-grid">
-                    <div class="field">
-                        <label>"Model id"</label>
-                        <input class="input mono"
-                            prop:value=move || model_id.get()
-                            on:input=move |ev| model_id.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Family"</label>
-                        <input class="input mono"
-                            prop:value=move || family.get()
-                            on:input=move |ev| family.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field wide">
-                        <label>"Path" <span class="field-unit">"relative to the audio models dir"</span></label>
-                        <input class="input mono"
-                            prop:value=move || path.get()
-                            on:input=move |ev| path.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Task"</label>
-                        <Select value=task options=task_opts/>
-                    </div>
-                    <div class="field">
-                        <label>"Mode"</label>
-                        <Select value=mode options=mode_opts/>
-                    </div>
+                    <Field label="Model id" field="model_id"><FieldInput value=model_id/></Field>
+                    <Field label="Family" field="family"><FieldInput value=family/></Field>
+                    <Field label="Path" unit="relative to the audio models directory" wide=true field="path"><FieldInput value=path/></Field>
+                    <Field label="Task" field="task"><Select value=task options=task_opts/></Field>
+                    <Field label="Mode"><Select value=mode options=mode_opts/></Field>
                 </div>
             </section>
             <section class="card edit-section">
                 <h3>"Options"</h3>
-                <div class="field">
-                    <label>"Load options (JSON object)"</label>
-                    <textarea class="input mono ta" prop:value=move || load_options.get()
-                        on:input=move |ev| load_options.set(event_target_value(&ev))></textarea>
-                </div>
-                <div class="field">
-                    <label>"Session options (JSON object)"</label>
-                    <textarea class="input mono ta" prop:value=move || session_options.get()
-                        on:input=move |ev| session_options.set(event_target_value(&ev))></textarea>
-                </div>
+                <Field label="Load options (JSON object)" field="load_options"><FieldArea value=load_options/></Field>
+                <Field label="Session options (JSON object)" field="session_options"><FieldArea value=session_options/></Field>
                 {move || {
                     family_options()
                         .map(|options| {
                             view! { <super::audio_catalog::FamilyOptions options=options/> }
                         })
                 }}
-                <div class="field">
-                    <label>"Request defaults (JSON object, applied to every call)"</label>
-                    <textarea class="input mono ta" prop:value=move || request_defaults.get()
-                        on:input=move |ev| request_defaults.set(event_target_value(&ev))></textarea>
-                </div>
+                <Field label="Request defaults (JSON object, applied to every call)" field="default_request_options"><FieldArea value=request_defaults/></Field>
                 <p class="dim mini-note">
                     "Load and session options configure the model; request defaults are defaults for "
                     "the call — a language, a speaking rate, a step count — and any request that names "
@@ -951,16 +910,8 @@ pub(crate) fn AudioForm(
             <section class="card edit-section">
                 <h3>"Engine"</h3>
                 <div class="field-grid">
-                    <div class="field">
-                        <label>"Load timing"</label>
-                        <Select value=lazy options=lazy_opts/>
-                    </div>
-                    <div class="field">
-                        <label>"Busy timeout" <span class="field-unit">"ms · blank inherits, 0 = wait forever"</span></label>
-                        <input class="input mono"
-                            prop:value=move || busy_timeout.get()
-                            on:input=move |ev| busy_timeout.set(event_target_value(&ev))/>
-                    </div>
+                    <Field label="Load timing"><Select value=lazy options=lazy_opts/></Field>
+                    <Field label="Busy timeout" unit="ms · blank inherits, 0 = wait forever" field="busy_timeout_ms"><FieldInput value=busy_timeout/></Field>
                     <audio_placement::RunsOnFields p=placement settings=settings/>
                 </div>
                 <audio_placement::RunsOnNote/>
@@ -970,24 +921,9 @@ pub(crate) fn AudioForm(
                     "generation) needs more than the class default; a short TTS row can have less."
                 </p>
                 <div class="field-grid">
-                    <div class="field wide">
-                        <label>"Model spec override" <span class="field-unit">"path under the models dir"</span></label>
-                        <input class="input mono"
-                            prop:value=move || spec_override.get()
-                            on:input=move |ev| spec_override.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Config id" <span class="field-unit">"blank = the loader picks"</span></label>
-                        <input class="input mono"
-                            prop:value=move || config_id.get()
-                            on:input=move |ev| config_id.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Weight id" <span class="field-unit">"blank = the loader picks"</span></label>
-                        <input class="input mono"
-                            prop:value=move || weight_id.get()
-                            on:input=move |ev| weight_id.set(event_target_value(&ev))/>
-                    </div>
+                    <Field label="Model spec override" unit="path under the models directory" wide=true><FieldInput value=spec_override/></Field>
+                    <Field label="Config id" unit="blank = the loader picks"><FieldInput value=config_id/></Field>
+                    <Field label="Weight id" unit="blank = the loader picks"><FieldInput value=weight_id/></Field>
                 </div>
                 <p class="dim mini-note">
                     "A spec override is a <family>.json (or a directory of them) that replaces the "
@@ -998,10 +934,8 @@ pub(crate) fn AudioForm(
             </section>
             <section class="card edit-section">
                 <h3>"Voices"</h3>
-                <div class="field">
-                    <label>"Voice presets (JSON object: name → { voice_id | voice_ref, … })"</label>
-                    <textarea class="input mono ta" prop:value=move || voice_presets.get()
-                        on:input=move |ev| voice_presets.set(event_target_value(&ev))></textarea>
+                <Field label="Voice presets" unit="JSON object: name → { voice_id | voice_ref, … }" field="voice_presets">
+                    <FieldArea value=voice_presets/>
                     {move || {
                         let clips = refs.get().flatten().map(|r| r.clips).unwrap_or_default();
                         (!clips.is_empty())
@@ -1025,13 +959,8 @@ pub(crate) fn AudioForm(
                                 }
                             })
                     }}
-                </div>
-                <div class="field">
-                    <label>"Default voice preset" <span class="field-unit">"a preset name, or an inline JSON object; empty clears"</span></label>
-                    <input class="input mono"
-                        prop:value=move || default_voice_preset.get()
-                        on:input=move |ev| default_voice_preset.set(event_target_value(&ev))/>
-                </div>
+                </Field>
+                <Field label="Default voice preset" unit="a preset name, or an inline JSON object; empty clears" field="default_voice_preset"><FieldInput value=default_voice_preset/></Field>
             </section>
             <section class="card edit-section">
                 <h3>"Container"</h3>
@@ -1041,8 +970,9 @@ pub(crate) fn AudioForm(
                         prop:checked=move || warm_start.get()
                         on:change=move |ev| warm_start.set(event_target_checked(&ev))
                     />
-                    "Start at boot (warm start)"
+                    "Start with lmgw"
                 </label>
+                <p class="field-hint">"Loads the model when lmgw starts, so the first request does not wait"</p>
                 <FallbackField
                     value=fallback
                     tasks=Signal::derive(move || same_type_tasks(&task.get()))
@@ -1054,9 +984,7 @@ pub(crate) fn AudioForm(
                           of the same task."
                 />
                 <audio_placement::CpuHoldNote p=placement settings=settings/>
-                <div class="field">
-                    <label>"Image override"</label>
-                    <ImagePicker
+                <Field label="Image override"><ImagePicker
                         value=image
                         class=ImageClass::Audio
                         clearable=true
@@ -1074,25 +1002,16 @@ pub(crate) fn AudioForm(
                                 .map(|s| s.audio.backend)
                                 .unwrap_or_default()
                         })
-                    />
-                </div>
-                <div class="field">
-                    <label>"Extra podman run args override (one argument per line)"</label>
-                    <textarea
-                        class="input mono ta"
-                        placeholder=move || {
+                    /></Field>
+                <Field label="Extra podman run arguments override" unit="one argument per line"><FieldArea value=extra_run_args placeholder=Signal::derive(move || {
                             settings
                                 .get()
                                 .map(|s| audio_placement::inherited_args(placement, &s))
                                 .unwrap_or_default()
-                        }
-                        prop:value=move || extra_run_args.get()
-                        on:input=move |ev| extra_run_args.set(event_target_value(&ev))
-                    ></textarea>
-                </div>
+                        })/></Field>
                 <audio_placement::CpuGpuArgsNote p=placement own=extra_run_args settings=settings/>
                 <p class="dim mini-note">
-                    "Blank image/args inherit the audio class settings (Settings → Runtimes → Audio)." " " {run_args_note::OVERRIDE_REPLACES}
+                    "Blank image and arguments inherit the audio class settings (Settings → Model containers → Audio)." " " {run_args_note::OVERRIDE_REPLACES}
                 </p>
                 <crate::pages::gpu_pin::GpuPinField
                     value=pin.value
@@ -1512,7 +1431,8 @@ pub(crate) fn ImageForm(
     });
     let class_settings =
         LocalResource::new(|| crate::api::get::<SettingsFull>("/api/settings-full"));
-    let saving = RwSignal::new(false);
+    let fs = FormSave::new();
+    let saving = fs.saving;
 
     // The server's view of this row: which files it can actually find, what
     // it would run, and what it thinks is wrong. Re-read after every save, so
@@ -1630,14 +1550,14 @@ pub(crate) fn ImageForm(
         let files = match collect_files() {
             Ok(f) => f,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, None);
                 return;
             }
         };
         let args = match collect_args() {
             Ok(a) => a,
             Err(e) => {
-                toasts.err(e);
+                fs.refused(e, None);
                 return;
             }
         };
@@ -1661,12 +1581,15 @@ pub(crate) fn ImageForm(
             .map(String::from)
             .collect();
         let era_empty = era.is_empty();
-        let idle_v = match num_field::<i64>("idle seconds", &idle.get_untracked()) {
-            Ok(v) => v.unwrap_or(0),
-            Err(e) => {
-                toasts.err(e);
-                return;
-            }
+        let idle_v = match idle.get_untracked().trim() {
+            "" => 0,
+            t => match t.parse::<i64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    fs.refused(aux_save::IDLE_ERROR, Some("idle_seconds"));
+                    return;
+                }
+            },
         };
         // Empty inherits the class settings; `image` clears on an empty
         // string, the rest have to be named — `extra_run_args` so an override
@@ -1712,12 +1635,12 @@ pub(crate) fn ImageForm(
         });
         let mut body = body;
         pin.add_to(&mut body);
-        saving.set(true);
+        fs.begin();
         let saved_id = model_id.get_untracked().trim().to_string();
         spawn_local(async move {
             let res =
                 crate::api::post::<ImageModelSaved, _>("/api/op/image_model_set", &body).await;
-            saving.set(false);
+            fs.end();
             match res {
                 Ok(v) => {
                     // Saved: the modal stays open on the command line, and
@@ -1742,9 +1665,8 @@ pub(crate) fn ImageForm(
                     on_saved();
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        toasts.err(e);
+                        fs.failed(&e);
                     }
                 }
             }
@@ -1795,12 +1717,7 @@ pub(crate) fn ImageForm(
         <div class="card-flow editor-flow">
         <section class="card edit-section">
             <h3>"Model"</h3>
-            <div class="field">
-                <label>"Model id"</label>
-                <input class="input mono"
-                    prop:value=move || model_id.get()
-                    on:input=move |ev| model_id.set(event_target_value(&ev))/>
-            </div>
+            <Field label="Model id" field="model_id"><FieldInput value=model_id/></Field>
             <div class="row" style="margin-top:8px">
                 <label class="row dim" style="gap:5px">
                     <input
@@ -1829,8 +1746,8 @@ pub(crate) fn ImageForm(
             </div>
             <p class="dim mini-note">
                 "Only tick edits for a pipeline that really takes reference images: one that "
-                "does not take them does not refuse the request (measured, design §12.8), "
-                "sd-server segfaults and the container exits."
+                "does not take them does not refuse the request: sd-server crashes and the "
+                "container exits."
             </p>
             {move || {
                 let endpoints = detail
@@ -1889,7 +1806,7 @@ pub(crate) fn ImageForm(
             />
             <p class="dim mini-note">
                 "Exactly one of the two loads the pipeline; everything below hangs off it. "
-                "Paths are relative to the image models dir (Settings → Runtimes → Image)."
+                "Paths are relative to the image models directory (Settings → Model containers → Image)."
             </p>
             {IMAGE_FILE_ROLES
                 .iter()
@@ -1927,6 +1844,7 @@ pub(crate) fn ImageForm(
                                 <div class="row" style="flex-wrap:nowrap">
                                     <input
                                         class="input mono w-sm"
+                                        aria-label="Other role: its key"
                                         placeholder="flag key"
                                         prop:value=k
                                         on:input=move |ev| {
@@ -1937,7 +1855,8 @@ pub(crate) fn ImageForm(
                                     <input
                                         class="input mono"
                                         style="flex:1"
-                                        placeholder="path under the image models dir"
+                                        aria-label="Other role: its path"
+                                        placeholder="path under the image models directory"
                                         prop:value=v
                                         on:input=move |ev| {
                                             let val = event_target_value(&ev);
@@ -1982,31 +1901,13 @@ pub(crate) fn ImageForm(
                                 .collect::<Vec<_>>()
                         });
                         view! {
-                            <div class="field">
-                                <label title=a.hint>
-                                    {a.label}
-                                    {(!a.hint.is_empty())
-                                        .then(|| {
-                                            view! {
-                                                <span class="dim">
-                                                    {format!("  ·  {}", a.hint)}
-                                                </span>
-                                            }
-                                        })}
-                                </label>
+                            <Field label=a.label unit=a.hint>
                                 {if a.key == "type" {
                                     view! { <Select value=sig options=type_opts/> }.into_any()
                                 } else {
-                                    view! {
-                                        <input
-                                            class="input mono"
-                                            prop:value=move || sig.get()
-                                            on:input=move |ev| sig.set(event_target_value(&ev))
-                                        />
-                                    }
-                                        .into_any()
+                                    view! { <FieldInput value=sig/> }.into_any()
                                 }}
-                            </div>
+                            </Field>
                         }
                     })
                     .collect_view()}
@@ -2032,13 +1933,13 @@ pub(crate) fn ImageForm(
                 })
                 .collect_view()}
             <p class="dim mini-note">
-                "Offloading measured on the spike pipeline (design §12.4): idle 1.0 GiB / peak "
+                "Offloading, as measured on one pipeline: idle 1.0 GiB / peak "
                 "7.7 GiB at 1024² instead of 7.1 / 13.7, and +0.4 s per image."
             </p>
-            <div class="field" style="margin-top:8px">
-                <label>"Raw args (JSON object — merged last, a key here wins)"</label>
-                <textarea class="input mono ta" prop:value=move || raw_args.get()
-                    on:input=move |ev| raw_args.set(event_target_value(&ev))></textarea>
+            <div style="margin-top:8px">
+                <Field label="Raw arguments" unit="JSON object, merged last: a key here wins">
+                    <FieldArea value=raw_args/>
+                </Field>
             </div>
         </section>
 
@@ -2067,13 +1968,14 @@ pub(crate) fn ImageForm(
                         prop:checked=move || warm_start.get()
                         on:change=move |ev| warm_start.set(event_target_checked(&ev))
                     />
-                    "Start at boot (warm start)"
+                    "Start with lmgw"
                 </label>
+                <p class="field-hint">"Loads the model when lmgw starts, so the first request does not wait"</p>
             </div>
-            <div class="field" style="margin-top:8px">
-                <label>"Idle seconds before sleep (0 = never)"</label>
-                <input class="input mono" prop:value=move || idle.get()
-                    on:input=move |ev| idle.set(event_target_value(&ev))/>
+            <div style="margin-top:8px">
+                <Field label="Unload when idle" unit="s" hint=aux_save::IDLE_HINT field="idle_seconds">
+                    <FieldInput value=idle/>
+                </Field>
             </div>
             <FallbackField
                 value=fallback
@@ -2106,23 +2008,22 @@ pub(crate) fn ImageForm(
                     })
                 />
             </div>
-            <div class="field" style="margin-top:8px">
-                <label>"Extra podman run args override (one argument per line)"</label>
-                <textarea
-                    class="input mono ta"
-                    placeholder=move || {
-                        class_settings
-                            .get()
-                            .and_then(|r| r.ok())
-                            .map(|s| s.image.extra_run_args.join("\n"))
-                            .unwrap_or_default()
-                    }
-                    prop:value=move || extra_run_args.get()
-                    on:input=move |ev| extra_run_args.set(event_target_value(&ev))
-                ></textarea>
+            <div style="margin-top:8px">
+                <Field label="Extra podman run arguments override" unit="one argument per line">
+                    <FieldArea
+                        value=extra_run_args
+                        placeholder=Signal::derive(move || {
+                            class_settings
+                                .get()
+                                .and_then(|r| r.ok())
+                                .map(|s| s.image.extra_run_args.join("\n"))
+                                .unwrap_or_default()
+                        })
+                    />
+                </Field>
             </div>
             <p class="dim mini-note">
-                "Blank image/args inherit the image class settings (Settings → Runtimes → Image)." " " {run_args_note::OVERRIDE_REPLACES}
+                "Blank image and arguments inherit the image class settings (Settings → Model containers → Image)." " " {run_args_note::OVERRIDE_REPLACES}
             </p>
             <crate::pages::gpu_pin::GpuPinField
                 value=pin.value
@@ -2135,11 +2036,7 @@ pub(crate) fn ImageForm(
 
         <section class="card edit-section">
             <h3>"Owner overrides"</h3>
-            <div class="field">
-                <label>"Capability override (JSON)"</label>
-                <textarea class="input mono ta" prop:value=move || capabilities_override.get()
-                    on:input=move |ev| capabilities_override.set(event_target_value(&ev))></textarea>
-            </div>
+            <Field label="Capability override (JSON)" field="capabilities_override"><FieldArea value=capabilities_override/></Field>
             <p class="dim mini-note">
                 "Merged over what lmgw derives for /v1/models — optional keys capabilities "
                 "(deep-merged), max_output_tokens, notes (appended). Blank clears."
@@ -2265,6 +2162,7 @@ fn ImageFileField(
                 <input
                     class="input mono"
                     style="flex:1"
+                    aria-label=label
                     disabled=move || disabled.get()
                     prop:value=move || value.get()
                     on:input=move |ev| value.set(event_target_value(&ev))
@@ -2292,7 +2190,7 @@ fn ImageFileField(
                         }
                     })}
             </div>
-            <Modal open=open title="Files in the image models dir" fill=true>
+            <Modal open=open title="Files in the image models directory" fill=true>
                 {move || match files.get().flatten() {
                     None => view! { <div class="dim">"Scanning…"</div> }.into_any(),
                     Some(gf) => {

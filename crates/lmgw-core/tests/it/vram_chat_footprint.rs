@@ -181,3 +181,39 @@ fn the_chat_keys_parse_from_a_header() {
     assert!(!s.has_recurrent_keys);
     assert_eq!((s.key_length_mla, s.value_length_mla), (None, None));
 }
+
+/// Where the per-layer table lives on the host (`lazy_mode`) moves nothing
+/// on the card: the table is off it whatever the row says, so every value,
+/// and none, charges the same footprint, the table left out of the weights.
+#[tokio::test]
+async fn lazy_mode_moves_nothing_on_the_card() {
+    const TABLE: u64 = 3 * 4096;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = synth::chat("qwen35", 4096);
+    h.u32("qwen35.block_count", 9)
+        .u32("qwen35.embedding_length", EMBD as u32)
+        .u32("qwen35.feed_forward_length", 512)
+        .u32("qwen35.attention.head_count", 4)
+        .u32("qwen35.attention.head_count_kv", 2)
+        .u32("qwen35.attention.key_length", 64)
+        .u32("qwen35.attention.value_length", 64)
+        .u32("qwen35.full_attention_interval", 4)
+        .tensor_sized("token_embd.weight", TOKEN_EMBD_BYTES)
+        .tensor_sized("per_layer_token_embd.weight", TABLE);
+    let path = dir.path().join(REL);
+    h.write_to(&path);
+    let file = std::fs::metadata(&path).unwrap().len();
+    let models = dir.path().display().to_string();
+    let plans = PlanCache::default();
+
+    let unset = plans.local(&models, &row(q8(4096), &[])).await;
+    assert_eq!(unset.weights_bytes, file - TABLE, "{unset:?}");
+    for mode in ["off", "on", "auto"] {
+        let params = LlamaParams {
+            lazy_mode: Some(mode.into()),
+            ..q8(4096)
+        };
+        let fp = plans.local(&models, &row(params, &[])).await;
+        assert_eq!(fp, unset, "{mode}");
+    }
+}

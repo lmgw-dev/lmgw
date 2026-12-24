@@ -269,7 +269,7 @@ async fn register_gws(state: &SharedState, url: &str) {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 // ---------------------------------------------------------------------------

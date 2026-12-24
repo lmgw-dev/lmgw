@@ -15,7 +15,13 @@ use super::super::super::pick;
 use super::super::super::plan_files::hub::Listed;
 use super::super::super::plan_files::PlanFiles;
 
-/// The widest a weight is stored in, in bytes per element: F32 (D61).
+/// The widest a host-kept input embedding is stored in, in bytes per
+/// element (D61). llama.cpp looks those tables up with `ggml_get_rows`
+/// (`src/llama-graph.cpp:2782`, `src/models/qwen4exp.cpp:1411` at master
+/// e6d624b), and its CPU kernel reads the quant types, F16, BF16, F32 and
+/// I32 and aborts on any other type (`ggml/src/ggml-cpu/ops.cpp:5443` to
+/// `5495`), so a file whose table is F64 or I64 doesn't run: 4 bytes.
+/// [`may_be_under_cap`] takes it as the widest of any other weight too.
 pub(super) const WIDEST_BYTES: u64 = 4;
 
 /// The width a quant label names, in whole bits, for the reference's order
@@ -90,8 +96,9 @@ pub(super) fn reference_order(
 }
 
 /// The most the host-kept input embeddings of a file of `bytes`, of the
-/// model `r` was read from, could weigh (D61): their elements at 32 bits,
-/// never more than the file; the file's bytes when their count isn't known.
+/// model `r` was read from, could weigh (D61): their elements at
+/// [`WIDEST_BYTES`], never more than the file; the file's bytes when their
+/// count isn't known.
 pub(super) fn host_bound(r: &PlanFiles, bytes: u64) -> u64 {
     r.host_input_elements
         .map_or(bytes, |e| e.saturating_mul(WIDEST_BYTES))

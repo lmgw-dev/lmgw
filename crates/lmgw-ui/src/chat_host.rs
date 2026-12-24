@@ -112,9 +112,20 @@ pub fn ChatRoute() -> impl IntoView {
             // The banner, the card above the empty state and the fix under
             // a `gpu_setup` card (machine-check design D177).
             host.machine = Some(crate::widgets::machine_check::chat_slot());
+            // While the shell's strip says lmgw is not answering.
+            let conn = crate::live::use_connection();
+            let locked = crate::session::locked_signal();
+            host.down = Some(Signal::derive(move || {
+                conn.get().is_down() && !locked.get()
+            }));
         }
     }
     host.window = Some(window_buttons());
+    // The open conversation's title names the page (and so the window's
+    // caption) before "Chat"; a blank one is left out.
+    let title = RwSignal::new(String::new());
+    host.title = Some(title);
+    crate::widgets::use_doc_record(title.into());
     provide_chat_host(host);
     // The Chat's own heads are the page's header bars (`data-window-header`),
     // with the shell's window buttons in them.

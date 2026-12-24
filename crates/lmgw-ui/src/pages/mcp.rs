@@ -18,9 +18,9 @@ use serde_json::json;
 use crate::live::{use_live, LiveBus};
 use crate::scope::Latest;
 use crate::url_state::use_query_signal;
-use crate::widgets::list_pane::{query_keeping, ListRefs, Nav};
+use crate::widgets::list_pane::{query_keeping, ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
-use crate::widgets::{use_toasts, Modal, ModalFooter, Toasts};
+use crate::widgets::{err_line, use_toasts, ConfirmDelete, Toasts};
 
 /// The detail pane: the inventory, a server, a built-in, or gone.
 mod detail;
@@ -38,7 +38,7 @@ use tools::InvFilter;
 const CONF: SplitConf = SplitConf {
     class: "mcp-split",
     width_key: "mcp.list.width",
-    list_width: (240, 32, 360),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 460,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -181,6 +181,12 @@ struct Page {
     filter: InvFilter,
     deleting: RwSignal<Option<McpServerView>>,
     nav: Nav,
+    /// The list pane's keys, once it is drawn: a delete asks it where the
+    /// selection goes.
+    list_nav: StoredValue<Option<ListNav<String>>>,
+    /// Bumped by Discard on a new server's draft: the form starts over,
+    /// with nothing marked as needed.
+    new_form: RwSignal<u32>,
 }
 
 impl Page {
@@ -197,9 +203,15 @@ impl Page {
             .with(|m| {
                 m.as_ref()
                     .and_then(|m| m.iter().find(|v| v.id == s.id))
-                    .map(|v| (v.status.clone(), v.tool_count, v.detail.clone()))
+                    .map(|v| {
+                        let detail = with_last_seen(v.detail.as_ref(), v.last_seen.as_ref());
+                        (v.status.clone(), v.tool_count, detail)
+                    })
             })
-            .unwrap_or_else(|| (s.status.clone(), s.tool_count, s.status_detail.clone()))
+            .unwrap_or_else(|| {
+                let detail = with_last_seen(s.status_detail.as_ref(), s.status_last_seen.as_ref());
+                (s.status.clone(), s.tool_count, detail)
+            })
     }
 
     /// How many of a server's tools the gateway offers: what it lists less
@@ -215,14 +227,19 @@ impl Page {
         })
     }
 
-    /// Enable, disable, delete or test a server.
-    fn op(self, action: &'static str, id: i64, busy: Option<RwSignal<bool>>, then: Option<String>) {
+    /// Enable, disable or test a server.
+    fn op(self, action: &'static str, id: i64, busy: Option<RwSignal<bool>>) {
         if busy.is_some_and(|b| b.get_untracked()) {
             return;
         }
         if let Some(b) = busy {
             b.set(true);
         }
+        let doing = match action {
+            "enable" => "Enabling the server",
+            "disable" => "Disabling the server",
+            _ => "Testing the server",
+        };
         spawn_local(async move {
             let res = crate::api::post::<McpServerSaved, _>(
                 "/api/op/mcp_server_set",
@@ -234,12 +251,54 @@ impl Page {
             }
             match res {
                 Ok(v) => {
-                    self.toasts.ok(then.unwrap_or(v.message));
+                    self.toasts.ok_for(doing, v.message);
                     if action != "test" {
                         self.reload();
                     }
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for(doing, e),
+            }
+        });
+    }
+
+    /// Delete a server, asked in `dialog`: the open server's neighbour in
+    /// the list is selected once it is gone; a refusal stays in the
+    /// question.
+    fn delete(self, s: McpServerView, dialog: Asking) {
+        if dialog.busy.get_untracked() {
+            return;
+        }
+        let id = s.id;
+        let deleting = self
+            .list_nav
+            .get_value()
+            .map(|n| n.before_delete(&Sel::Server(id).path()));
+        let q = self.nav.kept(LIST_KEYS);
+        dialog.busy.set(true);
+        spawn_local(async move {
+            let res = crate::api::post::<McpServerSaved, _>(
+                "/api/op/mcp_server_set",
+                &json!({ "action": "delete", "id": id }),
+            )
+            .await;
+            let _ = dialog.busy.try_set(false);
+            if res.is_ok() {
+                let _ = dialog.open.try_set(false);
+            }
+            if let Some(d) = deleting {
+                d.finish(self.nav, res.is_ok(), |next| {
+                    format!("{}{q}", next.map_or("/mcp-servers", String::as_str))
+                });
+            }
+            match res {
+                Ok(_) => {
+                    self.toasts
+                        .ok_for(DELETING, format!("MCP server '{}' deleted", s.name));
+                    self.reload();
+                }
+                Err(e) => {
+                    let _ = dialog.error.try_set(Some(err_line(DELETING, e)));
+                }
             }
         });
     }
@@ -259,6 +318,8 @@ pub fn McpServers() -> impl IntoView {
         },
         deleting: RwSignal::new(None),
         nav: Nav::new(),
+        list_nav: StoredValue::new(None),
+        new_form: RwSignal::new(0),
     };
     // A server that connects, drops or errors changes what it offers: the
     // inventory follows the bus, not only the owner's own clicks. Only a real
@@ -325,10 +386,25 @@ pub fn McpServers() -> impl IntoView {
     }
 }
 
+const DELETING: &str = "Deleting the server";
+
+/// The delete question's state, which the delete itself moves.
+#[derive(Clone, Copy)]
+struct Asking {
+    open: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+}
+
 /// Deleting a server takes its tools off /mcp: asked once, in words.
 #[component]
 fn DeleteModal(page: Page) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let dialog = Asking {
+        open: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        error: RwSignal::new(None),
+    };
+    let open = dialog.open;
     Effect::new(move |_| {
         let want = page.deleting.with(Option::is_some);
         if open.get_untracked() != want {
@@ -340,34 +416,34 @@ fn DeleteModal(page: Page) -> impl IntoView {
             page.deleting.set(None);
         }
     });
+    let name = Signal::derive(move || {
+        page.deleting
+            .with(|s| s.as_ref().map(|s| s.name.clone()))
+            .unwrap_or_default()
+    });
     view! {
-        <Modal open=open title="Delete MCP server">
-            {move || {
-                page.deleting
-                    .get()
-                    .map(|s| {
-                        let id = s.id;
-                        let name = StoredValue::new(s.name.clone());
-                        view! {
-                            <p>"Delete '" {s.name.clone()} "'? Its tools leave /mcp with it."</p>
-                            <ModalFooter>
-                                <button class="btn ghost" on:click=move |_| open.set(false)>
-                                    "Keep it"
-                                </button>
-                                <button
-                                    class="btn danger"
-                                    on:click=move |_| {
-                                        open.set(false);
-                                        page.op("delete", id, None, Some(format!("{} deleted", name.get_value())));
-                                    }
-                                >
-                                    "Delete"
-                                </button>
-                            </ModalFooter>
-                        }
-                    })
-            }}
-        </Modal>
+        <ConfirmDelete
+            open=open
+            kind="MCP server"
+            name=name
+            consequence=Signal::stored("Its tools leave /mcp with it.".to_string())
+            busy=dialog.busy
+            error=dialog.error
+            on_confirm=Callback::new(move |()| {
+                if let Some(s) = page.deleting.get_untracked() {
+                    page.delete(s, dialog);
+                }
+            })
+        />
+    }
+}
+
+/// A status detail with an offline device's last sighting in the app's time
+/// format ("device offline (last seen Thu 26 Nov, 11:42:48)").
+fn with_last_seen(detail: Option<&String>, last_seen: Option<&String>) -> Option<String> {
+    match (detail, last_seen) {
+        (Some(d), Some(at)) => Some(format!("{d} (last seen {})", crate::fmt::stored_time(at))),
+        (d, _) => d.cloned(),
     }
 }
 

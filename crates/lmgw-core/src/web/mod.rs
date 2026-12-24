@@ -153,6 +153,9 @@ pub(crate) mod hf;
 /// The Image lab's mini-API (image-generation design §8): the Audio lab's
 /// sibling for `/v1/images/*`.
 mod image_lab;
+/// The Video lab's server (video-generation design §5): `/video-lab/api/*`,
+/// in process through the gateway's video call.
+mod video_lab;
 pub(crate) use image_lab::model_stem;
 pub mod accounts;
 /// The lab store's routes (labs-store design §1.6): `/labs/api/*`, shared by
@@ -369,6 +372,10 @@ fn chat_routes() -> Router<SharedState> {
             post(chat_actions::delete_message),
         )
         .route(
+            "/chat/api/threads/{id}/variant",
+            post(chat::variants::choose_variant),
+        )
+        .route(
             "/chat/api/threads/{id}/messages/{mid}/edit",
             post(chat_actions::edit_message),
         )
@@ -404,7 +411,7 @@ fn chat_routes() -> Router<SharedState> {
         )
 }
 
-/// The Audio, Image, Decision and Documents labs — the playgrounds the owner drives by
+/// The Audio, Image, Video, Decision and Documents labs — the playgrounds the owner drives by
 /// hand — and the lab store they keep their history in.
 /// [`Cap::Admin`](crate::principal::Cap::Admin): they spend money on the
 /// owner's aliases with no key of their own, and no device ever holds them.
@@ -484,6 +491,21 @@ fn labs_routes() -> Router<SharedState> {
         .route(
             "/documents-lab/api/groups/{id}/run",
             post(documents_lab::run),
+        )
+        // Video lab: the video pipelines' playground (video-generation
+        // design §5). A group is made from the form and its input files
+        // first, then run, the job's progress read meanwhile. The group
+        // route drops axum's body limit as the other labs' do: a start
+        // image or a run of control frames is as large as it is.
+        .route("/video-lab/api/models", get(video_lab::list_models))
+        .route(
+            "/video-lab/api/groups",
+            post(video_lab::create).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/video-lab/api/groups/{id}/run", post(video_lab::run))
+        .route(
+            "/video-lab/api/groups/{id}/progress",
+            get(video_lab::progress),
         )
         // Decision lab: the System One playground (labs-store design §2). The
         // count and the Ask take a form that can carry images, so they drop

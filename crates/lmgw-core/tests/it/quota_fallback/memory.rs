@@ -62,8 +62,9 @@ async fn a_remembered_quota_skips_to_the_fallback_before_anything_is_sent() {
     .await;
     assert_eq!(chat_calls(&g).await, 2, "only b was asked");
 
-    // Embeddings keep the quota error in WP10: no skip for them.
-    assert!(!lmgw_core::gate::RouteCheck::Embeddings.quota_falls_back());
+    // Every request that runs the model is skipped; a token count is not.
+    assert!(lmgw_core::gate::RouteCheck::Embeddings.quota_falls_back());
+    assert!(!lmgw_core::gate::RouteCheck::Count("/v1/count_tokens").quota_falls_back());
 }
 
 /// Once the next check has passed, one request goes to the upstream again;

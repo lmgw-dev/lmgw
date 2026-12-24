@@ -176,7 +176,7 @@ pub(super) fn QrCard(
                     )}
                 </p>
                 <p class="dim mini-note">
-                    "Close this card, then choose New token… on the device's row for a new link."
+                    "Close this card, then choose New key… on the device's row for a new link."
                 </p>
             }
             .into_any(),
@@ -190,9 +190,9 @@ pub(super) fn QrCard(
     };
     view! {
         <Modal open=open title="Pair the device">{body}</Modal>
-        <Modal open=question title="End the pairing code?">
+        <Modal open=question title="End pairing code">
             <p>
-                "The code in the link you just showed is still valid. Ending it means nothing pairs with that link any more; a device that has not enrolled yet needs a new token."
+                "The code in the link you just showed is still valid. Ending it means nothing pairs with that link any more; a device that has not enrolled yet needs a new link."
             </p>
             <p class="dim mini-note">
                 "Closing this question ends it too: ending is the default."
@@ -202,7 +202,7 @@ pub(super) fn QrCard(
                     {move || format!("Keep it valid until {}", until())}
                 </button>
                 <button class="btn primary" on:click=end_now>
-                    "End the pairing code now"
+                    "End pairing code"
                 </button>
             </ModalFooter>
         </Modal>
@@ -219,7 +219,7 @@ fn waiting(s: &QrSession, now: RwSignal<f64>, toasts: crate::widgets::Toasts) ->
         match logic::minutes_left(&expires, n) {
             Some(m) => format!("valid until {} · {m} min left", local_clock(&expires, n)),
             None => format!(
-                "lapsed at {}: close this card and make a new token",
+                "lapsed at {}: close this card and make a new link",
                 local_clock(&expires, n)
             ),
         }
@@ -304,12 +304,12 @@ fn confirming(
             busy.set(false);
             match res {
                 Ok(_) => {
-                    toasts.ok("device deleted".to_string());
+                    toasts.ok_for("Deleting the device", "Device deleted".to_string());
                     deleted.set(true);
                     open.set(false);
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Deleting the device", e),
             }
         });
     };

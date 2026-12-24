@@ -10,7 +10,8 @@
 //! `--n-cpu-moe`, `--cpu-moe`, `--n-cpu-ffn` and `--override-tensor`
 //! patterns to the CPU, matched against every tensor of every part; an
 //! override to a device that matches the input embeddings charges them
-//! ([`offload`]). A draft model's own overrides count against its file.
+//! ([`offload`]). A draft model's input embeddings and its own overrides
+//! count against its file the same way.
 //! The expert cache (`moe_cache_mib`, `--moe-cache-mib`) is charged in full
 //! beside them while routed experts are kept in host memory.
 //! With op offload a context whose ubatch reaches 32 is charged the largest
@@ -26,15 +27,19 @@
 //! 8.5 bits). A linear-attention layer keeps a recurrent state per slot, and
 //! one more per draft position a speculative row may roll back
 //! (`n_rs_seq`). Matches every probed model to the MiB. A sparse-attention
-//! indexer (`qwen4exp`) keeps a key cache of its own beside it
-//! ([`qsa`]).
+//! indexer (`qwen4exp`) keeps a cache of its own beside it, a raw and a
+//! pooled key per cell ([`qsa`]).
 //!
 //! **Second context.** A speculative row runs one: `draft-mtp` without a
 //! draft model runs the weights' own MTP layers, with a cache of their own
 //! at the draft cache types (f16 by default); a draft model runs its own
 //! layers, with a cache of its own unless it shares the target's (a Gemma 4
 //! MTP assistant shares all of its layers, so it reads the target's cache).
-//! Each context reserves its own compute buffer ([`cc::bytes`]).
+//! A draft model under `draft-mtp` runs in an MTP context too: where its
+//! file has a trunk beside its MTP layers (Qwen3.8-Flash-Next's MTP file
+//! states 49 layers, one of them MTP), the context holds the MTP layers'
+//! cache alone and no recurrent state. Each context reserves its own compute
+//! buffer ([`cc::bytes`]).
 //!
 //! **Compute buffer.** [`crate::vram::compute::chat`]: the masks, the f16
 //! copy flash attention reads a quantized cache through, and the widest
@@ -175,6 +180,7 @@ pub(crate) fn one_slot_kv(s: &ModelSummary, ctx: u64, cache: &str) -> Option<u64
         outputs: 1,
         single_layer: false,
         swa_full: false,
+        qsa: Default::default(),
     };
     let state = match layout.recurrent_layers {
         0 => 0,
@@ -247,7 +253,7 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
             }
         ));
     }
-    let placed = offload::place(s, &overrides, true, "its");
+    let placed = offload::place(s, &overrides, "its");
     // The main model's weights on the card, without its companions: what a
     // split puts in its repeating layers and its output layer (`by_layer`).
     let main_on = match &placed {
@@ -327,6 +333,9 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
         bits(shape.cache_k.as_deref(), "K", &mut notes),
         bits(shape.cache_v.as_deref(), "V", &mut notes),
     );
+    // The selection graph the image builds for an indexer, or the larger
+    // one where lmgw does not know it ([`qsa::engine`]).
+    let (qsa_path, qsa_why) = shape.engine.path();
     let graph = |outputs: u64, k: Option<&str>, v: Option<&str>, single_layer: bool| Graph {
         ctx,
         ubatch: shape.ubatch,
@@ -339,6 +348,7 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
         outputs,
         single_layer,
         swa_full: shape.swa_full,
+        qsa: qsa_path,
     };
     let main = graph(
         shape.main_outputs(),
@@ -398,6 +408,12 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
         }
         kv = 0;
     }
+    if let (Some(why), Some(_)) = (&qsa_why, qsa::phases(s, &main)) {
+        notes.push(format!(
+            "its sparse attention is charged {}, since {why}",
+            qsa::engine::charged(qsa_path)
+        ));
+    }
     let mut compute = match cc::bytes(s, &layout, &main) {
         Ok(c) => c,
         Err(why) => {
@@ -441,7 +457,9 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
         Second::Mtp => match Layout::mtp(s, &layout) {
             Some(mtp) => {
                 let g = graph(shape.slots, dk, dv, true);
-                kv = kv.saturating_add(cache_bytes(&mtp, &g, dbk, dbv));
+                kv = kv
+                    .saturating_add(cache_bytes(&mtp, &g, dbk, dbv))
+                    .saturating_add(qsa::cache_bytes(s, &mtp, &g, dbk));
                 match cc::bytes(s, &mtp, &g) {
                     Ok(c) => compute = compute.saturating_add(c),
                     Err(why) => {
@@ -461,20 +479,20 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
                     .into(),
             ),
         },
-        Second::Draft { path, block } => match &files.draft {
+        Second::Draft { path, block, mtp } => match &files.draft {
             Some(Ok(d)) => {
-                // The draft model's own overrides keep its weights in host
-                // memory the same way (its input embeddings are charged).
-                let dp = offload::place(d, &shape.draft_overrides, false, "the draft model's")
+                // The draft model's input embeddings stay in host memory as
+                // the model's do (llama.cpp keeps every model's input layer
+                // there; measured on Qwen3.8-Flash-Next's MTP file, 644 MiB
+                // of its 3,946), and its own overrides keep its weights
+                // there the same way, or send those embeddings to the card.
+                let dp = offload::place(d, &shape.draft_overrides, "the draft model's")
                     .unwrap_or_default();
-                weights = weights.saturating_sub(dp.off_card);
+                weights = weights
+                    .saturating_sub(d.host_input_bytes.min(files.files.companion_bytes))
+                    .saturating_add(dp.onto_card)
+                    .saturating_sub(dp.off_card);
                 notes.extend(dp.notes);
-                copy(
-                    &mut compute,
-                    "the draft context's",
-                    dp.largest_main,
-                    &mut notes,
-                );
                 match Layout::of(d) {
                     Ok(dl) => {
                         // A draft model whose every layer reuses the target's
@@ -497,7 +515,25 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
                                     1
                                 })
                             };
-                        let g = if shares {
+                        // Under `draft-mtp` the draft model's context is an
+                        // MTP context: of a file with a trunk and MTP layers
+                        // it holds the MTP layers alone, their cache and a
+                        // sparse-attention indexer's, and no recurrent state
+                        // (`llama_model::create_memory`). A file that is MTP
+                        // layers throughout runs them all, as below.
+                        let head = match (*mtp && !shares, d.nextn_predict_layers) {
+                            (true, Some(n)) if n < d.block_count.unwrap_or(0) => {
+                                Layout::mtp(d, &dl)
+                            }
+                            _ => None,
+                        };
+                        let g = if let Some(head) = &head {
+                            let g = graph(shape.slots, dk, dv, true);
+                            kv = kv
+                                .saturating_add(cache_bytes(head, &g, dbk, dbv))
+                                .saturating_add(qsa::cache_bytes(d, head, &g, dbk));
+                            g
+                        } else if shares {
                             graph(
                                 outputs,
                                 shape.cache_k.as_deref(),
@@ -520,15 +556,34 @@ fn sized(files: &ChatFiles, gguf_path: &str, shape: &Shape) -> Footprint {
                                 ));
                             g
                         };
-                        match cc::bytes(d, &dl, &g) {
+                        match cc::bytes(d, head.as_ref().unwrap_or(&dl), &g) {
                             Ok(c) => compute = compute.saturating_add(c),
                             Err(why) => notes
                                 .push(format!("the draft model's compute buffer not sized: {why}")),
                         }
+                        // Op offload copies the largest host-kept weight of
+                        // the layers the context runs: an MTP context's are
+                        // the MTP layers'.
+                        let largest = if head.is_some() {
+                            dp.largest_mtp
+                        } else {
+                            dp.largest_main
+                        };
+                        copy(&mut compute, "the draft context's", largest, &mut notes);
                     }
-                    Err(why) => notes.push(format!(
-                        "the draft model's KV cache and compute buffer not sized: {why}"
-                    )),
+                    Err(why) => {
+                        notes.push(format!(
+                            "the draft model's KV cache and compute buffer not sized: {why}"
+                        ));
+                        // Which layers its context runs is not known: the
+                        // larger of the two copies.
+                        copy(
+                            &mut compute,
+                            "the draft context's",
+                            dp.largest_main.max(dp.largest_mtp),
+                            &mut notes,
+                        );
+                    }
                 }
             }
             Some(Err(e)) => {
@@ -598,9 +653,22 @@ pub(crate) fn first_gpu_layer(s: &ModelSummary, fit: &shape::Fit) -> Option<u64>
 
 impl PlanCache {
     /// Chat row `m`'s footprint (module doc), on the CPU when its
-    /// `n_gpu_layers` is 0.
+    /// `n_gpu_layers` is 0, with nothing read of its image: an indexer is
+    /// charged the larger graph ([`Self::local_on`]).
     pub async fn local(&self, models_dir: &str, m: &LocalModel) -> Footprint {
-        let shape = Shape::of(&m.params, &m.args);
+        self.local_on(models_dir, m, qsa::Engine::NotRead).await
+    }
+
+    /// [`Self::local`] for a row whose image's llama-server is `engine`
+    /// ([`qsa::engine`]).
+    pub async fn local_on(
+        &self,
+        models_dir: &str,
+        m: &LocalModel,
+        engine: qsa::Engine,
+    ) -> Footprint {
+        let mut shape = Shape::of(&m.params, &m.args);
+        shape.engine = engine;
         let draft = match &shape.second {
             Second::Draft { path, .. } => Some(path.clone()),
             _ => None,

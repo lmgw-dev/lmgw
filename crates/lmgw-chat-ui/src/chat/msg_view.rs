@@ -13,8 +13,10 @@ pub(crate) fn MsgView(
     on_open: Callback<AttachmentMeta>,
     ops: MsgOps,
 ) -> impl IntoView {
-    // The message opened for editing in place (chat_actions.rs).
+    // The message opened for editing in place (chat_actions.rs), and its
+    // Edit button, where the focus goes back when the editor closes.
     let editing = RwSignal::new(false);
+    let edit_btn: NodeRef<leptos::html::Button> = NodeRef::new();
     // Search hits find the message by this (`chat_search::reveal`).
     let db_id = m.db_id;
     let m_actions = m.clone();
@@ -33,6 +35,7 @@ pub(crate) fn MsgView(
     let gpu_setup = m.gpu_setup;
     let voice = m.voice;
     let origin = m.origin;
+    let model = m.model;
     let role = m.role.clone();
     // A late MCP task result has a card of its own (`chat_tasks`).
     if role == "tool" {
@@ -68,8 +71,15 @@ pub(crate) fn MsgView(
     });
     if m.role == "user" {
         let has_images = move || attachments.with(|v| v.iter().any(|a| a.kind == "image"));
+        // Each message is an article named by who speaks, so a screen
+        // reader says the speaker before the text.
         view! {
-            <div class="msg-item msg-item-user" data-mid=move || db_id.get().map(|i| i.to_string())>
+            <article
+                class="msg-item msg-item-user"
+                aria-label="You"
+                data-mid=move || db_id.get().map(|i| i.to_string())
+                data-key=msg_key.to_string()
+            >
             <div class="msg-user">
                 <Show when=move || !attachments.with(Vec::is_empty)>
                     <div class="chip-row msg-attach-row">
@@ -79,7 +89,15 @@ pub(crate) fn MsgView(
                     </div>
                     <Show when=move || has_images() && vision_no.get()>
                         <div class="dim mini-note">
-                            "the image(s) above are not sent to this model"
+                            {move || {
+                                let n = attachments
+                                    .with(|v| v.iter().filter(|a| a.kind == "image").count());
+                                if n == 1 {
+                                    "The image above is not sent to this model".to_string()
+                                } else {
+                                    format!("The {n} images above are not sent to this model")
+                                }
+                            }}
                         </div>
                     </Show>
                 </Show>
@@ -91,11 +109,11 @@ pub(crate) fn MsgView(
                     </div>
                 </Show>
                 <Show when=move || !editing.get() && !content.with(String::is_empty)>
-                    <div class="msg-user-text">{move || content.get()}</div>
+                    <super::user_text::UserText content=content/>
                 </Show>
                 <chat_voice::MicBadge voice=voice/>
                 <Show when=move || editing.get()>
-                    <MsgEditor m=m_editor.clone() ops=ops editing=editing/>
+                    <MsgEditor m=m_editor.clone() ops=ops editing=editing edit_btn=edit_btn/>
                 </Show>
             </div>
             // Where it was written, as its app said: what the model reads
@@ -108,16 +126,29 @@ pub(crate) fn MsgView(
                         view! { <div class="mini-note msg-origin" title=title>{o}</div> }
                     })
             }}
-            <MsgActions m=m_actions.clone() ops=ops editing=editing/>
-            </div>
+            <MsgActions m=m_actions.clone() ops=ops editing=editing edit_btn=edit_btn/>
+            </article>
         }
         .into_any()
     } else {
+        let m_end = m.clone();
+        // Whether the reasoning card is open: its body is drawn only then.
+        let reasoning_open = RwSignal::new(false);
+        // Named by the model that answered, else the thread's.
+        let speaker = move || {
+            model
+                .get()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| ops.thread_model.get())
+        };
         view! {
-            <div
+            <article
                 class="msg-item msg-assistant"
                 class:msg-unsaved=move || unsaved.get()
+                class:streaming=move || streaming.get()
+                aria-label=speaker
                 data-mid=move || db_id.get().map(|i| i.to_string())
+                data-key=msg_key.to_string()
             >
                 <RetrievalView ctx=context/>
                 // The attached labels that offered the turn no tools: their
@@ -133,10 +164,27 @@ pub(crate) fn MsgView(
                         </For>
                     </div>
                 </Show>
-                <Show when=move || !reasoning.get().is_empty()>
-                    <details class="reasoning">
-                        <summary>"Thinking"</summary>
-                        <div class="reasoning-body">{move || reasoning.get()}</div>
+                <Show when=move || !reasoning.with(String::is_empty)>
+                    <details
+                        class="reasoning"
+                        on:toggle=move |ev| {
+                            let d: web_sys::HtmlDetailsElement = event_target(&ev);
+                            reasoning_open.set(d.open());
+                        }
+                    >
+                        <summary>
+                            <super::stats::ThinkLabel
+                                streaming=streaming
+                                answered=Signal::derive(move || !content.with(String::is_empty))
+                                start=m.think_start
+                                took=m.thought_ms
+                            />
+                        </summary>
+                        <super::reasoning_view::ReasoningBody
+                            text=reasoning
+                            streaming=streaming
+                            open=reasoning_open
+                        />
                     </details>
                 </Show>
                 <For each=move || tools.get() key=|c| c.index let:card>
@@ -163,11 +211,14 @@ pub(crate) fn MsgView(
                 ></div>
                 <crate::chat_machine::GpuSetupCard message=gpu_setup/>
                 <Show when=move || editing.get()>
-                    <MsgEditor m=m_editor.clone() ops=ops editing=editing/>
+                    <MsgEditor m=m_editor.clone() ops=ops editing=editing edit_btn=edit_btn/>
                 </Show>
-                <Show when=move || streaming.get()>
+                // The caret follows the text's last word (chat.css); this one
+                // stands alone only while there is no text yet.
+                <Show when=move || streaming.get() && content.with(String::is_empty)>
                     <span class="caret"></span>
                 </Show>
+                <super::msg_end::MsgEnd m=m_end.clone() ops=ops/>
                 <chat_voice::SpokenReply voice=voice/>
                 {move || {
                     images_note
@@ -177,8 +228,8 @@ pub(crate) fn MsgView(
                 <Show when=move || unsaved.get()>
                     <div class="mini-note msg-unsaved-note">{UNSAVED_NOTE}</div>
                 </Show>
-                <MsgActions m=m_actions.clone() ops=ops editing=editing/>
-            </div>
+                <MsgActions m=m_actions.clone() ops=ops editing=editing edit_btn=edit_btn/>
+            </article>
         }
         .into_any()
     }
@@ -193,38 +244,21 @@ fn open_citation(ev: &web_sys::Event, context: RwSignal<Option<KbContext>>, ui: 
     }
 }
 
+/// The stats row under the latest reply: the context it used, always (a
+/// bar and "16.0 K / 16 K", amber from 80 %, red when full), and its
+/// timings, folded unless `timings` (the reply's token count opens them,
+/// `chat_actions`). What was not sent is a warning: always shown.
 #[component]
-pub(crate) fn StatsRow(#[prop(into)] stats: Signal<Option<Stats>>) -> impl IntoView {
+pub(crate) fn StatsRow(
+    #[prop(into)] stats: Signal<Option<Stats>>,
+    #[prop(into)] timings: Signal<bool>,
+) -> impl IntoView {
     view! {
         {move || {
             stats
                 .get()
                 .map(|s| {
-                    let tilde = if s.server { "" } else { "~" };
-                    let mut parts: Vec<String> = Vec::new();
-                    if let Some(v) = s.ttft_ms {
-                        parts.push(format!("ttft {:.0} ms", v));
-                    }
-                    if let Some(v) = s.total_ms {
-                        parts.push(format!("total {:.1} s", v / 1000.0));
-                    }
-                    if let Some(v) = s.tps {
-                        parts.push(format!("{tilde}{v:.1} tok/s"));
-                    }
-                    if let Some(v) = s.prefill {
-                        parts.push(format!("prefill {tilde}{v:.0} tok/s"));
-                    }
-                    if let Some(v) = s.cached {
-                        parts.push(format!("{v} cached"));
-                    }
-                    if let (Some(n), Some(a)) = (s.draft_n, s.draft_accepted) {
-                        if n > 0 {
-                            parts.push(format!(
-                                "spec {:.0}%",
-                                a as f64 / n as f64 * 100.0
-                            ));
-                        }
-                    }
+                    let parts = super::timings::parts(&s);
                     let ctx = match (s.prompt_tokens, s.completion_tokens, s.ctx_max) {
                         (Some(p), Some(c), Some(max)) if max > 0 => {
                             Some(((p + c) as f64 / max as f64, p + c, max))
@@ -242,7 +276,7 @@ pub(crate) fn StatsRow(#[prop(into)] stats: Signal<Option<Stats>>) -> impl IntoV
                             let title = match &s.reasoning_note {
                                 Some(note) => format!("{note}. Reasoning off was not applied as asked ({names})."),
                                 None => format!(
-                                    "The route that answered has no field for this thread's reasoning or sampling override ({names}) — the model never saw it",
+                                    "The route that answered has no field for this conversation's reasoning or sampling override ({names}) — the model never saw it",
                                 ),
                             };
                             view! {
@@ -254,21 +288,55 @@ pub(crate) fn StatsRow(#[prop(into)] stats: Signal<Option<Stats>>) -> impl IntoV
                                 </span>
                             }
                         });
+                    let shown = timings.get() && !parts.is_empty();
                     view! {
                         <div class="stats-row" class:live=s.live>
-                            <span class="mono-sm dim">{parts.join(" · ")}</span>
+                            {shown
+                                .then(|| {
+                                    view! {
+                                        <span class="mono-sm dim" id="chat-timings">
+                                            {parts
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(i, p)| {
+                                                    // A part takes the separator before it, so a
+                                                    // line never ends on " ·".
+                                                    view! {
+                                                        {(i > 0).then_some(" ")}
+                                                        <span class="stat">
+                                                            {(i > 0).then_some("· ")}
+                                                            {p.clone()}
+                                                        </span>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </span>
+                                    }
+                                })}
                             {ignored}
                             {ctx
                                 .map(|(frac, used, max)| {
+                                    let level = super::stats::ctx_level(used, max);
+                                    let title = format!(
+                                        "Context: {} of {} tokens",
+                                        lmgw_ui_kit::fmt::grouped(used.max(0) as u64),
+                                        lmgw_ui_kit::fmt::grouped(max.max(0) as u64),
+                                    );
                                     view! {
-                                        <span
-                                            class="ctx-bar"
-                                            title=format!("context: {used} / {max}")
-                                        >
-                                            <i style=format!(
-                                                "width:{}%",
-                                                (frac * 100.0).min(100.0),
-                                            )></i>
+                                        <span class="ctx" title=title>
+                                            <span class=format!("ctx-bar {level}")>
+                                                <i style=format!(
+                                                    "width:{}%",
+                                                    (frac * 100.0).min(100.0),
+                                                )></i>
+                                            </span>
+                                            <span class=format!("ctx-fig {level}")>
+                                                {format!(
+                                                    "{} / {}",
+                                                    super::stats::ctx_figure(used, false),
+                                                    super::stats::ctx_figure(max, true),
+                                                )}
+                                            </span>
                                         </span>
                                     }
                                 })}

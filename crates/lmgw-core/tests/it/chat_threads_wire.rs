@@ -7,7 +7,7 @@
 use lmgw_api_types::chat::{Ack, Thread};
 use lmgw_api_types::chat_folders::FolderPatched;
 use lmgw_api_types::chat_threads::{
-    ReplyEdited, SearchPage, SettingsAck, SpeechStopped, ThreadDetail, ThreadKept,
+    MessageDeleted, ReplyEdited, SearchPage, SettingsAck, SpeechStopped, ThreadDetail, ThreadKept,
 };
 use lmgw_core::agent::PendingCall;
 use lmgw_core::config::{Protocol, UpstreamKind};
@@ -174,6 +174,11 @@ async fn a_thread_reads_into_its_type_whole() {
                 ..Default::default()
             }),
             tool_files: Vec::new(),
+            end: Some(lmgw_api_types::chat_threads::TurnEnd::Cut),
+            error: Some("The connection to the model broke".into()),
+            error_code: None,
+            error_facts: None,
+            under: None,
         },
     )
     .await
@@ -189,6 +194,16 @@ async fn a_thread_reads_into_its_type_whole() {
     // The turn's notices are the reply's, on the wire as it saved them.
     assert_eq!(reply.notices.len(), 1);
     assert_eq!(reply.notices[0].server_label, "kai");
+    // How the reply ended, and why, as it was saved; none on the user's.
+    assert_eq!(live["messages"][1]["end"], "cut");
+    assert_eq!(
+        reply.error.as_deref(),
+        Some("The connection to the model broke")
+    );
+    assert_eq!(
+        (detail.messages[0].end, &detail.messages[0].error),
+        (None, &None)
+    );
     assert!(
         detail.messages[0].notices.is_empty() && live["messages"][0].get("notices").is_none(),
         "a message without notices leaves the field out"
@@ -267,7 +282,7 @@ async fn the_thread_routes_answer_their_types() {
         "message delete",
     )
     .await;
-    round_trips::<Ack>("message delete", &gone);
+    round_trips::<MessageDeleted>("message delete", &gone);
 
     // The search.
     store::append_chat_message(&state.db, tid, "user", "needlework", "", None, None, None)

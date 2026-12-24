@@ -347,10 +347,14 @@ impl Http {
         TRANSPORTS.with(|t| t.borrow()[self.0].clone())
     }
 
-    /// Send `req` as it is.
+    /// Send `req` as it is. What it found out about lmgw goes to the
+    /// reachability hook (`super::on_reachability`).
     pub async fn send(self, req: Request) -> super::Result<Response> {
+        let (path, signal) = (req.path.clone(), req.signal.clone());
         let fut = self.transport().send(req);
-        fut.await.map_err(super::Error::Transport)
+        let res = fut.await;
+        super::reach::report_result(&path, signal.as_ref(), &res);
+        res.map_err(super::Error::Transport)
     }
 
     /// Send `req` and keep a 2xx answer; a refusal is read as every helper
@@ -385,7 +389,7 @@ impl Http {
         path: impl Into<String>,
         body: &B,
     ) -> super::Result<T> {
-        let body = Body::json(body).map_err(super::Error::Transport)?;
+        let body = Body::json(body).map_err(super::Error::Client)?;
         json_of(self.ok(Request::post(path).body(body)).await?).await
     }
 
@@ -395,7 +399,7 @@ impl Http {
         path: impl Into<String>,
         body: &B,
     ) -> super::Result<()> {
-        let body = Body::json(body).map_err(super::Error::Transport)?;
+        let body = Body::json(body).map_err(super::Error::Client)?;
         self.ok(Request::post(path).body(body)).await.map(|_| ())
     }
 
@@ -414,7 +418,7 @@ impl Http {
         path: impl Into<String>,
         body: &B,
     ) -> super::Result<(Vec<u8>, String)> {
-        let body = Body::json(body).map_err(super::Error::Transport)?;
+        let body = Body::json(body).map_err(super::Error::Client)?;
         let resp = self.ok(Request::post(path).body(body)).await?;
         let kind = resp.header("content-type").unwrap_or_default().to_string();
         Ok((resp.bytes().await.map_err(bad_body)?, kind))
@@ -433,7 +437,7 @@ impl Http {
 }
 
 fn bad_body(e: String) -> super::Error {
-    super::Error::Transport(format!("bad response body: {e}"))
+    super::Error::Client(format!("bad response body: {e}"))
 }
 
 /// `resp` when it is a 2xx, else its refusal as every helper reads it (the

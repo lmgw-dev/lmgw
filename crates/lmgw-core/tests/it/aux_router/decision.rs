@@ -166,14 +166,14 @@ async fn realtime_never_takes_a_decision_row_as_its_chat_model() {
     let laya = w.name(DECISION);
     let snap = w.state.snapshot();
     assert!(!is_chat_alias(&snap, &laya));
-    let e = resolve_chat(&snap, Some(&laya)).unwrap_err();
+    let e = resolve_chat(&snap, Some(&laya), None).unwrap_err();
     assert_eq!(e.kind(), "unknown_alias", "{e}");
 
     let mut s = snap.settings.clone();
     s.realtime.model_map.insert("voice".into(), laya.clone());
     store::save_settings(&w.state.db, &s).await.unwrap();
     let snap = w.state.reload_snapshot().await.unwrap();
-    let e = resolve_chat(&snap, Some("voice")).unwrap_err();
+    let e = resolve_chat(&snap, Some("voice"), None).unwrap_err();
     assert!(e.to_string().contains("realtime.model_map"), "{e}");
     assert_eq!(w.podman.runs(), 0);
 }

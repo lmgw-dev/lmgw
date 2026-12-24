@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use super::types::{
-    Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared, Presence,
+    Ended, Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared,
+    Presence,
 };
 use crate::erased::Erased;
 use crate::runtime::argv::RenderSpec;
@@ -58,6 +59,19 @@ pub trait Launcher: Send + Sync {
     /// An exit that asks for the engine's next build ([`Exited::fallback`])
     /// gets one more `prepare` and launch.
     fn exited<'a>(&'a self, name: &'a str) -> Erased<'a, Option<Exited>>;
+
+    /// Wait until `name`'s process has ended, however it ended, and say how:
+    /// what the registry's watch of a `ready` container waits on
+    /// (`registry/exit_watch.rs`). A wait that fails ends too, saying why
+    /// (the container removed by hand, podman gone). `None` when this
+    /// launcher has no instance of that name to wait on, and the default,
+    /// for a launcher with no way to wait: the instance is not watched. The
+    /// registry confirms an end with [`Self::exited`] or an
+    /// [`Presence::Absent`] from [`Self::exists`] before it acts on it; a
+    /// [`Presence::Unknown`] is no end.
+    fn wait_ended<'a>(&'a self, _name: &'a str) -> Erased<'a, Option<Ended>> {
+        Box::pin(async { None })
+    }
 
     // -- stop ----------------------------------------------------------------
 

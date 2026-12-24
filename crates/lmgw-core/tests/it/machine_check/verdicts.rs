@@ -71,7 +71,7 @@ async fn the_headline_is_the_problem_that_decided_the_verdict() {
     );
     assert!(
         fit.detail.iter().any(|l| l
-            == "Settings → Runtimes → Chat → Extra podman run args: --device /dev/kfd --device \
+            == "Settings → Model containers → Chat → Extra podman run args: --device /dev/kfd --device \
                 /dev/dri → --device nvidia.com/gpu=all --security-opt label=disable"),
         "{:?}",
         fit.detail

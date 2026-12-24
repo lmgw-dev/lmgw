@@ -1,6 +1,7 @@
-//! The gateway's model catalog (UX plan §2 #12): `/v1/models`, fetched once
-//! the session is open and shared by every picker, instead of each page
-//! fetching and parsing its own copy.
+//! The gateway's model catalog (UX plan §2 #12): `/v1/models`, fetched when
+//! the first reader of it mounts (a picker, a page that shows what the
+//! catalog says) and shared by all of them, instead of each page fetching
+//! and parsing its own copy. A page that reads none fetches nothing.
 //!
 //! The entries are what a client of the gateway sees — ids, where they are
 //! served from, what they are for (`capabilities.task`), context, price —
@@ -19,7 +20,7 @@ use crate::fmt::per_mtok;
 /// in the order pickers list them, before the upstreams.
 pub const LOCAL_SOURCES: [(&str, &str); 4] = [
     ("llama-server", "Local llama.cpp"),
-    ("llama-aux", "Aux"),
+    ("llama-aux", "Embeddings, rerank and decisions"),
     ("audiocpp", "audio.cpp"),
     ("sdcpp", "sd.cpp"),
 ];
@@ -318,6 +319,12 @@ impl ModelCatalog {
         });
     }
 
+    /// The catalog was read (or its read failed) at least once (tracked):
+    /// before that, an id missing from it is not known to be unserved.
+    pub fn read_yet(&self) -> bool {
+        self.fetched_at.get() > 0.0 || self.error.with(Option::is_some)
+    }
+
     /// [`Self::refresh`] unless the entries are younger than `secs`.
     pub fn refresh_if_older(&self, secs: f64) {
         let age = js_sys::Date::now() - self.fetched_at.get_untracked();
@@ -327,10 +334,11 @@ impl ModelCatalog {
     }
 }
 
-/// Install the catalog and fetch it whenever the session opens (on load, and
-/// again after a login — the gate swaps the pages, and a catalog fetched
-/// while locked is a 401). `locked` is the host's session gate. Call once, in `App`,
-/// after the host provided its transport (`crate::http::Http`) if it has one.
+/// Install the catalog. Nothing is fetched here: the first
+/// [`use_model_catalog`] does it. A login after the session was locked
+/// fetches again what was read before (a catalog read while locked is a
+/// 401). `locked` is the host's session gate. Call once, in `App`, after the
+/// host provided its transport (`crate::http::Http`) if it has one.
 pub fn provide_model_catalog(locked: Signal<bool>) {
     let catalog = ModelCatalog {
         entries: RwSignal::new(Vec::new()),
@@ -343,14 +351,33 @@ pub fn provide_model_catalog(locked: Signal<bool>) {
     provide_context(catalog);
     Effect::new(move |prev: Option<bool>| {
         let now = locked.get();
-        if !now && prev != Some(false) {
+        let read_before = catalog.fetched_at.get_untracked() > 0.0
+            || catalog.error.with_untracked(Option::is_some);
+        if !now && prev == Some(true) && read_before {
             catalog.refresh();
         }
         now
     });
 }
 
+/// The shared catalog, read for the caller when it is not fresh
+/// ([`FRESH_SECS`]): every component that shows what it says asks for it
+/// through here, and the first one fetches it.
+///
+/// ```ignore
+/// let catalog = use_model_catalog();
+/// let n = move || catalog.entries.with(Vec::len);
+/// ```
 pub fn use_model_catalog() -> ModelCatalog {
+    let catalog = use_model_catalog_unread();
+    catalog.refresh_if_older(FRESH_SECS);
+    catalog
+}
+
+/// The shared catalog without reading it: for a widget that reads it only
+/// once it is on screen (the model picker; a page mounts its hidden tabs'
+/// pickers too, and a page that shows none reads nothing).
+pub fn use_model_catalog_unread() -> ModelCatalog {
     expect_context::<ModelCatalog>()
 }
 

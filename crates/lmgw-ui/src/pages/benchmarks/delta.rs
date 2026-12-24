@@ -37,7 +37,7 @@ pub fn ThresholdControl() -> impl IntoView {
             />
             "%"
             <Show when=bad>
-                <span class="bn-thr-bad">{move || format!("not a percentage; judging at {} %", bn.threshold.get())}</span>
+                <span class="bn-thr-bad">{move || format!("Not a percentage; judging at {}%", bn.threshold.get())}</span>
             </Show>
         </label>
     }
@@ -84,7 +84,7 @@ fn value(unit: &str, v: Option<f64>) -> String {
 #[component]
 fn MetricRow(m: MetricDelta) -> impl IntoView {
     let tip = format!(
-        "{}: {} is better. The band is ±{:.1} %, the larger of the threshold and the noise (the wider relative spread of the two points' repetitions).",
+        "{}: {} is better. The band is ±{:.1}%, the larger of the threshold and the noise (the wider relative spread of the two points' repetitions).",
         m.label,
         if m.lower_is_better { "lower" } else { "higher" },
         m.band_pct
@@ -108,8 +108,8 @@ fn MetricRow(m: MetricDelta) -> impl IntoView {
             <td class=delta_class(m.verdict)>
                 {m.delta_pct.map(fmt_delta).unwrap_or_else(|| "—".into())}
             </td>
-            <td class="num bn-a" title=format!("band ±{:.1} %", m.band_pct)>
-                {if m.verdict == Verdict::Missing { "—".to_string() } else { format!("{:.1} %", m.noise_pct) }}
+            <td class="num bn-a" title=format!("band ±{:.1}%", m.band_pct)>
+                {if m.verdict == Verdict::Missing { "—".to_string() } else { format!("{:.1}%", m.noise_pct) }}
             </td>
             <td>{verdict_chip(m.verdict, missing_tip)}</td>
         </tr>
@@ -243,11 +243,11 @@ pub fn HeadlineTiles(h: Headline, cmp: Option<BenchComparison>) -> impl IntoView
     };
     let prefill_at = h
         .prefill_tokens
-        .map(|t| format!("prefill at {t}"))
+        .map(|t| format!("prefill at {}", super::tokens_short(t)))
         .unwrap_or_else(|| "prefill".into());
     let ttft_at = h
         .prefill_tokens
-        .map(|t| format!("TTFT at {t}"))
+        .map(|t| format!("TTFT at {}", super::tokens_short(t)))
         .unwrap_or_else(|| "TTFT".into());
     let deep_at = h
         .decode_deep_depth

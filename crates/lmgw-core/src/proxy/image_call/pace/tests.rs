@@ -79,3 +79,54 @@ async fn a_poll_that_does_not_answer_counts_as_the_stall() {
     assert_eq!(stall.slowest, Duration::from_millis(250));
     assert!(stall.quiet >= Duration::from_secs(5), "{stall}");
 }
+
+/// A poll of a build that answers with a `progress` object and no preview.
+fn progress(stage: &str, completed: u32) -> Value {
+    json!({"status": "generating", "queue_position": 0,
+           "progress": {"stage": stage, "pass": 1, "completed": completed, "total": 8,
+                        "unit": "steps"}})
+}
+
+/// A picture job is read as it always was: without a preview it has no
+/// steps and no pace, whatever a newer build's `progress` object says.
+#[test]
+fn a_picture_job_without_a_preview_has_no_pace_beside_a_progress_object() {
+    let t0 = Instant::now();
+    let mut p = Pace::new(t0);
+    p.read(&progress("sampling", 1), at(t0, 0));
+    p.read(&progress("sampling", 2), at(t0, 250));
+    p.read(&progress("sampling", 3), at(t0, 500));
+    p.read(&progress("vae_decode", 3), at(t0, 750));
+    assert!(!p.judged());
+    assert_eq!(p.left(at(t0, 900_000)), Ok(None));
+}
+
+/// A clip job's steps are read from the `progress` object where it has no
+/// preview, and another stage is an advance: the decode after the last step
+/// starts a gap of its own.
+#[test]
+fn a_clip_job_steps_by_its_progress_object_and_advances_with_its_stage() {
+    let t0 = Instant::now();
+    let mut p = Pace::reading(t0, Reads::Progress);
+    p.read(&progress("sampling", 1), at(t0, 0));
+    assert!(!p.judged(), "one step says nothing");
+    p.read(&progress("sampling", 2), at(t0, 1_000));
+    p.read(&progress("sampling", 3), at(t0, 2_000));
+    assert!(p.judged());
+    assert_eq!(p.left(at(t0, 2_000)), Ok(Some(Duration::from_secs(20))));
+    // The same step in another stage: an advance, so the clock starts again.
+    p.read(&progress("vae_decode", 3), at(t0, 12_000));
+    assert_eq!(
+        p.left(at(t0, 12_000)),
+        Ok(Some(Duration::from_secs(200))),
+        "twenty times the ten seconds the last step's end took"
+    );
+    // A preview's steps win where the job has both.
+    let mut both = progress("sampling", 5);
+    both["preview"] = json!({"pass": 1, "step": 4, "total_steps": 8});
+    let mut q = Pace::reading(t0, Reads::Progress);
+    q.read(&both, at(t0, 0));
+    both["progress"]["completed"] = json!(6);
+    q.read(&both, at(t0, 500));
+    assert!(!q.judged(), "the preview's step did not move");
+}

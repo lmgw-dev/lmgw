@@ -399,6 +399,55 @@ struct McpConn {
   let go of the settings lock, against the snapshot published at that moment rather
   than the one it published itself, which a publish by another path may have
   replaced.
+  *Changed 2026-11-26:* a connect runs on a task its server’s entry owns, and the
+  reconcile begins connects without waiting for them, so no save, settings write
+  or boot waits for a handshake (a bare stdio one that never ends used to hold the
+  boot before the gateway bound, and every later save). A delete, a disable or an
+  edit of a server that is still `Connecting` aborts its connect, which kills the
+  child process (rmcp’s transport drop; the command also kills on drop) or removes
+  the container: the row is gone, `Stopped`, or connecting its new configuration. A
+  bare stdio child is forked on a thread that lives as long as lmgw, with
+  `PR_SET_PDEATHSIG(SIGKILL)`, so it dies with lmgw however lmgw ends. On unix it
+  also leads a process group of its own (`mcp/connect/group.rs`), and every stop
+  lmgw makes ends the group: a kill (a dropped connect, rmcp's kill after its 3 s
+  grace on a close) is `SIGKILL` to the group, and when the leader ends by itself
+  on its stdin closing, what is left of its group is killed before the leader is
+  reaped. So what the child starts itself (an `npx`’s `node`, a helper a wrapper
+  script backgrounds) goes with a delete, a disable, an edit, an idle reap and the
+  quit. It does not yet when lmgw is killed outright (`SIGKILL`, a crash): the
+  death signal reaches only the direct child; a subreaper or a helper per server
+  that watches lmgw’s pidfd and kills the group would close that, and neither is
+  built yet. Connects begin only once the gateway serves (the boot’s own reconcile
+  in `spawn_background_tasks`; `AppState::init` only publishes), and the quit’s
+  teardown (`runtime::lifecycle::shutdown`) aborts every connect in flight and
+  closes every session, an isolated server’s container removed at once with no
+  grace (`podman rm --time 0`: its stdin closing is its notice), beside the model
+  containers’ stop and within the same `SHUTDOWN_TIMEOUT` (15 s); what is still
+  open when that passes is named in the log, let go of, and left to the next
+  boot’s sweep. Every MCP reconcile reads the snapshot published when its task
+  runs, whoever called it, and a connect is always of the row published then,
+  read under the conns lock, so a caller holding an older row (a key save’s
+  reconcile, a call’s snapshot, the tick’s) never restarts a connect into an
+  older configuration. The model runtime’s boot reconciliation and its later
+  unheld pass leave containers labelled `lmgw.mcp` alone, as they leave a
+  benchmark’s and an agent’s: the boot’s connects run beside them, and they removed
+  a server’s container between its `podman create` and its `podman start`, so its
+  first connect failed. The lazy-list budget is measured from the start of each
+  server’s connect: a `tools/list` waits for a server still connecting only for
+  what is left of it, and one whose handshake outlasted it not at all, which
+  contributes no tools (as a server that is down) and is listed once it is
+  `Ready`. A call’s lazy connect waits for the connect it needs, its own or one in
+  flight, at most the server’s own `timeout_ms` from the wait’s start; then it
+  answers that the server is still connecting, and for how long (“server 'x' is
+  still connecting (12 s): the call waited 10000ms for it (its timeout_ms) and was
+  not sent. The connect goes on: call again once it ends”), and the connect runs
+  on. A delete, a disable or a stop during the wait frees the call at once, saying
+  which (“… it was deleted while the call waited for it to connect, so the call
+  was not sent”), and an edit hands the wait on to the new connect. A tool call
+  whose request is dropped first (its client hung up, its run was stopped) still
+  writes its row: `499` `client_disconnected`, or `canceled` for a run’s stop,
+  saying whether the server was still connecting, ran the call, or never got it.
+  A connect that panics ends `Error` with the panic’s message.
 
 ## 10. Data model (`migrations/0011_mcp_servers.sql`)
 
@@ -533,6 +582,14 @@ Sibling to Upstreams/Models/Local/Embed, mirroring `web/admin.rs` patterns:
   auth toggle**.
 - Per-server secrets (env tokens, headers) are plaintext in the `0600` SQLite,
   masked in the UI, never logged — consistent with the LLM plane.
+- An HTTP server's headers go to its own origin only: its client follows a 307
+  or 308 redirect to the scheme, host and port of the row's URL, up to ten
+  hops, and any other redirect (another origin, or a 301/302/303 that would
+  turn the POST into a GET) fails the connect, the Test connection, a tool
+  call (a task-augmented one included), a `resources/read` or a listing with an
+  error that names where it pointed (`mcp/connect/redirect.rs` on the shared
+  rules of `redirect.rs`; the upstream LLM client's are the same, with any 3xx
+  on the origin and the `https` upgrade on the same host, gateway design §13).
 - Per-key → allowed-server scoping is deferred (non-goal §2).
 
 ## 14. Error handling

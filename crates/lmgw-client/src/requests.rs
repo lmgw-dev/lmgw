@@ -405,6 +405,7 @@ pub fn read_refusal(status: u16, body: &str) -> ApiError {
             message: message.unwrap_or_else(|| code.clone()),
             code,
             held_by: text(&nested["held_by"]),
+            field: text(&nested["field"]).or_else(|| text(&v["field"])),
         },
         None => {
             let body = body.trim();
@@ -416,6 +417,7 @@ pub fn read_refusal(status: u16, body: &str) -> ApiError {
                     body.to_string()
                 },
                 held_by: None,
+                field: None,
             }
         }
     }

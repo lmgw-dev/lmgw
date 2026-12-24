@@ -5,7 +5,7 @@
 //! root directory, a home directory or one that holds a home, and any
 //! directory that holds lmgw's data, settings or cache. A tool whose needs
 //! cannot be met that way runs with its limits alone (not confined), and
-//! Settings › Documents names it so with the reason (`verdict.rs`); a rule
+//! Settings › Document conversion names it so with the reason (`verdict.rs`); a rule
 //! is never widened past this to make it run.
 //!
 //! **Where a tool is installed** ([`install_dirs`]): the binary's own

@@ -3,7 +3,8 @@ use leptos::task::spawn_local;
 use lmgw_api_types::{AgentProvenance, AgentPulled, AgentReimported, AgentRuntime};
 use serde_json::json;
 
-use crate::pages::agents::short_ts;
+use crate::fmt::stored_time;
+use crate::widgets::Busy;
 use crate::widgets::{use_toasts, Explain};
 
 // ---------------------------------------------------------------------------
@@ -32,27 +33,37 @@ pub fn memory_text(mib: u64, zero: &str) -> String {
 }
 
 /// Which phases have their `output` event checked against a declared schema,
-/// and which do not (§4.1, per-phase `run.output`).
+/// and which do not (§4.1, per-phase `run.output`), in words.
 ///
-/// "unvalidated" is printed rather than omitted: a phase whose output nothing
-/// checks is a fact the owner should have to read, not one they have to infer
-/// from an absent row.
+/// A phase whose output nothing checks is said rather than omitted: it is a
+/// fact the owner should have to read, not one they have to infer from an
+/// absent row.
 pub fn output_line(r: &AgentRuntime) -> String {
     if r.phases.is_empty() {
         return "no phases declared".to_string();
     }
-    r.phases
+    let (yes, no): (Vec<&String>, Vec<&String>) = r
+        .phases
         .iter()
-        .map(|p| {
-            let state = if r.output_validated.iter().any(|v| v == p) {
-                "validated"
-            } else {
-                "unvalidated"
-            };
-            format!("{p}: {state}")
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+        .partition(|p| r.output_validated.contains(p));
+    let names = |v: &[&String]| v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+    match (yes.is_empty(), no.is_empty()) {
+        (false, true) if yes.len() == 1 => "yes, against its declared schema".to_string(),
+        (false, true) => "yes, each phase against its declared schema".to_string(),
+        (true, _) => "no: no output schema is declared".to_string(),
+        (false, false) => format!("in {}; not in {}", names(&yes), names(&no)),
+    }
+}
+
+/// When podman pulls the agent's image, in words (`run.pull`: `always`,
+/// `missing`, `never`); an unknown value stays as it is.
+pub fn pull_words(policy: &str) -> String {
+    match policy {
+        "always" => "before every start".to_string(),
+        "missing" => "only when it is not on this machine".to_string(),
+        "never" => "never: it has to be on this machine".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// The bounds line under Apply for a container agent (§7): memory, CPU and the
@@ -92,12 +103,12 @@ pub fn provenance_rows(p: &AgentProvenance) -> Vec<(String, String)> {
         out.push(("manifest".to_string(), p.manifest_path.clone()));
     }
     if installed {
-        out.push(("installed".to_string(), short_ts(&p.installed_at)));
+        out.push(("installed".to_string(), stored_time(&p.installed_at)));
     }
     // Only when it is a *different* fact: an install sets both, and printing
     // the same timestamp twice would read as two events.
     if !p.pulled_at.is_empty() && p.pulled_at != p.installed_at {
-        out.push(("last pulled".to_string(), short_ts(&p.pulled_at)));
+        out.push(("last pulled".to_string(), stored_time(&p.pulled_at)));
     }
     out
 }
@@ -190,10 +201,10 @@ pub(super) fn RuntimeBlock(
                     } else {
                         format!("{message}. {note}")
                     }));
-                    toasts.ok(message);
+                    toasts.ok_for("Pulling the image", message);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Pulling the image", e),
             }
         });
     };
@@ -220,7 +231,7 @@ pub(super) fn RuntimeBlock(
             .map(|r| {
                 vec![
                     ("Image".to_string(), r.image.clone()),
-                    ("Pull policy".into(), r.pull.clone()),
+                    ("Pulls the image".into(), pull_words(&r.pull)),
                     ("Phases".into(), r.phases.join(", ")),
                     ("Memory".into(), memory_text(r.memory_mb, "unlimited (0)")),
                     (
@@ -325,9 +336,9 @@ pub(super) fn RuntimeBlock(
                         <div class="prow-end">
                             <button
                                 class="btn flat sm"
-                                disabled=move || busy.get()
+                                aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
                                 title="podman pull, and a digest comparison afterwards"
-                                on:click=move |_| press(false)
+                                on:click=Busy::new(busy).press(move |_| press(false))
                             >
                                 {move || if busy.get() { "Working…" } else { "Pull image" }}
                             </button>
@@ -335,9 +346,9 @@ pub(super) fn RuntimeBlock(
                                 class=move || {
                                     if offer_reimport.get() { "btn suggested sm" } else { "btn sm" }
                                 }
-                                disabled=move || busy.get()
+                                aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
                                 title="read the manifest out of the image again, keeping the config"
-                                on:click=move |_| press(true)
+                                on:click=Busy::new(busy).press(move |_| press(true))
                             >
                                 "Re-import"
                             </button>
@@ -349,17 +360,21 @@ pub(super) fn RuntimeBlock(
     })
 }
 
-/// A title and its value, read only; a value too long for the row
-/// ellipsizes and its tooltip holds the whole of it.
+/// A title and its value, read only. A one-word value that is no plain
+/// number (an image, a path, a digest) is set in mono and ellipsizes, its
+/// tooltip holding the whole of it; words ("only when it is not on this
+/// machine", a date) and figures are set in the text face and wrap.
 #[component]
 fn KvRow(title: String, value: String) -> impl IntoView {
     let tip = value.clone();
+    let v = value.trim();
+    let mono = !v.contains(' ') && !v.chars().all(|c| c.is_ascii_digit() || c == '.');
     view! {
         <div class="prow kv-row">
             <div class="prow-text">
                 <span class="prow-title">{title}</span>
             </div>
-            <span class="prow-value mono" title=tip>{value}</span>
+            <span class="prow-value" class:mono=mono title=tip>{value}</span>
         </div>
     }
 }

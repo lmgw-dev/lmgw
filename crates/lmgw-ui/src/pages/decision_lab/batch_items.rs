@@ -38,6 +38,8 @@ use super::run_view::RunView;
 use crate::api;
 use crate::fmt::grouped;
 use crate::scope::Scope;
+use crate::widgets::Busy;
+use crate::widgets::Loading;
 
 /// How many items one read asks for. The server sets no maximum; the table
 /// reads on while items are left.
@@ -474,14 +476,14 @@ pub(super) fn ItemsCard(page: RunPage) -> impl IntoView {
     view! {
         <div class="card dl-items-card">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"Items"</h3>
+                <h2 class="lab-h3">"Items"</h2>
                 <span class="count">{move || grouped(items.total.get())}</span>
                 <span class="spacer"></span>
                 <span class="mini-note dim">"in file order · a click opens an item"</span>
             </div>
             {move || items.failed.get().map(|e| {
                 let what = if items.rows.with(Vec::is_empty) {
-                    "The items did not load"
+                    "Could not load the items"
                 } else {
                     "The items stopped updating"
                 };
@@ -518,7 +520,7 @@ pub(super) fn ItemsCard(page: RunPage) -> impl IntoView {
                 </table>
             </div>
             <Show when=move || items.loading.get() && items.rows.with(Vec::is_empty)>
-                <div class="dim lh-loading">"Reading the items…"</div>
+                <Loading what="the item list" retry=Callback::new(move |()| items.refresh())/>
             </Show>
             <div class="lh-more dim" node_ref=sentinel>
                 {move || {
@@ -537,8 +539,9 @@ pub(super) fn ItemsCard(page: RunPage) -> impl IntoView {
                     (left > 0).then(|| view! {
                         <button
                             class="btn ghost sm"
-                            disabled=move || items.more.get()
-                            on:click=move |_| items.load_more()
+                            aria-disabled=Busy::new(items.more).aria_disabled()
+                            aria-busy=Busy::new(items.more).aria_busy()
+                            on:click=Busy::new(items.more).press(move |_| items.load_more())
                         >
                             {move || if items.more.get() {
                                 format!("{} more · reading…", grouped(left))
@@ -563,7 +566,7 @@ fn answer_cell(q: &QuestionDraft, g: &LabGroupView, read: &ReadRun) -> AnyView {
             Some(false) => ("dl-exp bad", "✗ "),
             None => ("dl-exp", ""),
         };
-        view! { <span class=cls title="the expected answer">{mark}{text}</span> }
+        view! { <span class=cls title="The expected answer">{mark}{text}</span> }
     };
     match c {
         Cell::Pending => view! {
@@ -582,7 +585,7 @@ fn answer_cell(q: &QuestionDraft, g: &LabGroupView, read: &ReadRun) -> AnyView {
         .into_any(),
         Cell::Unreadable => view! {
             <td class="dl-qcell">
-                <span class="dl-warn-word" title="the run answered, but not this question in a form it reads">"unreadable"</span>
+                <span class="dl-warn-word" title="The run answered, but not this question in a form it reads">"unreadable"</span>
                 {expected_only(q, expected.as_deref()).map(|t| exp_line(t, None))}
             </td>
         }
@@ -595,7 +598,7 @@ fn answer_cell(q: &QuestionDraft, g: &LabGroupView, read: &ReadRun) -> AnyView {
             <td class="dl-qcell">
                 <span class="dl-ans">
                     <span class="m">{text}</span>
-                    <span class="c" title="the confidence a threshold cuts on (noul: max(p, 1−p))">
+                    <span class="c" title="The confidence a threshold cuts on (noul: max(p, 1−p))">
                         {format!("{confidence:.2}")}
                     </span>
                 </span>
@@ -658,7 +661,7 @@ fn ItemRow(
                     <td colspan=cols.to_string()>
                         <div class="dl-item-detail">
                             <div class="dl-item-state">
-                                <h4 class="lab-h3">"State"</h4>
+                                <h3 class="lab-h3">"State"</h3>
                                 <pre class="preset dl-pre">{state.clone()}</pre>
                             </div>
                             <div class="dl-item-run">

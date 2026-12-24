@@ -12,11 +12,15 @@
 pub mod bytes;
 pub mod fake;
 mod fetch;
+mod reach;
+mod session;
 pub mod sse;
 pub mod transport;
 
 pub use bytes::file_of;
 pub use fetch::blob_bytes;
+pub use reach::{on_reachability, Reach};
+pub use session::{session_resumed, sign_in_in_place, stale as stale_session_error};
 pub use transport::{
     use_http, Body, ByteStream, Http, Method, Payload, Read, Request, Response, Transport,
 };
@@ -57,15 +61,21 @@ fn url(path: String) -> String {
 pub enum Error {
     /// Server answered non-2xx with a structured [`ApiError`] body.
     Api(ApiError),
-    /// Transport failure or a body that was not the expected shape.
+    /// lmgw did not answer at all (the browser's words for why): shown as
+    /// "lmgw did not answer (Failed to fetch)".
     Transport(String),
+    /// lmgw answered, but not in the shape asked for, or the request could
+    /// not be put together: the message as it is.
+    Client(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Api(error) => write!(f, "{}", error.message),
-            Error::Transport(msg) => write!(f, "connection failed: {msg}"),
+            Error::Transport(msg) if msg.trim().is_empty() => write!(f, "lmgw did not answer"),
+            Error::Transport(msg) => write!(f, "lmgw did not answer ({})", msg.trim()),
+            Error::Client(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -75,6 +85,31 @@ impl Error {
     /// (deleted, or never was). Any other failure is not that.
     pub fn is_not_found(&self) -> bool {
         matches!(self, Error::Api(e) if e.code == "not_found")
+    }
+
+    /// The request field a refusal is about, as the request wrote it (the
+    /// body's `field`: `name`, `base_url`, a dotted settings key such as
+    /// `devices.port`): what a form marks and focuses the row of, through
+    /// its save pill's `error_field`. `None` for a refusal not about one
+    /// field and for every failure that is no refusal.
+    ///
+    /// ```ignore
+    /// Err(e) => { err_field.set(e.field().map(str::to_string)); err.set(Some(e.to_string())); }
+    /// ```
+    pub fn field(&self) -> Option<&str> {
+        match self {
+            Error::Api(e) => e.field.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The refusal's code (`invalid_input`, `name_taken`, `not_found`, …);
+    /// `None` where lmgw sent no refusal (no answer, or not its shape).
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Error::Api(e) => Some(e.code.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -92,11 +127,16 @@ async fn refusal(resp: gloo_net::http::Response) -> Error {
 ///
 /// One refusal is not about the request at all: `401 session_required` says
 /// this browser holds no principal (principals §3.9). It raises the global
-/// gate, and the shell swaps the page for the login card (§8) — every caller
-/// still gets its `Err`, so nothing has to learn about sessions to be correct.
+/// gate, and the shell asks for the sign-in (§8) — every caller still gets
+/// its `Err`, so nothing has to learn about sessions to be correct. Where the
+/// host asks over the page it keeps ([`sign_in_in_place`]) the refusal says
+/// the host's words.
 pub(crate) fn refused(status: u16, text: &str) -> Error {
-    let error = parse_error_body(status, text);
+    let mut error = parse_error_body(status, text);
     if status == 401 && error.code == "session_required" {
+        if let Some(words) = session::words() {
+            error.message = words.to_string();
+        }
         session_required();
     }
     Error::Api(error)
@@ -106,6 +146,7 @@ pub(crate) fn refused(status: u16, text: &str) -> Error {
 /// for a caller that reads a refusal itself rather than through the helpers
 /// (the Chat's dictation upload, whose answer carries a header they drop).
 pub fn session_required() {
+    session::mark_ended();
     if let Some(hook) = config().on_unauthorized {
         hook();
     }
@@ -128,34 +169,73 @@ pub async fn checked(resp: gloo_net::http::Response) -> Result<gloo_net::http::R
 /// The `/api` admin plane always answers with the flat `{code, message}`
 /// object, but the chat routes (`/chat/api/...`) are not all on the admin plane
 /// yet: a refusal there can still arrive as a nested `{"error": {"code",
-/// "message"}}` (proxied-upstream shapes) or a bare plain-text body. Every
-/// caller still gets a human message instead of a bare status code — a live
-/// check before this fix showed chips reading just "HTTP 413"/"HTTP 415".
+/// "message"}}` (proxied-upstream shapes, the code sometimes left out), a
+/// bare `{"error": "text"}`, or a plain-text body. Every caller gets a
+/// human message, never a bare status code (a live check showed chips
+/// reading just "HTTP 413") and never the JSON itself: a JSON body none of
+/// those shapes reads says the status.
 pub fn parse_error_body(status: u16, text: &str) -> ApiError {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return ApiError {
-            code: "http_error".into(),
-            message: format!("HTTP {status}"),
-            ..Default::default()
-        };
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        if let Ok(e) = serde_json::from_value::<ApiError>(v.clone()) {
-            return e;
-        }
-        if let Some(e) = v
-            .get("error")
-            .and_then(|inner| serde_json::from_value::<ApiError>(inner.clone()).ok())
-        {
-            return e;
-        }
-    }
-    ApiError {
+    let plain = |message: String| ApiError {
         code: "http_error".into(),
-        message: trimmed.to_string(),
+        message,
         ..Default::default()
+    };
+    if trimmed.is_empty() {
+        return plain(format!("HTTP {status}"));
     }
+    if trimmed.starts_with('<') {
+        // A web page (a proxy's "502 Bad Gateway"), not lmgw's words: the
+        // status and its title, the page itself in the console only.
+        leptos::logging::warn!("HTTP {status} answered with a web page:\n{trimmed}");
+        return plain(match page_title(trimmed) {
+            Some(t) => format!("HTTP {status}: a web page came back instead of lmgw's answer (\u{201c}{t}\u{201d})"),
+            None => format!("HTTP {status}: a web page came back instead of lmgw's answer"),
+        });
+    }
+    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        return plain(trimmed.to_string());
+    };
+    if let Ok(e) = serde_json::from_value::<ApiError>(v.clone()) {
+        return e;
+    }
+    let inner = v.get("error").unwrap_or(&v);
+    if let Ok(e) = serde_json::from_value::<ApiError>(inner.clone()) {
+        return e;
+    }
+    let code = inner
+        .get("code")
+        .or_else(|| inner.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("http_error");
+    let message = inner
+        .as_str()
+        .or_else(|| inner.get("message").and_then(Value::as_str))
+        .or_else(|| v.get("message").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    match message {
+        Some(m) => ApiError {
+            code: code.to_string(),
+            message: m.to_string(),
+            ..Default::default()
+        },
+        // JSON in no shape that says why: the status is all there is.
+        None => plain(format!("HTTP {status}")),
+    }
+}
+
+/// The `<title>` of a web page, its whitespace folded; `None` without one.
+fn page_title(page: &str) -> Option<String> {
+    let lower = page.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let t = page[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!t.is_empty()).then_some(t)
 }
 
 pub async fn get<T: DeserializeOwned>(path: impl Into<String>) -> Result<T> {
@@ -198,9 +278,11 @@ pub async fn post_raw<T: DeserializeOwned>(
     path: impl Into<String>,
     body: impl Into<wasm_bindgen::JsValue>,
 ) -> Result<T> {
-    let resp = fetch::send_raw(Request::post(path), body.into())
-        .await
-        .map_err(Error::Transport)?;
+    let req = Request::post(path);
+    let path = req.path.clone();
+    let res = fetch::send_raw(req, body.into()).await;
+    reach::report_result(&path, None, &res);
+    let resp = res.map_err(Error::Transport)?;
     transport::json_of(transport::admit(resp).await?).await
 }
 
@@ -212,4 +294,94 @@ pub async fn post_bytes<B: Serialize>(
     body: &B,
 ) -> Result<(Vec<u8>, String)> {
     Http::fetch().post_bytes(path, body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_refusal_body_reads_as_its_sentence() {
+        // The admin plane's flat shape.
+        let e = parse_error_body(500, r#"{"code":"internal","message":"database is locked"}"#);
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("internal", "database is locked")
+        );
+        // Nested, with and without its code.
+        let e = parse_error_body(400, r#"{"error":{"code":"bad","message":"too big"}}"#);
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("bad", "too big"));
+        let e = parse_error_body(
+            400,
+            r#"{"error":{"message":"too big","type":"invalid_request_error"}}"#,
+        );
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("invalid_request_error", "too big")
+        );
+        // A bare string under "error".
+        let e = parse_error_body(403, r#"{"error":"blocked by ui-drive"}"#);
+        assert_eq!(e.message, "blocked by ui-drive");
+        // Plain text, and nothing at all.
+        assert_eq!(
+            parse_error_body(502, " Bad gateway \n").message,
+            "Bad gateway"
+        );
+        assert_eq!(parse_error_body(413, "").message, "HTTP 413");
+        // A web page (a proxy's error page) is never shown as markup.
+        let page = "<html><head><title>502 Bad Gateway</title></head>\n<body><h1>502 Bad Gateway</h1><hr>nginx</body></html>";
+        let e = parse_error_body(502, page);
+        assert_eq!(
+            e.message,
+            "HTTP 502: a web page came back instead of lmgw's answer (\u{201c}502 Bad Gateway\u{201d})"
+        );
+        let e = parse_error_body(503, "<!DOCTYPE html><p>down</p>");
+        assert_eq!(
+            e.message,
+            "HTTP 503: a web page came back instead of lmgw's answer"
+        );
+        // A plain-text body is the message, whole.
+        let long = "x".repeat(5000);
+        assert_eq!(parse_error_body(400, &long).message, long);
+        // JSON that says nothing readable is never shown as JSON.
+        let e = parse_error_body(500, r#"{"detail":{"x":1}}"#);
+        assert_eq!(e.message, "HTTP 500");
+        assert!(!e.message.contains('{'));
+    }
+
+    #[test]
+    fn a_refusal_names_its_field_and_code() {
+        let e = refused(
+            400,
+            r#"{"code":"invalid_input","message":"A name is needed","field":"name"}"#,
+        );
+        assert_eq!((e.code(), e.field()), (Some("invalid_input"), Some("name")));
+        assert_eq!(e.to_string(), "A name is needed");
+        let e = refused(
+            400,
+            r#"{"code":"invalid_input","message":"x","field":"devices.port"}"#,
+        );
+        assert_eq!(e.field(), Some("devices.port"));
+        // Not about one field, and no refusal at all.
+        let e = refused(409, r#"{"code":"op_failed","message":"busy"}"#);
+        assert_eq!((e.code(), e.field()), (Some("op_failed"), None));
+        let e = Error::Transport("Load failed".into());
+        assert_eq!((e.code(), e.field()), (None, None));
+    }
+
+    #[test]
+    fn no_answer_says_lmgw_did_not_answer() {
+        assert_eq!(
+            Error::Transport("Load failed".into()).to_string(),
+            "lmgw did not answer (Load failed)"
+        );
+        assert_eq!(
+            Error::Transport(String::new()).to_string(),
+            "lmgw did not answer"
+        );
+        assert_eq!(
+            Error::Client("bad response body: x".into()).to_string(),
+            "bad response body: x"
+        );
+    }
 }

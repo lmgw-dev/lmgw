@@ -422,7 +422,7 @@ fn no_message_write_bypasses_the_chat_repository() {
         "delete_chat_message",
         "set_chat_message_voice",
         "cut_chat_reply",
-        "truncate_chat_messages",
+        "choose_chat_message",
         "insert_kept_chat_thread",
     ] {
         assert!(

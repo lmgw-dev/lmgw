@@ -13,19 +13,21 @@
 //! (`linux.rs`): GTK draws the shadow, keeps the resize edges and the input
 //! region, and tells the compositor the window geometry without the shadow.
 //! A CSS provider scoped to this window gives the corners the page's radius,
-//! the mockup's shadow and a hairline outline, and drops both when the window
-//! is maximized, fullscreen or tiled. The webview's own background is
-//! transparent; the page rounds its own corners by `--csd-radius` (the shell
+//! Breeze's 1 px outline and the design's shadow; tiled it keeps both with
+//! square corners, and maximized or fullscreen it drops both. The webview's own
+//! background is transparent; the page rounds its own corners by `--csd-radius` (the shell
 //! cannot clip WebKit's drawing, `linux.rs`).
 //!
 //! **The page's contract** ([`PAGE_JS`], injected at document start):
 //! - `<html>` gets the class `csd` and, while they hold, `maximized`,
-//!   `fullscreen`, `tiled` (any edge) and `inactive` (unfocused); the
+//!   `fullscreen`, `tiled` (any edge), `tiled-top`, `tiled-right`,
+//!   `tiled-bottom`, `tiled-left` (that edge) and `inactive` (unfocused); the
 //!   custom property `--csd-radius` is the corner radius in the page's CSS
 //!   pixels (the window's radius over the webview's zoom), the radius the
 //!   page rounds its root by while the window floats.
 //! - `window.lmgwWindow.state` is the latest state (`csd`, `maximized`,
-//!   `fullscreen`, `tiled`, `inactive`, `radius`, `zoom`, `layout`); every
+//!   `fullscreen`, `tiled`, `tiled-top` and the other edges, `inactive`,
+//!   `radius`, `zoom`, `layout`); every
 //!   change is dispatched as the window event `lmgw-window` with the state as
 //!   `detail`.
 //!   `layout` is GTK's `gtk-decoration-layout` (KDE syncs its own button
@@ -37,22 +39,33 @@
 //!   few pixels; a double click, a middle click and a right click do what
 //!   GTK's titlebar settings say (by default toggle maximize, nothing, the
 //!   compositor's window menu). An element with `data-window-button` set to
-//!   `minimize`, `maximize` or `close` is that button.
+//!   `minimize`, `maximize` or `close` is that button. Maximized, or tiled
+//!   at the top and a side, a click (pressed and released there) on a header
+//!   at the window's outermost corner pixel on that side is the outermost
+//!   button's there (when the layout puts buttons on that side), as Breeze's
+//!   corner button reaches the screen's corner.
 //! - Imperative: `lmgwWindow.minimize()`, `.maximize()` (toggles),
 //!   `.close()` (the window's close, which hides it to the tray as before),
 //!   `.menu()` (the window menu for the current press), `.radius(px)` (the
 //!   corner radius the page draws, in window pixels).
+//! - The page's theme: the script reports `<html data-theme>` ("dark" or
+//!   "light") whenever it changes, and the outline and the shadow follow
+//!   it, as Breeze's follow an app's own colour scheme rather than the
+//!   desktop's. Until a page has said, GTK's dark preference decides.
 //!
 //! All of it goes through one shell command, [`window_chrome`], granted to
 //! the gateway's page (capabilities/remote-ui.json) and the demo page
 //! (capabilities/window-demo.json). It acts on the main window only.
 //!
 //! The dashboard draws its own headers and window buttons (`data-window-header`,
-//! `data-window-button`) and rounds its own corners. While a page has no
-//! visible header (before the WASM has mounted, if it never does, or on a
-//! route that draws none) the injected script shows a fallback strip on top
-//! with a drag area and the three buttons, and rounds the page's corners, so
-//! the window stays usable.
+//! `data-window-button`) and rounds its own corners. Until the app has
+//! mounted (and when it fails to) its boot skeleton (`#boot-shell`) is the
+//! header: the script puts the window buttons into the skeleton's header
+//! bands with the app's own header classes, so they stand where the mounted
+//! app draws them. While a page has neither a visible header nor the
+//! skeleton (a route that draws none) the script shows a fallback strip on
+//! top with a drag area and the three buttons, and rounds the page's
+//! corners, so the window stays usable.
 
 pub(crate) mod demo;
 #[cfg(target_os = "linux")]
@@ -145,6 +158,11 @@ pub(crate) enum Action {
     Radius {
         px: f64,
     },
+    /// The page's colour theme, dark or light: the window's outline and
+    /// shadow follow it.
+    Theme {
+        dark: bool,
+    },
 }
 
 /// GTK's button order: the names before the colon go to the start of the
@@ -183,6 +201,17 @@ pub(crate) struct State {
     pub fullscreen: bool,
     /// Tiled at any edge (KWin's quick tiling).
     pub tiled: bool,
+    /// The edges the compositor tiled: the ones that touch the screen's
+    /// edge or another tile (a right half is tiled at its top, right and
+    /// bottom). A compositor that names no edge tiles all four.
+    #[serde(rename = "tiled-top")]
+    pub tiled_top: bool,
+    #[serde(rename = "tiled-right")]
+    pub tiled_right: bool,
+    #[serde(rename = "tiled-bottom")]
+    pub tiled_bottom: bool,
+    #[serde(rename = "tiled-left")]
+    pub tiled_left: bool,
     /// Not the focused window.
     pub inactive: bool,
     /// The corner radius, in window pixels.
@@ -213,6 +242,10 @@ pub(crate) fn radius_ok(px: f64) -> bool {
     px.is_finite() && (0.0..=64.0).contains(&px)
 }
 
+/// The smallest content the main window may be resized to, in logical
+/// pixels: below it the header bar's buttons would leave the window.
+pub(crate) const MIN_SIZE: (f64, f64) = (320.0, 240.0);
+
 /// The page's end of the contract (module docs), run at document start in
 /// the main frame of a CSD window.
 pub(crate) const PAGE_JS: &str = include_str!("window_chrome/page.js");
@@ -230,6 +263,22 @@ pub(crate) fn content_size() -> Option<tauri::LogicalSize<f64>> {
 }
 
 static CONTENT: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> = std::sync::Mutex::new(None);
+
+/// Whether the main window is tiled or fullscreen now, as GDK last said
+/// (`linux.rs`, the shell's own frame), readable from any thread: its size
+/// then is the tile's or the screen's, not one to restore (window_size.rs).
+/// `false` with KWin's frame and off Linux, where nothing reads it yet.
+pub(crate) fn tiled_or_fullscreen() -> bool {
+    TILED_OR_FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static TILED_OR_FULLSCREEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn set_tiled_or_fullscreen(on: bool) {
+    TILED_OR_FULLSCREEN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn set_content_size(size: tauri::LogicalSize<f64>) {
@@ -369,6 +418,10 @@ mod tests {
         assert_eq!(
             a(r#"{"do":"radius","px":17.5}"#),
             Action::Radius { px: 17.5 }
+        );
+        assert_eq!(
+            a(r#"{"do":"theme","dark":false}"#),
+            Action::Theme { dark: false }
         );
         assert!(serde_json::from_str::<Action>(r#"{"do":"resize"}"#).is_err());
     }

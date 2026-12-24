@@ -1,4 +1,5 @@
 [
+  {"js": "'REACHES THE LIVE HUGGING FACE HUB (no fake, no token): a search for qwen3 0.6b, the marks of its card as the gateway reads the candidate file\\'s header (a range read, nothing downloads), the card\\'s fold opened. Run it only when reaching the network is asked for: a dev copy reads Hugging Face from its own mock (scripts/dev-copy.sh copy), so it needs an instance that reads the real hub (scripts/dev-instance.sh). It saves nothing. Any size. Run: scripts/ui-drive.py scripts/drive/finder-live.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"},
   {"nav": "/models/find?q=qwen3%200.6b"},
   {"until": "document.querySelector('.mf-card .mf-mark') || document.querySelector('.mf-notice')", "timeout": 60, "label": "the live hub answers (no token)"},
   {"until": "!(document.querySelector('.mf-mark') || {textContent: ''}).textContent.includes('checking')", "timeout": 120, "label": "the header's marks come in"},

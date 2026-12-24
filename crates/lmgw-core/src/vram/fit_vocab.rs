@@ -26,6 +26,11 @@
 //! which confines the drafter to the first card. Read beside `--fit` for a
 //! row that sets its context on a machine of several cards; a native start
 //! is never split (lmgw hands it no card).
+//!
+//! **Lazy mode.** The same read says whether the image's llama-server has
+//! `--lazy-mode` (llama.cpp from bebc9350ec; ik_llama.cpp has none), which
+//! the chat plan (`modelinfo::lazy_table`) asks before it proposes the
+//! field: a row on an image without it would not start with it set.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -50,6 +55,8 @@ struct Vocab {
     split: bool,
     /// The drafter's device (`-devd`).
     devd: bool,
+    /// `--lazy-mode`.
+    lazy: bool,
 }
 
 /// What a split may be told, as an image's `--help` lists it (module doc).
@@ -83,6 +90,7 @@ impl VramScheduler {
                     fit: caps.supports("fit"),
                     split: caps.supports("split-mode") && caps.supports("tensor-split"),
                     devd: caps.supports("devd") || caps.supports("spec-draft-device"),
+                    lazy: caps.supports("lazy-mode"),
                 },
             );
     }
@@ -166,6 +174,17 @@ impl VramScheduler {
         }
     }
 
+    /// Whether image `image`'s llama-server lists `--lazy-mode`, as last
+    /// read; `None` until one was read (module doc).
+    pub(crate) fn lists_lazy_mode(&self, image: &str) -> Option<bool> {
+        self.fit_vocab
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(image)
+            .map(|v| v.lazy)
+    }
+
     /// Whether chat row `model_id`'s llama-server has `--fit`, as last read.
     pub(crate) fn knows_fit(&self, snap: &Snapshot, model_id: &str) -> Knows {
         if self.engine_build(Class::Chat).is_some() {
@@ -202,12 +221,18 @@ impl VramScheduler {
             return;
         }
         let model_id = target.model_id.as_str();
+        // Which graph an indexer is charged by ([`super::qsa_engine`]).
+        self.read_qsa_engine(state, snap, model_id).await;
         let Some(row) = snap.local_models.iter().find(|m| m.model_id == model_id) else {
             return;
         };
         let fp = self
             .plans
-            .local(&snap.settings.router.models_dir, row)
+            .local_on(
+                &snap.settings.router.models_dir,
+                row,
+                self.qsa_engine(snap, model_id),
+            )
             .await;
         let may_split = fp.by_layer.is_some()
             && crate::vram::plan::chat::sets_context(row)

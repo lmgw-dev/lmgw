@@ -119,7 +119,7 @@ async function session(port, autoplay) {
     const ready = async () => {
       const ok = await until(
         "!!document.querySelector('main.content') && [...document.querySelectorAll('button')]"
-        + ".some(b => (b.title || '').startsWith('New temporary chat'))", 30000);
+        + ".some(b => (b.title || '').startsWith('New temporary conversation'))", 30000);
       if (ok) await evaluate(probe);
       return ok;
     };

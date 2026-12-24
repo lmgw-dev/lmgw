@@ -26,11 +26,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::state::SharedState;
 use crate::telemetry::Event;
 
 use super::audio;
 
+mod held;
 mod models_full;
 use models_full::models_full;
 mod responses_ops;
@@ -132,9 +134,11 @@ pub(super) fn ops_result(res: Result<Value, String>) -> Response {
 /// [`ops_result`] for an op that answers with a [`crate::principal::Refusal`]
 /// of its own: the status and code it carries, so a task that panicked stays
 /// the 500 `internal` it is and is not turned into a 400 `op_failed`.
-fn refused<T: serde::Serialize, E: Into<crate::principal::Refusal>>(r: Result<T, E>) -> Response {
+pub(super) fn refused<T: serde::Serialize, E: Into<crate::principal::Refusal>>(
+    r: Result<T, E>,
+) -> Response {
     match r.map_err(Into::into).and_then(|v| {
-        serde_json::to_value(v).map_err(|e| format!("serializing the answer: {e}").into())
+        serde_json::to_value(v).map_err(|e| format!("Serializing the answer: {e}").into())
     }) {
         Ok(v) => Json(v).into_response(),
         Err(refusal) => refusal.into_response(),
@@ -320,6 +324,7 @@ async fn logs(State(st): State<SharedState>, Query(q): Query<LogsQuery>) -> Resp
                             price_per_image: r.price_per_image,
                             price_per_request: r.price_per_request,
                         }),
+                        chat_thread_id: r.chat_thread_id,
                     }
                 })
                 .collect();
@@ -533,7 +538,7 @@ fn parse_ids(s: &str) -> Result<Vec<i64>, String> {
         .filter(|p| !p.is_empty())
         .map(|p| {
             p.parse::<i64>()
-                .map_err(|_| format!("ids: '{p}' is not an integer"))
+                .map_err(|_| format!("The id '{p}' is not an integer"))
         })
         .collect()
 }
@@ -615,12 +620,13 @@ pub(crate) struct IdQuery {
 async fn upstream_models(State(st): State<SharedState>, Query(q): Query<IdQuery>) -> Response {
     let snap = st.snapshot();
     let Some(u) = snap.upstreams.get(&q.id) else {
-        return ops_result(Err(format!("no upstream with id {}", q.id)));
+        return ops_result(Err(format!("No upstream with id {}", q.id)));
     };
     match crate::catalog::upstream_models(&st, u).await {
         Ok(models) => Json(dto::UpstreamModelsResponse {
             models: models.iter().map(|m| m.id.clone()).collect(),
             entries: models.into_iter().map(upstream_model_entry).collect(),
+            modalities_refused: st.catalog.modalities_refused(u.id),
         })
         .into_response(),
         Err(e) => ops_result(Err(e)),
@@ -686,7 +692,7 @@ async fn responses_chain(State(st): State<SharedState>, Query(q): Query<ChainQue
         .await
         .unwrap_or_default();
     if rows.is_empty() {
-        return ops_result(Err("no such conversation".into()));
+        return ops_result(Err("No such conversation".into()));
     }
     ops_result(crate::ops::backends::to_json(Ok(dto::ChainDetail {
         chain_id: q.id,
@@ -809,9 +815,11 @@ async fn op_table_a(st: SharedState, name: String, args: Args) -> Result<Respons
     use crate::ops::{self, patch_from_args};
     let res = match name.as_str() {
         "upstream_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(
-                Box::pin(ops::upstream_set(&st, p, ops::RowWriter::Dashboard)).await,
-            ),
+            Ok(p) => {
+                return Ok(refused(
+                    Box::pin(ops::upstream_set(&st, p, ops::RowWriter::Dashboard)).await,
+                ))
+            }
             Err(e) => Err(e),
         },
         "upstream_quota_clear" => match patch_from_args(Some(args)) {
@@ -819,24 +827,26 @@ async fn op_table_a(st: SharedState, name: String, args: Args) -> Result<Respons
             Err(e) => Err(e),
         },
         "model_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::model_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::model_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         "local_model_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::local_model_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::local_model_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         // The candidate-alias editor (candidate-aliases design §6): create,
         // update, delete, enable, disable and the UI-only `preview` dry run
         // all go through the one op, exactly like every other `*_set`.
         "candidate_alias_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::candidate_alias_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::candidate_alias_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         "mcp_server_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(
-                Box::pin(ops::mcp_server_set(&st, p, ops::RowWriter::Dashboard)).await,
-            ),
+            Ok(p) => {
+                return Ok(refused(
+                    Box::pin(ops::mcp_server_set(&st, p, ops::RowWriter::Dashboard)).await,
+                ))
+            }
             Err(e) => Err(e),
         },
         // A pinned field is refused with `setting_pinned`, as the full save
@@ -846,21 +856,21 @@ async fn op_table_a(st: SharedState, name: String, args: Args) -> Result<Respons
             Err(e) => Err(e),
         },
         "aux_model_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::aux_model_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::aux_model_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         // Ops-level like the image class's (`ops::audio_model_set`), so the
         // dashboard and `lmgw__audio_model_set` post the same patch at the
         // same function.
         "audio_model_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::audio_model_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::audio_model_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         // The image class's CRUD is ops-level rather than web-only
         // (image-generation design §8), so the dashboard and
         // `lmgw__image_model_set` post the same patch at the same function.
         "image_model_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(ops::image_model_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(ops::image_model_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         "model_visibility" => match patch_from_args(Some(args)) {
@@ -877,11 +887,11 @@ async fn op_table_a2(st: SharedState, name: String, args: Args) -> Result<Respon
     use crate::ops::{self, patch_from_args};
     let res = match name.as_str() {
         "alias_set" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(alias_set(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(alias_set(&st, p)).await)),
             Err(e) => Err(e),
         },
         "upstream_set_full" => match patch_from_args(Some(args)) {
-            Ok(p) => ops::backends::to_json(Box::pin(upstream_set_full(&st, p)).await),
+            Ok(p) => return Ok(refused(Box::pin(upstream_set_full(&st, p)).await)),
             Err(e) => Err(e),
         },
 
@@ -945,7 +955,7 @@ async fn op_table_a2(st: SharedState, name: String, args: Args) -> Result<Respon
                     Err(refusal) => refusal.into_response(),
                 })
             }
-            None => Err("pass id".to_string()),
+            None => Err("An id is needed".to_string()),
         },
         "prices_sync" => return Ok(refused(Box::pin(ops::prices_sync(&st)).await)),
         "tool_set" => match (
@@ -955,14 +965,14 @@ async fn op_table_a2(st: SharedState, name: String, args: Args) -> Result<Respon
             (Some(name), Some(enabled)) => {
                 ops::backends::to_json(Box::pin(ops::tool_set(&st, name, enabled)).await)
             }
-            _ => Err("pass name and enabled".to_string()),
+            _ => Err("Pass name and enabled".to_string()),
         },
         "update_check" => {
             ops::backends::to_json(Box::pin(super::api_settings::update_check(&st)).await)
         }
         "job_cancel" => match args.get("id").and_then(Value::as_i64) {
             Some(id) => ops::backends::to_json(Box::pin(ops::job_cancel(&st, id)).await),
-            None => Err("pass id".to_string()),
+            None => Err("An id is needed".to_string()),
         },
         "response_chain_delete" => {
             ops::backends::to_json(Box::pin(responses_ops::response_chain_delete(&st, &args)).await)
@@ -1024,8 +1034,10 @@ async fn op_table_b(st: SharedState, name: String, args: Args) -> Result<Respons
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let tail = args.get("tail").and_then(Value::as_i64);
-            ops::backends::to_json(
-                Box::pin(ops::container(
+            // The dashboard's wording: the hold's own code, a failed
+            // start's line that names its cause.
+            return Ok(refused(
+                Box::pin(ops::container_for_people(
                     &st,
                     target.as_deref(),
                     model.as_deref(),
@@ -1034,14 +1046,14 @@ async fn op_table_b(st: SharedState, name: String, args: Args) -> Result<Respons
                     tail,
                 ))
                 .await,
-            )
+            ));
         }
         // The GPU hold (gpu-hold design §6). An op, not a settings patch:
         // engaging it stops containers, which a generic settings save must not
         // start doing.
         "hold_set" => match args.get("active").and_then(Value::as_bool) {
             Some(active) => return Ok(refused(Box::pin(ops::hold_set(&st, active)).await)),
-            None => Err("pass active: true or false".into()),
+            None => Err("Pass active: true or false".into()),
         },
         // Forget auto headroom's learned growth (per-model containers §4,
         // "Headroom"), of one card or of every card (device-ledger design
@@ -1073,7 +1085,7 @@ async fn op_table_b(st: SharedState, name: String, args: Args) -> Result<Respons
         // settings for the card this computer has, through the Settings
         // page's own save.
         "machine_settings_fit" => typed(args, |a| crate::machine::settings_fit(&st, a)).await,
-        // Settings › Documents (document-conversion design §8): what this
+        // Settings › Document conversion (document-conversion design §8): what this
         // computer can convert, and "Check again". Both only read; the
         // check runs each tool's version.
         "doc_tools" => {
@@ -1082,7 +1094,7 @@ async fn op_table_b(st: SharedState, name: String, args: Args) -> Result<Respons
         "doc_tools_check" => {
             ops::backends::to_json(Box::pin(crate::extract::convert::doc_tools_check(&st)).await)
         }
-        // "Who calls the docling route" (§7.8): summed from the request
+        // "Who calls the conversion route" (§7.8): summed from the request
         // log's `convert_calls` records; it only reads.
         "doc_adapter_usage" => {
             ops::backends::to_json(crate::extract::convert::calls::adapter_usage(&st).await)
@@ -1135,6 +1147,9 @@ async fn op_table_b(st: SharedState, name: String, args: Args) -> Result<Respons
         "local_model_test" => {
             let model_id = arg_str(&args, "model_id").unwrap_or_default().to_string();
             let target = arg_str(&args, "target").map(String::from);
+            if let Some(no) = held::test_held(&st, &model_id, target.as_deref()) {
+                return Ok(no.into_response());
+            }
             ops::backends::to_json(
                 Box::pin(crate::modelinfo::local_model_test(
                     &st,
@@ -1217,12 +1232,21 @@ async fn op_table_c(st: SharedState, name: String, args: Args) -> Response {
         // Benchmarks (benchmark design §8.1): typed like the Backends ops.
         // Cancel is its own op (not `job_cancel`), so a caller never needs
         // the run's job id.
-        "bench_plan" => typed(args, |a| ops::bench::bench_plan(&st, a)).await,
+        "bench_plan" => {
+            let st = &st;
+            typed(args, move |a| async move {
+                ops::bench::bench_plan(st, a).await.map(held::plan)
+            })
+            .await
+        }
         "bench_start" => {
+            if st.snapshot().settings.hold.active {
+                return held::refusal().into_response();
+            }
             return match patch_from_args(Some(args)) {
                 Ok(a) => refused(Box::pin(ops::bench::bench_start(&st, a)).await),
                 Err(e) => ops_result(Err(e)),
-            }
+            };
         }
         "bench_runs" => typed(args, |a| ops::bench::bench_runs(&st, a)).await,
         "bench_run" => typed(args, |a| ops::bench::bench_run(&st, a)).await,
@@ -1232,10 +1256,11 @@ async fn op_table_c(st: SharedState, name: String, args: Args) -> Response {
         // The Realtime settings' VRAM budget (realtime design §12): the
         // saved cascade, or the draft's when the page passes its aliases.
         "realtime_budget" => typed(args, |a| ops::realtime_budget(&st, a)).await,
-        // Find a model by its name (find-a-model design §9.1): a read, no
-        // header; shared with `lmgw__model_find`.
+        // Find a model by its name (find-a-model design §9.1): a read, its
+        // headers only where size alone says nothing fits (D17); shared with
+        // `lmgw__model_find`.
         "model_find" => typed(args, |a| ops::model_find(&st, a)).await,
-        other => Err(format!("unknown op '{other}'")),
+        other => Err(format!("Unknown op '{other}'")),
     };
     ops_result(res)
 }
@@ -1277,20 +1302,23 @@ async fn audio_catalog_op(st: &SharedState, args: &Args) -> Result<Value, String
             )
             .await,
         ),
-        other => Err(format!("unknown action '{other}' (refresh, download)")),
+        other => Err(format!("Unknown action '{other}' (refresh, download)")),
     }
 }
 
 /// `upstream_test { id }`: connect to one configured upstream now.
 async fn upstream_test(st: &SharedState, args: &Args) -> Result<dto::UpstreamTested, String> {
-    let id = args.get("id").and_then(Value::as_i64).ok_or("pass id")?;
+    let id = args
+        .get("id")
+        .and_then(Value::as_i64)
+        .ok_or("An id is needed")?;
     let u = crate::store::get_upstream(&st.db, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no upstream with id {id}"))?;
+        .ok_or_else(|| format!("No upstream with id {id}"))?;
     super::admin::test_upstream(st, &u)
         .await
-        .map_err(|e| format!("connection test failed — {e}"))?;
+        .map_err(|e| format!("The connection test failed: {e}"))?;
     Ok(dto::UpstreamTested {
         ok: true,
         note: crate::config::openai_host_note(u.protocol, &u.base_url),
@@ -1340,7 +1368,7 @@ pub(crate) struct UpstreamFullPatch {
 async fn upstream_set_full(
     st: &SharedState,
     p: UpstreamFullPatch,
-) -> Result<dto::RowSaved, String> {
+) -> Result<dto::RowSaved, Refusal> {
     use crate::ops::{sent_kind, sent_protocol, settle, UpstreamShape};
     use crate::store;
     // Protocol and kind as sent — `sd_cpp` refused by name like the tool
@@ -1349,8 +1377,8 @@ async fn upstream_set_full(
     // own `note` (openai egress design §4.3).
     let settled = |cur: UpstreamShape| {
         settle(
-            sent_protocol(p.protocol.as_deref())?,
-            sent_kind(p.kind.as_deref())?,
+            sent_protocol(p.protocol.as_deref()).map_err(|m| Refusal::invalid("protocol", m))?,
+            sent_kind(p.kind.as_deref()).map_err(|m| Refusal::invalid("kind", m))?,
             p.supports_responses,
             cur,
         )
@@ -1361,14 +1389,22 @@ async fn upstream_set_full(
         "create" => {
             let name = p
                 .name
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires name")?;
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .ok_or_else(|| Refusal::invalid("name", crate::ops::needed("a name")))?;
             let base_url = p
                 .base_url
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires base_url")?;
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .ok_or_else(|| Refusal::invalid("base_url", crate::ops::needed("a base URL")))?;
+            crate::ops::web_address("Base URL", &base_url)
+                .map_err(|m| Refusal::invalid("base_url", m))?;
+            crate::ops::upstream_name_taken(&st.snapshot(), &name, None)
+                .map_err(|m| Refusal::taken("name", m))?;
             let settled = settled(UpstreamShape::NEW_ROW)?;
             let new = store::NewUpstream {
                 name: name.clone(),
@@ -1417,13 +1453,13 @@ async fn upstream_set_full(
                 // Published first, then the caches flushed, then MCP reconciled:
                 // the reconcile can take seconds, and a request meanwhile must not
                 // read the replaced upstream's catalog or facts.
-                let snap = st.publish_snapshot().await.map_err(|e| e.to_string())?;
+                st.publish_snapshot().await.map_err(|e| e.to_string())?;
                 st.catalog.invalidate(id).await;
                 st.llama_facts.invalidate(id);
                 drop(routing);
-                st.mcp.reconcile(&snap).await;
+                st.mcp.reconcile().await;
                 Ok(
-                    dto::RowSaved::new(id, settled.message(format!("upstream '{name}' created")))
+                    dto::RowSaved::new(id, settled.message(format!("Upstream '{name}' created")))
                         .with_note(crate::config::openai_host_note(
                             settled.shape.protocol,
                             &new.base_url,
@@ -1434,16 +1470,40 @@ async fn upstream_set_full(
             .map_err(|r| r.message)?
         }
         "update" => {
-            let id = p.id.ok_or("pass id")?;
+            let id = p.id.ok_or("An id is needed")?;
             let cur = store::get_upstream(&st.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no upstream with id {id}"))?;
-            let base_url = p
-                .base_url
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| cur.base_url.clone());
+                .ok_or_else(|| format!("No upstream with id {id}"))?;
+            // A stored address is checked only when a new one is sent, so a
+            // row saved before the check stays editable.
+            let base_url = match p.base_url.as_deref().map(str::trim) {
+                Some(u) if !u.is_empty() => {
+                    if u != cur.base_url {
+                        crate::ops::web_address("Base URL", u)
+                            .map_err(|m| Refusal::invalid("base_url", m))?;
+                    }
+                    u.to_string()
+                }
+                // An emptied field is not "leave as is": the form sends what
+                // it shows.
+                Some(_) => {
+                    return Err(Refusal::invalid(
+                        "base_url",
+                        crate::ops::needed("a base URL"),
+                    ))
+                }
+                None => cur.base_url.clone(),
+            };
+            // A name the form sent emptied is refused, as the create refuses
+            // it, rather than read as "keep".
+            if p.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+                return Err(Refusal::invalid("name", "A name is needed"));
+            }
+            if let Some(n) = p.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                crate::ops::upstream_name_taken(&st.snapshot(), n, Some(id))
+                    .map_err(|m| Refusal::taken("name", m))?;
+            }
             let settled = settled(UpstreamShape::of(&cur))?;
             let new_key = p.api_key.clone().filter(|k| !k.is_empty());
             let update_key = new_key.is_some();
@@ -1536,16 +1596,16 @@ async fn upstream_set_full(
                 // Published first, then the caches flushed, then MCP reconciled:
                 // the reconcile can take seconds, and a request meanwhile must not
                 // read the replaced upstream's catalog or facts.
-                let snap = st.publish_snapshot().await.map_err(|e| e.to_string())?;
+                st.publish_snapshot().await.map_err(|e| e.to_string())?;
                 st.catalog.invalidate(id).await;
                 st.llama_facts.invalidate(id);
                 drop(routing);
                 // The key may have changed (openai egress design §14.6).
                 st.upstream_quota.clear(id, &upd.name, "its row was edited");
-                st.mcp.reconcile(&snap).await;
+                st.mcp.reconcile().await;
                 Ok(dto::RowSaved::new(
                     id,
-                    settled.message(format!("upstream '{}' updated", upd.name)),
+                    settled.message(format!("Upstream '{}' updated", upd.name)),
                 )
                 .with_note(crate::config::openai_host_note(
                     settled.shape.protocol,
@@ -1556,7 +1616,7 @@ async fn upstream_set_full(
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!("unknown action '{other}' (create, update)")),
+        other => Err(format!("Unknown action '{other}' (create, update)").into()),
     }
 }
 
@@ -1589,29 +1649,34 @@ pub(crate) struct AliasFullPatch {
     clear: Option<String>,
 }
 
-async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved, String> {
+async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved, Refusal> {
     use crate::store;
     let overrides: crate::ir::Params = match &p.overrides {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("bad overrides: {e}"))?,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            Refusal::invalid("overrides", format!("The overrides do not read: {e}"))
+        })?,
         None => Default::default(),
     };
     // `crate::ops::parse_capabilities_override` accepts an object or a JSON
     // string containing one and shape-checks it; an empty string / `null`
     // clears (design §7).
     let capabilities_override_patch = match &p.capabilities_override {
-        Some(v) => Some(crate::ops::parse_capabilities_override(v)?),
+        Some(v) => Some(
+            crate::ops::parse_capabilities_override(v)
+                .map_err(|m| Refusal::invalid("capabilities_override", m))?,
+        ),
         None => None,
     };
     let upstream_ok = |id: i64| async move {
         store::get_upstream(&st.db, id)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| Refusal::from(e.to_string()))?
             .map(|_| id)
-            .ok_or_else(|| format!("no upstream with id {id}"))
+            .ok_or_else(|| Refusal::invalid("upstream_id", format!("No upstream with id {id}")))
     };
     for name in crate::ops::clear_names(p.clear.as_deref()) {
         if name != "fallback" {
-            return Err(format!("clear: '{name}' is not a clearable field name"));
+            return Err(format!("The field '{name}' cannot be cleared").into());
         }
     }
     // From the snapshot the checks read to the commit (§14.2).
@@ -1623,9 +1688,13 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                 .alias
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or("create requires alias")?;
-            let upstream_id =
-                upstream_ok(p.upstream_id.ok_or("create requires upstream_id")?).await?;
+                .ok_or_else(|| Refusal::invalid("alias", crate::ops::needed("an alias")))?;
+            crate::ops::alias_name_taken(&snap, &alias, None)
+                .map_err(|m| Refusal::taken("alias", m))?;
+            let upstream_id = upstream_ok(p.upstream_id.ok_or_else(|| {
+                Refusal::invalid("upstream_id", crate::ops::needed("an upstream"))
+            })?)
+            .await?;
             let upstream_model_id = p.upstream_model.clone().unwrap_or_default();
             let capabilities_override = capabilities_override_patch.flatten();
             let save = crate::ops::fallback::settle_alias(
@@ -1640,7 +1709,8 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                 p.clear.as_deref(),
                 &p.fallback,
             )
-            .await?;
+            .await
+            .map_err(|m| Refusal::invalid("fallback", m))?;
             let new = store::NewAlias {
                 alias: alias.clone(),
                 upstream_id,
@@ -1684,21 +1754,21 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                 if let Some(f) = &new.fallback {
                     notes.extend(crate::ops::fallback::facet_notes(st, &alias, f).await);
                 }
-                Ok(dto::RowSaved::new(id, format!("alias '{alias}' created"))
+                Ok(dto::RowSaved::new(id, format!("Alias '{alias}' created"))
                     .with_fallback_notes(notes))
             })
             .await
             .map_err(|r| r.message)?
         }
         "update" => {
-            let id = p.id.ok_or("pass id")?;
+            let id = p.id.ok_or("An id is needed")?;
             let all = store::list_aliases(&st.db)
                 .await
                 .map_err(|e| e.to_string())?;
             let cur = all
                 .into_iter()
                 .find(|a| a.id == id)
-                .ok_or_else(|| format!("no alias with id {id}"))?;
+                .ok_or_else(|| format!("No alias with id {id}"))?;
             let upstream_id = match p.upstream_id {
                 Some(uid) => upstream_ok(uid).await?,
                 None => cur.upstream_id,
@@ -1708,6 +1778,10 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| cur.alias.clone());
+            if name != cur.alias {
+                crate::ops::alias_name_taken(&snap, &name, Some(cur.id))
+                    .map_err(|m| Refusal::taken("alias", m))?;
+            }
             let upstream_model_id = p
                 .upstream_model
                 .clone()
@@ -1733,7 +1807,8 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                 p.clear.as_deref(),
                 &p.fallback,
             )
-            .await?;
+            .await
+            .map_err(|m| Refusal::invalid("fallback", m))?;
             let upd = store::NewAlias {
                 alias: name,
                 upstream_id,
@@ -1788,14 +1863,14 @@ async fn alias_set(st: &SharedState, p: AliasFullPatch) -> Result<dto::RowSaved,
                     notes.extend(crate::ops::fallback::facet_notes(st, &upd.alias, f).await);
                 }
                 Ok(
-                    dto::RowSaved::new(id, format!("alias '{}' updated", upd.alias))
+                    dto::RowSaved::new(id, format!("Alias '{}' updated", upd.alias))
                         .with_fallback_notes(notes),
                 )
             })
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!("unknown action '{other}' (create, update)")),
+        other => Err(format!("Unknown action '{other}' (create, update)").into()),
     }
 }
 
@@ -1821,7 +1896,7 @@ async fn model_visibility_set(
     p: ModelVisibilityPatch,
 ) -> Result<dto::ModelVisibilitySaved, String> {
     use crate::store;
-    let upstream_id = p.upstream_id.ok_or("pass upstream_id")?;
+    let upstream_id = p.upstream_id.ok_or("Pass upstream_id")?;
     let mut ids: Vec<String> = Vec::new();
     for id in p
         .model_id
@@ -1834,12 +1909,12 @@ async fn model_visibility_set(
         }
     }
     if ids.is_empty() {
-        return Err("pass model_id or model_ids".into());
+        return Err("Pass model_id or model_ids".into());
     }
     let hide = match p.action.as_str() {
         "hide" => true,
         "unhide" => false,
-        other => return Err(format!("unknown action '{other}' (hide, unhide)")),
+        other => return Err(format!("Unknown action '{other}' (hide, unhide)")),
     };
     let task_st = st.clone();
     // The write and the reload are a task of their own (*changed 2026-10-23*,
@@ -1884,7 +1959,8 @@ const RATE_TICK: std::time::Duration = std::time::Duration::from_millis(500);
 ///   request starts or stops waiting for memory, and on the same 5 s tick
 ///   (free memory moves without lmgw doing anything).
 /// - `keys` — `KeysChanged`; a device's connection opened or closed, or a
-///   key was disabled, rotated or deleted (client-apps design §1.6).
+///   key was created, changed, disabled, rotated or deleted (client-apps
+///   design §1.6).
 /// - `chat` — `ChatChanged`; the threads, folders and messages every
 ///   writer changed (a device, an owner key, this window or another, the
 ///   sweep), so the Chat page reads them again. One with `resync` on
@@ -1914,9 +1990,10 @@ async fn events(
     let initial = stream::iter(vec![
         frame("stats", &first_stats),
         frame("jobs", &st.jobs.live()),
-        // The registry publishes on change (server.rs's status tick), so a
-        // dashboard opened onto a steady-state gateway would otherwise see no
-        // `runtime` frame until something started or stopped.
+        // The runtime frame goes out on a change of state and, compared with
+        // the last one sent, on the status tick (`state/runtime_frame.rs`), so
+        // a dashboard opened onto a steady-state gateway would otherwise see
+        // no `runtime` frame until something started or stopped.
         frame("runtime", &st.runtime().list()),
         // What a page read before this stream (re)connected may be stale.
         frame("chat", &dto::ChatChanged::resync()),

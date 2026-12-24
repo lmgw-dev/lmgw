@@ -189,7 +189,8 @@ impl fmt::Display for LinkError {
                 "the link has no `v` parameter; this client reads v={LINK_VERSION} links"
             ),
             Self::PairedBeforeTls => f.write_str(
-                "this link is from a pairing before TLS; make a new one in lmgw under Usage → Keys & budgets",
+                "this link is from a pairing before TLS; make a new one with Pair a device… in \
+                 lmgw under Connect → Apps & devices",
             ),
             Self::UnsupportedVersion(v) => write!(
                 f,

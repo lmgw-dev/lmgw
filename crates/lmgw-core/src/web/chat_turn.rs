@@ -36,8 +36,12 @@ use crate::error::GatewayError;
 use crate::ir::{ChatRequest, ContentPart, Message, Params, ReasoningControl, Role};
 use crate::state::{AppState, SharedState};
 use crate::store::{ChatAttachmentFull, ChatMessageRow, ChatReply, ChatThread, ContinueSave};
+use lmgw_api_types::chat_threads::TurnEnd;
 
 mod blind;
+/// How a reply ended when it was not the whole answer.
+pub(crate) mod ends;
+pub(super) mod failure;
 pub(super) use blind::Blind;
 mod merge;
 mod out;
@@ -45,7 +49,7 @@ mod replay_seals;
 use replay_seals::replayed_reasoning;
 pub(crate) mod resume;
 mod spoken;
-pub(crate) use out::{refuse, refuse_sent, SentAs, TurnFrame, TurnLanguage, TurnOpts, VoiceTurn};
+pub(crate) use out::{SentAs, TurnFrame, TurnLanguage, TurnOpts, VoiceTurn};
 pub(crate) use spoken::{
     row_text, tools_may_run, RowWatch, ToolsHeld, UserRow, AUDIO_NOT_HEARD, NOT_TRANSCRIBED,
 };
@@ -65,8 +69,16 @@ pub(super) enum TurnMode {
     /// message this turn answers when the caller just wrote or rewrote it
     /// (send, edit, regenerate on a user message): the stream opens with a
     /// `turn {user_message_id}` event so the page's optimistic bubble learns
-    /// its id. `None` for a regenerate of a reply.
-    Fresh { user_message_id: Option<i64> },
+    /// its id. `None` for a regenerate of a reply. `under`: a regenerate's
+    /// message — the turn answers the conversation up to it (its path from
+    /// the first message, `store::chat_tree::path_to`), and the reply is
+    /// saved under it as one more answer, the chosen one, the earlier ones
+    /// staying aside (`ChatReply::under`); `None` answers the chosen line
+    /// and saves at its end.
+    Fresh {
+        user_message_id: Option<i64>,
+        under: Option<i64>,
+    },
     /// The model continues the thread's trailing reply `message_id`
     /// (assistant prefill): the stream's deltas are the continuation only,
     /// and the persist step appends them to that row.
@@ -145,9 +157,26 @@ pub(super) enum Stopped {
     Interrupted,
 }
 
+impl Stopped {
+    /// How the request row of a call this stop ended says who ended it
+    /// (`proxy::StopCost::by`). The page's Stop and the page going away
+    /// both close its stream, so the row cannot tell the two apart.
+    pub(super) fn row_words(self) -> &'static str {
+        match self {
+            Self::Superseded => "stopped because a newer turn of the thread started",
+            Self::ClientGone => {
+                "stopped because the page reading the reply stopped reading it (its Stop, a \
+                 reload or the page closing)"
+            }
+            Self::Interrupted => "stopped by the caller",
+        }
+    }
+}
+
 enum Persist {
-    /// A new assistant row.
-    Insert,
+    /// A new assistant row, at the end of the chosen line or `under` a
+    /// message as one more answer to it ([`TurnMode::Fresh`]).
+    Insert { under: Option<i64> },
     /// Appended to a reply whose calls were decided ([`resume`]).
     Resume(Box<resume::Prior>),
     /// Appended to the row being continued: `content` is its text as the
@@ -192,6 +221,16 @@ pub(super) struct Reply<'a> {
     /// design §6.3): bound to the reply when it is saved, deleted when it
     /// is not.
     pub tool_files: Vec<i64>,
+    /// How the reply ended when it was not the whole answer
+    /// ([`ends::of`]); a `Failed` fresh reply is saved though it holds
+    /// nothing ([`Turn::fail`]).
+    pub end: Option<TurnEnd>,
+    /// What went wrong, for a `Failed` or `Cut` end.
+    pub error: Option<String>,
+    /// A `Failed` end's code and facts, as its `error` frame said them
+    /// ([`failure::said`]).
+    pub error_code: Option<String>,
+    pub error_facts: Option<frames::TurnErrorFacts>,
 }
 
 /// What [`Turn::persist`] came to: the saved row's id (`0`: nothing was
@@ -227,9 +266,13 @@ impl Turn {
     }
 
     /// Whom its rows are charged to: the caller's key, or nobody for the
-    /// owner (`internal:chat`).
+    /// owner (`internal:chat`); and the stored thread they are a turn of
+    /// (a temporary thread's ids are negative, and its rows name none).
     pub(super) fn key(&self) -> crate::proxy::KeyRef {
-        self.caller.key()
+        crate::proxy::KeyRef {
+            chat_thread: (self.thread_id > 0).then_some(self.thread_id),
+            ..self.caller.key()
+        }
     }
 
     /// This turn's hold on its thread.
@@ -334,7 +377,7 @@ impl Turn {
     pub(super) fn continued_text(&self) -> Option<&str> {
         match &self.persist {
             Persist::Append { content, .. } => Some(content),
-            Persist::Insert | Persist::Resume(_) => None,
+            Persist::Insert { .. } | Persist::Resume(_) => None,
         }
     }
 
@@ -376,8 +419,9 @@ impl Turn {
             Stopped::ClientGone => return,
             Stopped::Interrupted => {}
             Stopped::Superseded => {
-                let msg = "a newer turn of this thread started (or the thread went away), so \
-                           this reply was stopped and is not saved";
+                let msg = "a newer turn of this thread started, a message it answers was \
+                           deleted, or the thread went away, so this reply was stopped and is not \
+                           saved";
                 let error = frames::ErrorFrame {
                     message: msg.into(),
                     code: Some("superseded".into()),
@@ -389,6 +433,88 @@ impl Turn {
         let _ = tx
             .send(TurnFrame::of("done", &frames::DoneFrame::aborted()))
             .await;
+    }
+
+    /// End a turn refused or failed before any answer came, for gateway
+    /// error `e` (`sent`: what the request went out as, once it was routed):
+    /// its `error` frame, then a reply row marked `failed` with the error's
+    /// sentence ([`ends`]) and a `done` that names it with that end. A
+    /// continue or a resumed turn keeps its row as it was and saves nothing
+    /// (`done {aborted}` alone).
+    pub(super) async fn fail(
+        &self,
+        state: &crate::state::SharedState,
+        tx: &Events,
+        e: &GatewayError,
+        sent: Option<SentAs>,
+    ) {
+        // The code and facts the Chat words this failure by: the frame
+        // carries them, and the row keeps them for a reload.
+        let said = failure::said(state, self, e).await;
+        let frame = TurnFrame::error_said(e, &said).sent_as(sent);
+        self.fail_saying(state, tx, frame, e.to_string(), said)
+            .await;
+    }
+
+    /// [`Self::fail`] with the `error` frame said and `message`, the
+    /// sentence the row keeps.
+    pub(super) async fn fail_with(
+        &self,
+        state: &AppState,
+        tx: &Events,
+        frame: TurnFrame,
+        message: String,
+    ) {
+        self.fail_saying(state, tx, frame, message, failure::Said::default())
+            .await;
+    }
+
+    /// [`Self::fail_with`], the row also keeping the frame's code and facts.
+    async fn fail_saying(
+        &self,
+        state: &AppState,
+        tx: &Events,
+        frame: TurnFrame,
+        message: String,
+        said: failure::Said,
+    ) {
+        let _ = tx.send(frame).await;
+        let mut done = frames::DoneFrame::aborted();
+        if matches!(self.persist, Persist::Insert { .. }) {
+            let saved = self
+                .persist(
+                    state,
+                    Reply {
+                        text: "",
+                        reasoning: "",
+                        reasoning_seals: Vec::new(),
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        ir_messages: None,
+                        answered_by: None,
+                        stopped: false,
+                        failed: true,
+                        pending: None,
+                        tool_files: Vec::new(),
+                        end: Some(TurnEnd::Failed),
+                        error: Some(message.clone()),
+                        error_code: said.code,
+                        error_facts: said.facts,
+                    },
+                )
+                .await;
+            if saved.saved() {
+                done.saved = Some(frames::DoneSaved {
+                    message_id: saved.id,
+                    saved: true,
+                    model: self.model.clone(),
+                    end: Some(TurnEnd::Failed),
+                    error: Some(message),
+                    ..Default::default()
+                });
+            }
+        }
+        let _ = tx.send(TurnFrame::of("done", &done)).await;
     }
 
     /// The persist step: insert the reply as a new row, or append it to the
@@ -426,7 +552,14 @@ impl Turn {
 
     async fn persist_reply(&self, state: &AppState, r: Reply<'_>) -> Persisted {
         let nothing = r.text.is_empty() && r.reasoning.is_empty() && r.ir_messages.is_none();
-        if nothing && (r.stopped || r.failed || self.is_continue() || self.is_resume()) {
+        // A fresh reply that failed before anything came is kept, marked,
+        // so the thread says what happened ([`Turn::fail`]).
+        let failed_row =
+            r.end == Some(TurnEnd::Failed) && matches!(self.persist, Persist::Insert { .. });
+        if nothing
+            && !failed_row
+            && (r.stopped || r.failed || self.is_continue() || self.is_resume())
+        {
             // Nothing came: a stopped or failed reply is not an empty
             // bubble, and a continue that added nothing leaves its row as it
             // was (and still names it: `done` says `saved` for that row,
@@ -434,7 +567,7 @@ impl Turn {
             let id = match &self.persist {
                 Persist::Append { message_id, .. } => *message_id,
                 Persist::Resume(prior) => prior.message_id,
-                Persist::Insert => 0,
+                Persist::Insert { .. } => 0,
             };
             return Persisted { id, refused: false };
         }
@@ -475,9 +608,17 @@ impl Turn {
             voice: None,
             pending_approvals: r.pending.clone(),
             tool_files: r.tool_files,
+            end: r.end,
+            error: r.error,
+            error_code: r.error_code,
+            error_facts: r.error_facts,
+            under: match &self.persist {
+                Persist::Insert { under } => *under,
+                _ => None,
+            },
         };
         let res = match &self.persist {
-            Persist::Insert => {
+            Persist::Insert { .. } => {
                 self.repo
                     .save_reply(state, &proof, &self.caller, self.thread_id, &reply)
                     .await
@@ -814,7 +955,8 @@ async fn start_turn_inner(
     if matches!(
         mode,
         TurnMode::Fresh {
-            user_message_id: Some(_)
+            user_message_id: Some(_),
+            ..
         }
     ) && out.capacity() == 0
     {
@@ -830,7 +972,7 @@ async fn start_turn_inner(
         .is_device()
         .then(|| opts.caller.key_id())
         .flatten();
-    let out_of_reach = || err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+    let out_of_reach = || err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     // The reach was checked when the thread was read. Asked again before
     // the turn takes the thread, so a device whose level dropped since never
     // cancels the turn running there, the owner's perhaps (the branch
@@ -900,8 +1042,13 @@ async fn start_turn_inner(
     // reads (MCP Tasks design §3.1). A continue or a resumed turn extends
     // the last reply, which must stay last: what waits enters when it ends.
     // A send's entered before its message, and one that ended after the
-    // message waits for this turn's end.
-    if matches!(mode, TurnMode::Fresh { .. } | TurnMode::Answer) && !repo.is_temp() && !sent {
+    // message waits for this turn's end. A regenerate answers a message
+    // inside the conversation, not its end: what waits enters after its
+    // reply, when it ends.
+    if matches!(mode, TurnMode::Fresh { under: None, .. } | TurnMode::Answer)
+        && !repo.is_temp()
+        && !sent
+    {
         // Boxed, as every await this deep in a turn: its future stays off
         // the stack.
         Box::pin(super::chat_tasks::deliver::at_start(
@@ -909,16 +1056,35 @@ async fn start_turn_inner(
         ))
         .await;
     }
-    let mut history = repo.messages(state, thread.id).await.unwrap_or_default();
+    let mut history = match mode {
+        TurnMode::Fresh {
+            under: Some(under), ..
+        } => match super::chat::variants::answered_up_to(state, repo, thread.id, under).await {
+            Some(h) => h,
+            None => {
+                return Err(err_json(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Message not found in this conversation",
+                ))
+            }
+        },
+        _ => repo.messages(state, thread.id).await.unwrap_or_default(),
+    };
+    // What a delete must take to take this turn's history.
+    ticket.answers(history.last().map(|m| m.id));
 
     let (user_message_id, persist) = match mode {
-        TurnMode::Fresh { user_message_id } => (user_message_id, Persist::Insert),
+        TurnMode::Fresh {
+            user_message_id,
+            under,
+        } => (user_message_id, Persist::Insert { under }),
         // Asked again under the ticket: a turn that ended between the
         // route's check and this start may have answered the results.
         TurnMode::Answer if !super::chat_tasks::render::unanswered(&history) => {
             return Err(super::chat_tasks::nothing_to_answer());
         }
-        TurnMode::Answer => (None, Persist::Insert),
+        TurnMode::Answer => (None, Persist::Insert { under: None }),
         TurnMode::Resume { message_id } => match resume::prior(&history, message_id) {
             Some(prior) => (None, Persist::Resume(Box::new(prior))),
             None => return Err(resume::moved_on()),
@@ -956,11 +1122,14 @@ async fn start_turn_inner(
     // on the thread having an image. Drafts are excluded at the query, and an
     // image's bytes are skipped too when `vision` already says this model
     // cannot see it — that image is about to become a text placeholder.
-    let attachments = group_by_message(
+    let mut attachments = group_by_message(
         repo.sent_attachments(state, thread.id, caps.vision)
             .await
             .unwrap_or_default(),
     );
+    // Only the messages the turn sends: an answer kept aside, and what
+    // follows it, is not rendered for it.
+    attachments.retain(|mid, _| history.iter().any(|m| m.id == *mid));
 
     // The knowledge bases this turn uses: a retrieval to run before the
     // model is called (auto mode), or the `kb__*` tools (tool mode).
@@ -1547,6 +1716,11 @@ pub(in crate::web) fn build_messages(
     // Late MCP task results where they are stored, in chronological order
     // (MCP Tasks design §3.2).
     for m in history {
+        // A reply that failed before any answer came says so in the thread,
+        // and is no turn of the conversation the model is shown.
+        if m.is_failed() {
+            continue;
+        }
         if m.is_task_result() {
             msgs.extend_joined(super::chat_tasks::render::pair_of(m).unwrap_or_default());
             continue;

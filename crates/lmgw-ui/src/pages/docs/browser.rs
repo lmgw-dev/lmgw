@@ -7,9 +7,10 @@ use leptos::prelude::*;
 use lmgw_api_types::{ChunksResponse, CorpusView, DocumentRow, DocumentsResponse};
 
 use crate::fmt::grouped;
-use crate::widgets::{FilterBar, Modal, ModalSize, Side, SplitPane};
+use crate::widgets::{FilterBar, LoadError, Modal, ModalSize, Side, SplitPane};
 
 use super::use_docs;
+use crate::widgets::Loading;
 
 // ---------------------------------------------------------------------------
 
@@ -178,10 +179,18 @@ fn BrowserBody(c: CorpusView) -> impl IntoView {
                                 shown=shown
                                 total=total
                                 noun="docs"
+                                counts_known=Signal::derive(move || docs.with(|d| d.as_ref().is_some_and(|r| r.is_ok())))
                             />
                             {move || match (docs.get().is_none(), failed.get()) {
-                                (true, _) => view! { <div class="dim">"Loading…"</div> }.into_any(),
-                                (_, Some(e)) => view! { <div class="notice err">{e}</div> }.into_any(),
+                                (true, _) => view! { <Loading what="the document list"/> }.into_any(),
+                                (_, Some(e)) => view! {
+                                    <LoadError
+                                        what="the document list"
+                                        error=Signal::derive(move || Some(e.clone()))
+                                        retry=Callback::new(move |()| docs.refetch())
+                                    />
+                                }
+                                .into_any(),
                                 _ if total.get() == 0 => {
                                     view! { <div class="empty">"No documents yet."</div> }.into_any()
                                 }
@@ -288,7 +297,7 @@ fn ChunkList(doc: DocumentRow) -> impl IntoView {
             }}
         </div>
         {move || match chunks.get() {
-            None => view! { <div class="dim">"Loading…"</div> }.into_any(),
+            None => view! { <Loading what="the chunk list"/> }.into_any(),
             Some(Err(e)) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
             Some(Ok(c)) if c.chunks.is_empty() => {
                 view! { <div class="empty">"This document produced no chunks."</div> }.into_any()

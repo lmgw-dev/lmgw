@@ -52,7 +52,7 @@
   "js": "(() => { history.pushState(null, '', '/chat?t=' + localStorage.getItem('lmgw.streamReturn.tid')); dispatchEvent(new PopStateEvent('popstate')); return 'back to the thread'; })()"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.querySelector('.caret') && !!document.querySelector('.composer-send[aria-label=\"Stop\"]'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.classList.contains('streaming') && !!document.querySelector('.composer-send[aria-label=\"Stop\"]'); })()",
   "timeout": 5,
   "label": "back while the model reads its prompt: the reply shows as in flight (its bubble streaming, Stop)"
  },
@@ -61,7 +61,7 @@
   "label": "one question and one reply bubble, the reply with no words yet"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.querySelector('.caret') && l.querySelector('.md').textContent.includes('Echo: one'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.classList.contains('streaming') && l.querySelector('.md').textContent.includes('Echo: one'); })()",
   "timeout": 20,
   "label": "its tokens stream in live"
  },
@@ -75,12 +75,12 @@
   "js": "(() => { history.pushState(null, '', '/chat?t=' + localStorage.getItem('lmgw.streamReturn.tid')); dispatchEvent(new PopStateEvent('popstate')); return 'back to the thread'; })()"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.querySelector('.caret') && l.querySelector('.md').textContent.includes('Echo: one') && document.querySelectorAll('.chat-col .msg-assistant').length === 1; })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.classList.contains('streaming') && l.querySelector('.md').textContent.includes('Echo: one') && document.querySelectorAll('.chat-col .msg-assistant').length === 1; })()",
   "timeout": 5,
   "label": "left and back again mid-stream: still streaming, the words so far kept"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !l.querySelector('.caret') && !!l.dataset.mid && l.querySelector('.md').textContent.trim() === 'Echo: one two three four five six seven eight nine ten' && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !l.classList.contains('streaming') && !!l.dataset.mid && l.querySelector('.md').textContent.trim() === 'Echo: one two three four five six seven eight nine ten' && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
   "timeout": 60,
   "label": "the end lands in the same bubble, stored (its id), and Send is back"
  },
@@ -118,7 +118,7 @@
   "js": "(() => { history.pushState(null, '', '/chat?t=' + localStorage.getItem('lmgw.streamReturn.tid')); dispatchEvent(new PopStateEvent('popstate')); return 'back to the thread'; })()"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.querySelector('.caret') && !!document.querySelector('.composer-send[aria-label=\"Stop\"]'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !!l.classList.contains('streaming') && !!document.querySelector('.composer-send[aria-label=\"Stop\"]'); })()",
   "timeout": 5,
   "label": "back mid-Continue: the reply shows as in flight"
  },
@@ -127,7 +127,7 @@
   "label": "the continued reply once (one bubble, its id once), its text so far kept"
  },
  {
-  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !l.querySelector('.caret') && l.querySelector('.md').textContent.trim() === 'Echo: one two three four five six seven eight nine ten…and then some more words.' && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
+  "until": "(() => { const l = (() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; return a[a.length - 1] || null; })(); return !!l && !l.classList.contains('streaming') && l.querySelector('.md').textContent.trim() === 'Echo: one two three four five six seven eight nine ten…and then some more words.' && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
   "timeout": 60,
   "label": "the continuation lands in the same bubble"
  },

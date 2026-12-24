@@ -63,7 +63,7 @@ async fn a_class_edited_after_the_offer_writes_nothing_and_answers_the_new_list(
          list here is the switch as it is now: confirm it to switch."
     );
     let outdated = refused.outdated.as_ref().expect("what differs");
-    let field = "Settings → Runtimes → Chat → Extra podman run args";
+    let field = "Settings → Model containers → Chat → Extra podman run args";
     assert_eq!(outdated.withdrawn.len(), 1, "{outdated:#?}");
     assert_eq!(outdated.withdrawn[0].field, field);
     assert_eq!(outdated.withdrawn[0].from, a(&NVIDIA_ARGS));

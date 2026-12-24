@@ -1,0 +1,16 @@
+# SearXNG beside lmgw (../docker-compose.override.yml): what differs from SearXNG's own defaults.
+# The secret key is not here: the compose file hands it over as SEARXNG_SECRET.
+use_default_settings: true
+
+server:
+  # The bot limiter guards an instance strangers can reach, and needs a Valkey. This one has no
+  # published port and one client, lmgw's MCP bridge.
+  limiter: false
+  public_instance: false
+
+search:
+  # json is what the MCP bridge asks for (/search?format=json); SearXNG answers 403 without it.
+  # html stays for a look at the instance from the host: see the compose file.
+  formats:
+    - html
+    - json

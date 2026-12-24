@@ -592,7 +592,7 @@ async fn an_update_naming_a_failed_label_lists_it_again() {
         .await
         .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 
     // No `tools` in the update: nothing listed — the next event answers the
     // retrieve.

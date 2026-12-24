@@ -11,11 +11,16 @@ log=$1
 shift
 rm -f "$log.pid" "$log.exit" "$log.wait"
 : >"$log"
-"$@" >"$log" 2>&1 &
+# The command leads a process group of its own (setsid), so a signal to this script reaches all of
+# it: a TERM to the command's own pid alone left what it had started (build-slot.sh's flock and the
+# build under it, holding the slot) running.
+setsid "$@" >"$log" 2>&1 &
 pid=$!
 echo "$pid" >"$log.pid"
-# A signal to this script goes on to the command; the wait below then reports how it ended.
-trap 'kill -TERM "$pid" 2>/dev/null || true' TERM INT
+# A signal to this script goes on to the command's whole group; the wait below then reports how it ended.
+# HUP too: the command runs in a session of its own, so a closed terminal would leave it running with
+# no exit status written (a build holding its slot unseen).
+trap 'kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
 rc=0
 wait "$pid" || rc=$?
 while kill -0 "$pid" 2>/dev/null; do wait "$pid" || rc=$?; done

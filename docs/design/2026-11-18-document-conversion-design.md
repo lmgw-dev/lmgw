@@ -154,6 +154,8 @@ Verified in the tree at `0ad243e0`:
   them. The RPM is not post-processed.
 - D10. **The server image's tools** (was Q5): poppler-utils, tesseract (eng + deu by build arg) and
   ffmpeg-free. pandoc and LibreOffice not yet; a derived image is documented for them (§6.2).
+  **Amended 2026-12-07 (owner):** pandoc-cli and LibreOffice's Writer and Impress are in the image
+  too (§6.2).
 - D11. **docx equations** (was Q6): pandoc for the `docx+math` variant now; a native OMML→LaTeX
   reader later, after which pandoc leaves that row.
 - D12. **No install button in WP1** (was Q7): the page shows a copyable command. A button through
@@ -289,6 +291,7 @@ tool, every `Format` has a tier-0 row or a named "no reader yet" row).
 | slides with charts (pptx/odp) | LibreOffice → PDF → page images → vision | libreoffice + alias | slide text only, warning |
 | EPUB | native (zip + quick-xml, §5.2) | — | — |
 | e-mail (.eml) | native (`mail-parser`); attachments recurse through the table | — | — |
+| Outlook message (.msg) | native (`cfb`, §14 "Outlook .msg"); read as an e-mail, attachments recurse through the table | — | — |
 | RTF, LaTeX, reStructuredText, Org, DocBook, FB2, MediaWiki | pandoc | pandoc | "install pandoc to read RTF/LaTeX/…" |
 | audio (WAV/MP3/Ogg/FLAC/M4A/WebM) | ASR through the chosen audio alias | alias | "choose a speech-to-text model" |
 | video (MP4/QuickTime/Matroska) | ffmpeg → audio → ASR | ffmpeg + alias | "install ffmpeg to transcribe videos" |
@@ -413,8 +416,8 @@ install sizes from the Fedora 45 metadata.
 | Crate | Version, licence | Use | Note |
 |---|---|---|---|
 | zip + quick-xml | already linked | EPUB: `META-INF/container.xml` → OPF spine → XHTML through the HTML path | Own reader preferred over `epub` 2.1.6 (GPL-3.0-or-later) and `rbook` 0.7.13 (Apache-2.0, an option if the own reader grows) |
-| `mail-parser` | 1.0.1, Apache-2.0 OR MIT | .eml: headers, text/HTML body, attachments recursing through the table | Outlook .msg (CFB) is not yet |
-| `cfb` | 0.16.0, MIT, already in the lock (through `msi`; 0.7.3 through `infer`) | OLE2 subtype in `sniff` | reading .doc text natively is not yet |
+| `mail-parser` | 1.0.1, Apache-2.0 OR MIT | .eml: headers, text/HTML body, attachments recursing through the table | Outlook .msg is read through `cfb` (§14 "Outlook .msg") |
+| `cfb` | 0.16.0, MIT, already in the lock (through `msi`; 0.7.3 through `infer`); 0.17.0 since §14 "Outlook .msg" | OLE2 subtype in `sniff`; Outlook .msg in the reader (§14 "Outlook .msg") | reading .doc text natively is not yet |
 | `calamine` | 0.38.0, MIT | legacy .xls (BIFF) and .xlsb | lmgw's own xlsx/ods readers stay; calamine covers only what they do not |
 | `htmd` | 0.6.0, Apache-2.0 | HTML → markdown (tables, links) | `html2md` is GPL-3.0+, so not that one |
 | `dom_smoothie` | 0.19.0, MIT | readability (main-content extraction) for web pages | `readability` 0.3.0 has not been released since 2023-12 |
@@ -519,6 +522,12 @@ build argument (`TESSERACT_LANGS`) for an administrator who builds their own. pa
 LibreOffice (~500 MiB together) are not in the image yet. An administrator who needs them derives a
 layer (`FROM` the image, `dnf install`), and the settings page in the image says exactly that,
 instead of a `dnf` line that would not survive a container recreate.
+
+**Amended 2026-12-07 (owner):** the image also ships `pandoc-cli`, `libreoffice-writer` and
+`libreoffice-impress`, so RTF, text markups, Word equations and old `.doc`/`.ppt`
+files convert in the image as they do on a desktop. They add about 885 MiB (measured on Fedora 45 on
+top of the image's other packages, 2026-12-07; the ~500 MiB above was an estimate). The derived
+image stays what the settings page shows for an image built without one of them.
 
 ### 6.3 Windows and macOS
 
@@ -1053,7 +1062,9 @@ None of these is ruled out:
 - vector figures and charts as pictures before the layout model (WP8)
 - page images in the output (`include_page_images`)
 - engine-specific OCR settings (`ocr_custom_config`)
-- Outlook .msg
+- what Outlook items other than messages keep beside their text (an appointment's time and
+  place, a contact's numbers), and an opaquely signed or encrypted message (§14 "Outlook .msg")
+- ZIP archives of documents (markitdown reads them file by file, §14 "Outlook .msg")
 - native legacy .doc text
 - JATS/USPTO/XBRL XML
 - a "pages" billing unit
@@ -6264,3 +6275,127 @@ option for another; `--lmgw-field output=json` adds a second `output` field and 
 answered `invalid_option`, so no json pass was run (not yet; the script scores markdown against
 docling's markdown only). The `osd` row of ocr (J 0.7856) was not re-run. Model-backed options
 (layout model, picture description, page reading) were not measured, the GPU was idle.
+
+### Outlook .msg (2026-12-15)
+
+**Why.** Programs that move from docling to lmgw's adapter also need Outlook messages as Outlook
+writes them when a message is dragged out of it (`.msg`).
+Some run markitdown beside docling for that, whose `.msg` reading docling lacked.
+docling reads `.msg` itself by now (2.159.0: `InputFormat.EMAIL` is `eml` and `msg`, through
+python-oxmsg, projected onto RFC 822), so the adapter names the format as docling does.
+
+**Built.**
+- `sniff/more.rs`: an OLE2 file with a `/__properties_version1.0` stream is `msg`
+  (`application/vnd.ms-outlook`, kind `office`), where it was the named refusal
+  `SniffError::OutlookMessage`, which is gone. `Format::Msg` (wire `msg`) is read by
+  `email.native` beside `Format::Email`; the page's row is "E-mail (.eml, Outlook .msg)".
+  docling's `from_formats` name for both is `email`.
+- `crates/lmgw-doc-reader/src/msg.rs` (+ `props`, `rtf`, `embed`): `Op::Msg { budget }`
+  (`msg <budget>` on the command line, `WIRE_VERSION` 3) answers `Answer::Mail`, the answer an
+  `.eml` has, so `file/more.rs::email` reads both and nothing after the reader tells them apart.
+  The compound file is read through `cfb` 0.17.0 (of 2026-12-05), and the gateway's sniffer
+  moved to it from 0.16, so the two open the same files: 0.16 refused a compound file whose
+  allocation table has entries past the file's end ("FAT has 128 entries, but file has only 16
+  sectors"), which python-oxmsg's own `no-attachments.msg` is, and such a file was "legacy
+  Office" to the sniffer before the reader was asked; 0.17 cuts the table at the file's end
+  unless asked to be strict. `msi` 0.11.1 still links 0.16 for itself, so the lock holds both.
+  Text that is not Unicode is decoded through `codepage` 0.1.3 (already in the lock through
+  calamine).
+- Fields: the subject, From (`PidTagSentRepresenting*`, else `PidTagSender*`), To and Cc from the
+  recipient storages (else `PidTagDisplayTo`/`Cc`), the date from `PidTagClientSubmitTime` (else
+  `PidTagMessageDeliveryTime`) in UTC. An address is written only when it is an internet one
+  (`PidTagSmtpAddress`, `PidTag…SmtpAddress`, or an address with `@`): an Exchange directory path
+  is never written. Names and the subject are put on one line. Bcc and the transport headers
+  stay out, as for `.eml`.
+- Body: `PidTagBody`; else `PidTagHtml` (bytes in `PidTagInternetCodepage`, or a text
+  property); else `PidTagRtfCompressed`, unpacked ([MS-OXRTFCP], both of the format's own
+  examples are tests) and de-encapsulated ([MS-OXRTFEX]: `\fromhtml` gives the HTML back,
+  `\fromtext` the text; RTF of its own is read for its paragraphs). 8-bit text is decoded by
+  `PidTagMessageCodepage`, then `PidTagInternetCodepage`, then as UTF-8, then windows-1252.
+- Attachments: by value as bytes; a picture the body shows (`PidTagAttachmentHidden`,
+  `PidTagAttachFlags` 4, or its content id cited as `cid:` by the message's HTML: `PidTagHtml`
+  whichever body is read, the RTF's HTML when that is the body) is left out, as an `.eml`'s
+  inline picture is; an attached message (attach method 5) and an OLE object (method 6) are
+  storages, written out as a compound file of their own (`embed.rs`: version 3, the embedded
+  message's 24-byte properties header widened to the 32 of a file's own message, the outer
+  file's `__nameid_version1.0` copied beside it; the storage is walked level by level by the
+  file's own names, `MAX_COPY_DEPTH` 32 deep), so the gateway reads an attached message as a
+  `.msg` again, to `MAX_ATTACHMENT_DEPTH`; a link to a file elsewhere (no data) is named. A
+  clear-signed message (`IPM.Note.SMIME.MultipartSigned`) holds its content as one
+  `multipart/signed` attachment: mail-parser reads it, its attachments are the message's and
+  the signature is left out.
+- Chat attachments and knowledge bases take `.msg` through `own.rs` (they refused every OLE2
+  file but the three `own.rs` took).
+
+**Decisions.**
+- **One reader, one answer.** A `.msg` is an e-mail to every caller: the same heading, fields,
+  warnings, attachment recursion, output budget and deadline handling. Only `format` says `msg`.
+- **Text body first**, as for `.eml`. Every file of the samples below has one (Outlook writes
+  its own text rendering of an HTML message), so the HTML and RTF paths are the exception.
+- **The budget.** An `.eml`'s attachments are no larger than the file. A compound file's
+  directory can name the same sectors from many streams (cfb 0.17 reads them unless asked to be
+  strict; `bytes_the_directory_names_more_than_once_count_each_time` builds such a file), so a
+  `.msg`'s are not: the reader counts every byte it reads out of a stream and every byte of a
+  compound file it writes against `budget`, and gives back what a failed read took. The gateway
+  gives twice the file's size and 1 MiB, at most `MAX_UNCOMPRESSED_BYTES`
+  (`file/more.rs::msg_budget`): a message's streams are in the file once, an attached message
+  is copied once more, a signed message's attachments are held beside their part. The first
+  draft gave `MAX_UNCOMPRESSED_BYTES` as for an EPUB; the review showed what that costs: the
+  blobs are held in the gateway, outside the reader's limits, while the attachments are read,
+  and each attached message got the whole budget again, so a file of 1.2 MiB whose 1,024
+  attachments share one chain of 1 MiB could hold several GiB there (the review's reading of
+  the code; not run). With the bound a file
+  holds about twice itself at a level, as an `.eml` holds itself. An attachment past the
+  budget is named and left; the message's own text past it fails the file (`OverBudget`).
+  `MAX_ATTACHMENTS` 10,000, mail-parser's bound on an `.eml`'s parts. The RTF body is not
+  counted against it (a message that is mostly its RTF would not fit twice its size): it
+  unpacks to at most `MAX_RTF_BODY_BYTES` (256 MiB), and its groups keep a state of their own
+  `MAX_GROUP_DEPTH` (1,024) deep.
+- **Embedded messages as files, not as a path into the outer file.** Re-serializing costs one
+  copy per level and keeps the gateway's recursion unchanged (`read_at` sniffs the blob and
+  finds a `.msg`); a request that named a storage inside the outer file would have needed a
+  second way into the reader and the outer bytes at every level.
+- **No address but an internet one.** The legacy DN names the organisation's Exchange
+  structure and is not what Outlook shows.
+- Not yet: named properties (an appointment's start, end and place, `PSETID_Appointment`
+  through `__nameid_version1.0`), so an appointment, contact, task or journal entry is read for
+  its subject, people and text with a note; opaque S/MIME (`application/pkcs7-mime`), whose
+  `smime.p7m` reaches the gateway as an attachment it cannot read; the HTML body in place of
+  the text body where both exist (tables and links would survive; a choice for `.eml` and `.msg`
+  together); a compound file cfb cannot open (a message cut short) is still the "legacy Office"
+  refusal every unopenable OLE2 file gets, since nothing says what it was.
+- **cfb 0.17 for the files the sniffer already told apart.** It opens some damaged OLE2 files
+  0.16 refused whole (a table running past the file's end is cut there), so such a `.doc`,
+  `.ppt` or `.xls` is now named as what it is and fails in its reader, where it was "legacy
+  Office" before.
+
+**markitdown.** It is a library with a CLI and an MCP server and no HTTP route (its README
+declines one), so there is no route to answer in its place: a caller sends the file to lmgw's
+route. Its formats (0.1.10) against the table: PDF, docx, pptx, xlsx, xls, HTML, EPUB, text,
+pictures, audio and now `.msg` are read (its `.msg` converter gives From, To, subject and
+`PidTagBody`, no attachments); CSV, JSON, XML, `.ipynb` and RSS are text here, not tables or
+cells; ZIP archives (each file inside converted) are not read (§12); its address converters
+(YouTube, Wikipedia, Bing) have no counterpart. `docs/documents.md` "Coming from markitdown"
+has the table.
+
+**Measured (2026-12-15, debug build of the reader, run by hand as `lmgw-doc-reader msg
+1073741824 < file`).** 19 public `.msg` files, 6.2 MiB together, none kept in the repository:
+msg-extractor's `example-msg-files` (7), msg-parser-rs' `data` (5), python-oxmsg's
+`tests/test_files` (2) and docling's `tests/data/email/sources` (5); some name Outlook 15 or 16
+as their writer, one Aspose.Email. All 19 are read (one of them, python-oxmsg's
+`no-attachments.msg`, only since cfb 0.17); each takes at most 30 ms and 10 to 16 MiB (a 2 MiB
+file with two TIFF attachments: 10 ms, 15 MiB). Run again with the budget the gateway gives
+(twice the file and 1 MiB), all 19 answer the same, none with an attachment left out. Checked by eye against the files' streams:
+the subject, From, To, Cc and date of each; the 8-bit files (a code page 950 body, NUL-padded
+strings); the Exchange sender whose address is in `PidTagSenderSmtpAddress`, and one with no
+internet address, who is their name; `test-embedded.msg` (its attached message comes out as a
+2.0 MiB `.msg` that reads again, with its two attachments); `signed.msg` (the PDF inside the
+signed part, 185,517 bytes, no `smime.p7m`); `test_email_3.msg` (11 attachments, all pictures
+the body shows: none is listed); `attachment.msg` (a `.doc` listed, two pictures of the body
+not). The RTF path was run once on the 10 files that hold RTF (two more have an empty stream)
+although none needs it, every one having a text body: every stream unpacks to its declared
+length (the Aspose file declares 12 bytes more than it holds), nine encapsulate HTML and one
+text, and the first 300 characters of each one's markdown read as its text body does. Not
+measured: a message from a real Exchange mailbox, an appointment or a
+contact, an encrypted message, a release build.
+

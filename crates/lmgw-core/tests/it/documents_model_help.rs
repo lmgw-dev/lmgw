@@ -8,6 +8,7 @@
 //! a local model and the GPU hold `documents_model_hold.rs`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,18 +51,34 @@ pub(crate) struct Model {
     pub(crate) mock: MockServer,
     answers: Arc<Mutex<VecDeque<Canned>>>,
     pub(crate) arrivals: Arc<Mutex<Vec<Instant>>>,
+    /// The calls from this one on (by arrival, from 0) are held
+    /// ([`Self::hold_from`]).
+    held_from: Arc<AtomicUsize>,
 }
+
+/// How long a held call waits before it is answered: longer than any test
+/// runs, so it ends only when the gateway drops it.
+pub(crate) const HELD: Duration = Duration::from_secs(600);
 
 impl Model {
     pub(crate) async fn start(delay: Duration) -> Self {
         let mock = MockServer::start().await;
         let answers: Arc<Mutex<VecDeque<Canned>>> = Arc::default();
         let arrivals: Arc<Mutex<Vec<Instant>>> = Arc::default();
-        let (a, t) = (answers.clone(), arrivals.clone());
+        let held_from = Arc::new(AtomicUsize::new(usize::MAX));
+        let (a, t, h) = (answers.clone(), arrivals.clone(), held_from.clone());
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .respond_with(move |_: &Request| {
-                t.lock().unwrap().push(Instant::now());
+                let delay = {
+                    let mut t = t.lock().unwrap();
+                    t.push(Instant::now());
+                    if t.len() > h.load(Ordering::SeqCst) {
+                        HELD
+                    } else {
+                        delay
+                    }
+                };
                 let canned = a
                     .lock()
                     .unwrap()
@@ -98,7 +115,14 @@ impl Model {
             mock,
             answers,
             arrivals,
+            held_from,
         }
+    }
+
+    /// Hold every call from the `n`th on (counted by arrival from 0, the
+    /// calls so far included) until the gateway drops it ([`HELD`]).
+    pub(crate) fn hold_from(&self, n: usize) {
+        self.held_from.store(n, Ordering::SeqCst);
     }
 
     fn will(&self, canned: Canned) {

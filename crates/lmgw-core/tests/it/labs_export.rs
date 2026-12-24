@@ -150,7 +150,7 @@ async fn a_scope_with_artifacts_is_a_zip_whose_files_hash_to_their_rows() {
         "{cd}"
     );
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
-    let names: Vec<String> = zip.file_names().map(String::from).collect();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     let jsonl = format!("lmgw-lab-decision-{}.jsonl", today());
     assert!(names.contains(&jsonl), "{names:?}");
     assert_eq!(
@@ -213,7 +213,7 @@ async fn rows_sharing_a_file_share_its_path_in_the_zip_whatever_their_types() {
     let (status, ct, _, body) = export(&gw, "").await;
     assert_eq!((status, ct.as_str()), (200, "application/zip"));
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
-    let names: Vec<String> = zip.file_names().map(String::from).collect();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     let sha = lmgw_core::labs::artifacts::sha256_hex(&raw);
     let inside = format!("artifacts/{sha}.png");
     assert_eq!(names.len(), 2, "the JSONL and the one file: {names:?}");

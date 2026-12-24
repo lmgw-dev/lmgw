@@ -30,7 +30,7 @@ use lmgw_api_types::documents_lab::{DocumentsLabForm, CONVERT_ENDPOINT, DOCLING_
 use lmgw_api_types::lab_store::{LabGroupView, LabKind, LabPresetBody, LabPresetKind};
 use serde_json::json;
 
-use super::lab_frame::{Check, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt};
+use super::lab_frame::{on_reconnect, Check, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt};
 use super::lab_history::{ExportMenu, HistoryList, LabHistory};
 use super::lab_presets::PresetsMenu;
 use crate::fmt::fmt_bytes;
@@ -160,7 +160,7 @@ impl Lab {
     fn check(self) -> Check {
         let n = self.files.with(Vec::len);
         if n == 0 {
-            return Check::Needs("pick one or more files".into());
+            return Check::Needs("At least one file is needed".into());
         }
         let settings = match self.opts.settings() {
             Ok(s) => s,
@@ -193,7 +193,7 @@ impl Lab {
         let settings = match untrack(|| self.opts.settings()) {
             Ok(s) => s,
             Err(e) => {
-                self.toasts.err(e);
+                self.toasts.err(super::lab_frame::sentence(&e));
                 return;
             }
         };
@@ -210,7 +210,7 @@ impl Lab {
         let data = match kept::build_upload(&settings, &files) {
             Ok(d) => d,
             Err(e) => {
-                self.toasts.err(e);
+                self.toasts.err(super::lab_frame::sentence(&e));
                 return;
             }
         };
@@ -234,7 +234,7 @@ impl Lab {
                     self.take_notes(id);
                 }
                 Err(e) if kept::is_abort(&e) => {}
-                Err(e) => self.toasts.err(e),
+                Err(e) => self.toasts.err_for("Keeping the run", e),
             }
             self.history.refresh_usage();
             self.live.set(None);
@@ -260,11 +260,11 @@ impl Lab {
     /// The same files and options as a new group.
     fn run_again(self, g: &LabGroupView) {
         if self.running.get_untracked() {
-            self.toasts.err("a run is out: wait for it, or stop it");
+            self.toasts.err("A run is out: wait for it, or stop it");
             return;
         }
         let Ok(form) = serde_json::from_value::<DocumentsLabForm>(g.form.clone()) else {
-            self.toasts.err("this run's form does not read");
+            self.toasts.err("This run's form does not read");
             return;
         };
         let Ok(data) = web_sys::FormData::new() else {
@@ -284,9 +284,7 @@ impl Lab {
                     self.caps.set(Some(c));
                     self.caps_err.set(None);
                 }
-                Err(e) => self.caps_err.set(Some(format!(
-                    "What this computer converts did not load: {e}"
-                ))),
+                Err(e) => self.caps_err.set(Some(e.to_string())),
             }
         });
     }
@@ -314,6 +312,7 @@ pub fn DocumentsLab() -> impl IntoView {
         scope,
     };
     lab.load_caps();
+    on_reconnect(move || lab.load_caps());
     on_cleanup(move || {
         lab.aborter
             .try_with_value(|a| a.as_ref().map(web_sys::AbortController::abort));
@@ -360,6 +359,8 @@ pub fn DocumentsLab() -> impl IntoView {
         ]
     });
 
+    // Picked files: "Sign in again" keeps the page.
+    crate::session::use_unsaved_input(Signal::derive(move || !lab.files.with(Vec::is_empty)));
     view! {
         <LabFrame
             title="Documents lab"
@@ -425,12 +426,14 @@ pub fn DocumentsLab() -> impl IntoView {
             }
             results=move || view! { <HistoryList history=lab.history card=card/> }
             results_n=Signal::derive(move || lab.history.total.get() as usize)
+            results_read=lab.history.read()
             check=check
             run_label=Signal::derive(|| "Convert".to_string())
             running=lab.running
             on_run=Callback::new(move |()| lab.run())
             on_stop=Callback::new(move |()| lab.stop())
             on_clear=Callback::new(move |()| lab.history.clear())
+            clear=lab.history.clearing
             view=lab.view
             kept=Signal::derive(move || lab.history.usage.get())
             results_tools=move || view! { <ExportMenu history=lab.history models=filter_models/> }

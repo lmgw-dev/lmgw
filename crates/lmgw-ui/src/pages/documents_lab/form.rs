@@ -204,7 +204,13 @@ pub(super) fn sniff(head: &[u8], name: &str) -> String {
         return "JPEG picture".into();
     }
     if head.starts_with(b"\xD0\xCF\x11\xE0") {
-        return "old Office file".into();
+        // Outlook's messages and the old Office files are one container.
+        return if ext == "msg" {
+            "Outlook message"
+        } else {
+            "old Office file"
+        }
+        .into();
     }
     if std::str::from_utf8(head).is_ok() || head.is_empty() {
         return match ext {
@@ -224,6 +230,7 @@ pub(super) fn kind_of_mime(mime: &str, name: &str) -> String {
         "application/pdf" => "PDF".into(),
         "image/png" => "PNG picture".into(),
         "image/jpeg" => "JPEG picture".into(),
+        "application/vnd.ms-outlook" => "Outlook message".into(),
         m if m.starts_with("text/") => sniff(b"", name),
         m if m.contains("officedocument") || m.contains("opendocument") => {
             sniff(b"PK\x03\x04", name)
@@ -479,7 +486,7 @@ pub(super) fn FormView(lab: Lab) -> impl IntoView {
             />
             <EntryRow title="Smallest picture" sub="Its least share of the page's area" value=o.picture_min_area wire="picture_min_area"/>
             <EntryRow title="Picture scale" sub="PDF pictures are cut out at 72 dots per inch times this" value=o.images_scale wire="images_scale"/>
-            <SwitchRow title="Describe pictures" sub="One short description per picture, by the model chosen under Settings › Documents" value=o.describe_pictures wire="describe_pictures"/>
+            <SwitchRow title="Describe pictures" sub="One short description per picture, by the model chosen under Settings → Document conversion" value=o.describe_pictures wire="describe_pictures"/>
             <EntryRow title="Description prompt" value=o.picture_prompt placeholder="lmgw's default prompt" wire="picture_prompt"/>
             {notes_for(lab, &["pictures", "picture_min_area", "images_scale", "describe_pictures", "picture_prompt"])}
         </PrefGroup>
@@ -509,6 +516,13 @@ mod tests {
         assert_eq!(sniff(b"# hello", "a.md"), "Markdown");
         assert_eq!(sniff(&[0xFF, 0xFE, 0x00, 0xD8], "a.txt"), "unknown");
         assert_eq!(kind_of_mime("application/pdf", "x"), "PDF");
+        let ole2 = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+        assert_eq!(sniff(ole2, "Re: the plan.MSG"), "Outlook message");
+        assert_eq!(sniff(ole2, "report.doc"), "old Office file");
+        assert_eq!(
+            kind_of_mime("application/vnd.ms-outlook", "x.msg"),
+            "Outlook message"
+        );
     }
 
     #[test]

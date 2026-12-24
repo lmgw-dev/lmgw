@@ -33,8 +33,9 @@ pub(super) use goes::{back_to, new_chat_goes, new_chat_label, NewChatIn};
 use lmgw_api_types::chat::{Ack, Thread};
 use lmgw_api_types::chat_folders::{CurrentThread, FolderOngoing, FolderPatched};
 use lmgw_ui_kit::scope::Scope;
+use lmgw_ui_kit::widgets::err_line;
 use lmgw_ui_kit::widgets::{
-    use_toasts, ConfirmButton, Ico, Icon, MenuItem, Modal, ModalFooter, ModelPicker, RowMenu,
+    use_toasts, Busy, ConfirmButton, Ico, Icon, MenuItem, Modal, ModalFooter, ModelPicker, RowMenu,
     Toasts,
 };
 use ongoing::{ApplyToCurrent, OngoingDraft, OngoingFields};
@@ -104,16 +105,13 @@ pub(super) struct FolderRow {
 }
 
 impl FolderRow {
+    /// What makes it a different head: only its folder. Its name, count,
+    /// fold, ongoing mark and hidden mark are read into the head as they
+    /// change, so folding it, a rename, a conversation filed into it
+    /// elsewhere or a Folder settings save leaves the head (its focus, its
+    /// open menu) alone.
     pub(super) fn key(&self) -> String {
-        format!(
-            "f:{}:{}:{}:{}:{}:{}",
-            self.info.id,
-            self.info.name,
-            self.shown,
-            self.collapsed,
-            self.info.ongoing.is_some(),
-            self.info.devices_hidden
-        )
+        format!("f:{}", self.info.id)
     }
 }
 
@@ -277,7 +275,7 @@ fn collapsed_set(stored: &str) -> HashSet<i64> {
 
 /// What an ongoing folder's "New conversation" says when the server kept
 /// the current thread, which had no message yet.
-pub(super) const CONTINUING: &str = "the current conversation has no message yet: continuing it";
+pub(super) const CONTINUING: &str = "The current conversation has no message yet: continuing it";
 
 /// An ongoing folder's "New conversation", as the server answers it: the
 /// thread to open, and whether it rolled over (a new current thread) or
@@ -295,8 +293,8 @@ pub(super) async fn start_conversation(
     // A thread's id is never 0 (a stored one is positive, a temporary one
     // negative): 0 is what a thread read without its id holds.
     if current.thread.row.id == 0 {
-        return Err(lmgw_ui_kit::http::Error::Transport(
-            "the folder's current thread came back without an id".into(),
+        return Err(lmgw_ui_kit::http::Error::Client(
+            "The folder's current conversation came back without an id".into(),
         ));
     }
     Ok((current.thread.row.id, current.rolled_over))
@@ -325,8 +323,14 @@ pub(super) struct FolderEnv {
     renaming: RwSignal<Option<i64>>,
     settings_of: RwSignal<Option<i64>>,
     settings_open: RwSignal<bool>,
+    /// Why the folder settings dialog's action failed, said in the dialog.
+    settings_err: RwSignal<Option<String>>,
     delete_of: RwSignal<Option<i64>>,
     delete_open: RwSignal<bool>,
+    /// The folder's delete is on its way, and why it failed: said in its
+    /// dialog.
+    delete_busy: RwSignal<bool>,
+    delete_err: RwSignal<Option<String>>,
     move_of: RwSignal<Option<i64>>,
     move_open: RwSignal<bool>,
     scope: Scope,
@@ -367,8 +371,11 @@ impl FolderEnv {
             renaming: RwSignal::new(None),
             settings_of: RwSignal::new(None),
             settings_open: RwSignal::new(false),
+            settings_err: RwSignal::new(None),
             delete_of: RwSignal::new(None),
             delete_open: RwSignal::new(false),
+            delete_busy: RwSignal::new(false),
+            delete_err: RwSignal::new(None),
             move_of: RwSignal::new(None),
             move_open: RwSignal::new(false),
             scope,
@@ -381,6 +388,11 @@ impl FolderEnv {
             deleting,
             http: lmgw_ui_kit::http::use_http(),
         }
+    }
+
+    /// A folder's name is being edited in place (tracked).
+    pub(super) fn renaming_any(&self) -> bool {
+        self.renaming.with(Option::is_some)
     }
 
     /// The collapsed folders (tracked).
@@ -439,7 +451,7 @@ impl FolderEnv {
                     env.refresh.run(());
                     env.renaming.set(Some(f.id));
                 }
-                Err(e) => env.toasts.err(format!("creating the folder failed: {e}")),
+                Err(e) => env.toasts.err_for("Creating the folder", e),
             }
         });
     }
@@ -462,13 +474,13 @@ impl FolderEnv {
                     // Opened unless the owner did something meanwhile
                     // (review CF-4).
                     if env.opener.follow(since, id) && !rolled_over {
-                        env.toasts.ok(CONTINUING);
+                        env.toasts.ok_for("Starting a new conversation", CONTINUING);
                     }
                 }
                 Err(e) => {
                     let back = env.opener.failed(since);
                     env.toasts
-                        .err(format!("starting a new conversation failed: {e}{back}"));
+                        .err_for("Starting a new conversation", format!("{e}{back}"));
                 }
             }
         });
@@ -490,8 +502,10 @@ impl FolderEnv {
                 }
                 Err(e) => {
                     let back = env.opener.failed(since);
-                    env.toasts
-                        .err(format!("starting a chat in the folder failed: {e}{back}"));
+                    env.toasts.err_for(
+                        "Starting a conversation in the folder",
+                        format!("{e}{back}"),
+                    );
                 }
             }
         });
@@ -514,8 +528,12 @@ impl FolderEnv {
                 )
                 .await
             {
-                Ok(_) => env.refresh.run(()),
-                Err(e) => env.toasts.err(format!("renaming the folder failed: {e}")),
+                Ok(_) => {
+                    // In place of a failure of an earlier try.
+                    env.toasts.ok_for("Renaming the folder", "Folder renamed");
+                    env.refresh.run(());
+                }
+                Err(e) => env.toasts.err_for("Renaming the folder", e),
             }
         });
     }
@@ -540,16 +558,17 @@ impl FolderEnv {
                     });
                     env.refresh.run(());
                 }
-                Err(e) => env
-                    .toasts
-                    .err(format!("moving the conversation failed: {e}")),
+                Err(e) => env.toasts.err_for("Moving the conversation", e),
             }
         });
     }
 
     fn delete(&self, id: i64, delete_threads: bool) {
         let env = *self;
-        self.delete_open.set(false);
+        if self.delete_busy.get_untracked() {
+            return;
+        }
+        self.delete_busy.set(true);
         let open_here = self
             .current
             .with_untracked(|c| c.as_ref().is_some_and(|t| t.folder_id == Some(id)));
@@ -572,7 +591,9 @@ impl FolderEnv {
                 .await
             {
                 Ok(_) => {
-                    env.toasts.ok("folder deleted");
+                    env.delete_busy.try_set(false);
+                    env.delete_open.try_set(false);
+                    env.toasts.ok_for("Deleting the folder", "Folder deleted");
                     // The open chat went with it, the page's own delete as
                     // marked above: it falls through to another one (the
                     // server already lost it). One the folder kept stays
@@ -594,7 +615,9 @@ impl FolderEnv {
                     if own.is_some() {
                         env.deleting.try_set_value(None);
                     }
-                    env.toasts.err(format!("deleting the folder failed: {e}"));
+                    env.delete_busy.try_set(false);
+                    env.delete_err
+                        .try_set(Some(err_line("Deleting the folder", e)));
                 }
             }
         });
@@ -609,36 +632,49 @@ impl FolderEnv {
 /// A folder's header in the list: collapse toggle, name (or its rename box),
 /// count, menu; also a drop target for a dragged thread.
 #[component]
-pub(super) fn FolderHeader(row: FolderRow, env: FolderEnv) -> impl IntoView {
+pub(super) fn FolderHeader(
+    /// The head as the list has it now; its id does not change (it is its
+    /// key, `FolderRow::key`).
+    row: Memo<FolderRow>,
+    env: FolderEnv,
+    /// Its `tabindex`: the list is one Tab stop (`chat::list`).
+    #[prop(into)]
+    tabindex: Signal<&'static str>,
+) -> impl IntoView {
     let saver = super::chat_bytes::Saver::new();
-    let id = row.info.id;
-    let name = row.info.name.clone();
-    let collapsed = row.collapsed;
+    let first = row.get_untracked();
+    let id = first.info.id;
+    let name = Memo::new(move |_| row.with(|r| r.info.name.clone()));
+    let collapsed = Memo::new(move |_| row.with(|r| r.collapsed));
+    let shown = Memo::new(move |_| row.with(|r| r.shown));
     let over = RwSignal::new(false);
     let renaming = Memo::new(move |_| env.renaming.get() == Some(id));
-    let ongoing = row.info.ongoing.is_some();
-    let devices_hidden = row.info.devices_hidden;
+    let ongoing = Memo::new(move |_| row.with(|r| r.info.ongoing.is_some()));
+    let devices_hidden = Memo::new(move |_| row.with(|r| r.info.devices_hidden));
     let menu = Signal::derive(move || {
         let mut items = vec![
-            if ongoing {
+            if ongoing.get() {
                 MenuItem::new("New conversation", move || env.new_conversation(id))
             } else {
-                MenuItem::new("New chat here", move || env.new_chat_in(id))
+                MenuItem::new("New conversation here", move || env.new_chat_in(id))
             },
             MenuItem::new("Rename", move || env.renaming.set(Some(id))),
             MenuItem::new("Folder settings", move || env.open_settings(id)),
         ];
-        if devices_hidden {
+        if devices_hidden.get() {
             items.push(
                 MenuItem::new("Show to devices again…", move || env.open_settings(id))
                     .title("in the folder settings, which say what devices will then see"),
             );
         }
         items.extend(super::chat_export::folder_items(saver, id));
-        items.push(MenuItem::new("Delete…", move || {
-            env.delete_of.set(Some(id));
-            env.delete_open.set(true);
-        }));
+        items.push(
+            MenuItem::new("Delete…", move || {
+                env.delete_of.set(Some(id));
+                env.delete_open.set(true);
+            })
+            .destructive(),
+        );
         items
     });
     let rename_box: NodeRef<leptos::html::Input> = NodeRef::new();
@@ -653,27 +689,12 @@ pub(super) fn FolderHeader(row: FolderRow, env: FolderEnv) -> impl IntoView {
     // Enter or blur commits, Esc cancels — and only one of them counts:
     // taking the box away fires a blur of its own.
     let finished = StoredValue::new(false);
+    // The header folds the folder; its menu is a sibling, not inside it, so
+    // the header's name is the folder's alone. A thread dropped on either
+    // lands in the folder.
     view! {
         <div
-            class="thread-folder"
-            class:ongoing=ongoing
-            class:drop-over=move || over.get()
-            role="button"
-            tabindex="0"
-            aria-expanded=(!collapsed).to_string()
-            data-folder-id=id
-            title=if collapsed { "Expand" } else { "Collapse" }
-            on:click=move |_| {
-                if !renaming.get_untracked() {
-                    env.toggle(id);
-                }
-            }
-            on:keydown=move |ev| {
-                if (ev.key() == "Enter" || ev.key() == " ") && ev.target() == ev.current_target() {
-                    ev.prevent_default();
-                    env.toggle(id);
-                }
-            }
+            class="thread-item folder-item"
             on:dragover=move |ev| {
                 if env.dragged.get_untracked().is_some() {
                     ev.prevent_default();
@@ -690,75 +711,100 @@ pub(super) fn FolderHeader(row: FolderRow, env: FolderEnv) -> impl IntoView {
                 }
             }
         >
-            <span class="folder-chev" class:collapsed=collapsed aria-hidden="true">
-                <Icon ico=Ico::Down/>
-            </span>
-            <Show
-                when=move || renaming.get()
-                fallback={
-                    let name = name.clone();
-                    move || view! { <span class="folder-name">{name.clone()}</span> }
+            <div
+                class="thread-folder"
+                class:ongoing=move || ongoing.get()
+                class:drop-over=move || over.get()
+                role="button"
+                tabindex=move || tabindex.get()
+                aria-expanded=move || (!collapsed.get()).to_string()
+                data-folder-id=id
+                title=move || if collapsed.get() { "Expand" } else { "Collapse" }
+                on:click=move |_| {
+                    if !renaming.get_untracked() {
+                        env.toggle(id);
+                    }
+                }
+                on:keydown=move |ev| {
+                    if (ev.key() == "Enter" || ev.key() == " ") && ev.target() == ev.current_target() {
+                        ev.prevent_default();
+                        env.toggle(id);
+                    }
                 }
             >
-                {
-                    finished.set_value(false);
-                    let start = name.clone();
-                    view! {
-                        <input
-                            class="input sm folder-rename"
-                            node_ref=rename_box
-                            value=start
-                            aria-label="Folder name"
-                            on:click=|ev| ev.stop_propagation()
-                            on:keydown=move |ev| {
-                                ev.stop_propagation();
-                                match ev.key().as_str() {
-                                    "Enter" => {
+                <span class="folder-chev" class:collapsed=move || collapsed.get() aria-hidden="true">
+                    <Icon ico=Ico::Down/>
+                </span>
+                <Show
+                    when=move || renaming.get()
+                    fallback=move || view! { <span class="folder-name">{move || name.get()}</span> }
+                >
+                    {
+                        finished.set_value(false);
+                        let start = name.get_untracked();
+                        view! {
+                            <input
+                                class="input sm folder-rename"
+                                node_ref=rename_box
+                                value=start
+                                aria-label="Folder name"
+                                on:click=|ev| ev.stop_propagation()
+                                on:keydown=move |ev| {
+                                    ev.stop_propagation();
+                                    match ev.key().as_str() {
+                                        "Enter" => {
+                                            finished.set_value(true);
+                                            env.rename(id, event_target_value(&ev));
+                                        }
+                                        "Escape" => {
+                                            finished.set_value(true);
+                                            env.renaming.set(None);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                on:blur=move |ev| {
+                                    if !finished.get_value() {
                                         finished.set_value(true);
                                         env.rename(id, event_target_value(&ev));
                                     }
-                                    "Escape" => {
-                                        finished.set_value(true);
-                                        env.renaming.set(None);
-                                    }
-                                    _ => {}
                                 }
-                            }
-                            on:blur=move |ev| {
-                                if !finished.get_value() {
-                                    finished.set_value(true);
-                                    env.rename(id, event_target_value(&ev));
-                                }
-                            }
-                        />
+                            />
+                        }
                     }
-                }
-            </Show>
-            <span class="count">{row.shown}</span>
-            {ongoing
-                .then(|| {
-                    view! {
-                        <span
-                            class="folder-ongoing"
-                            title="One ongoing conversation: every client continues in its current thread, marked below"
-                        >
-                            "ongoing"
-                        </span>
-                    }
-                })}
-            {devices_hidden
-                .then(|| {
-                    view! {
-                        <span
-                            class="folder-hidden"
-                            title="hidden from devices (a device deleted it): it stays here for the chats that device could not see; Folder settings shows it to devices again"
-                        >
-                            "hidden from devices"
-                        </span>
-                    }
-                })}
-            <span class="thread-row-menu" on:click=|ev| ev.stop_propagation()>
-                <RowMenu items=menu title="Folder actions"/>
+                </Show>
+                <span class="count">{move || shown.get()}</span>
+                {move || {
+                    ongoing
+                        .get()
+                        .then(|| {
+                        view! {
+                            <span
+                                class="folder-ongoing"
+                                title="Ongoing chat: every client continues in its current conversation, marked below"
+                            >
+                                "Ongoing"
+                            </span>
+                        }
+                    })
+                }}
+                {move || {
+                    devices_hidden
+                        .get()
+                        .then(|| {
+                        view! {
+                            <span
+                                class="folder-hidden"
+                                title="Hidden from devices (a device deleted it): it stays here for the conversations that device could not see; Folder settings shows it to devices again"
+                            >
+                                "Hidden from devices"
+                            </span>
+                        }
+                    })
+                }}
+            </div>
+            <span class="thread-row-menu">
+                <RowMenu items=menu title="Folder actions" for_name=move || name.get()/>
             </span>
         </div>
     }
@@ -799,7 +845,7 @@ pub(super) fn NoFolderZone(env: FolderEnv) -> impl IntoView {
 #[component]
 pub(super) fn FolderDialogs(env: FolderEnv) -> impl IntoView {
     view! {
-        <Modal open=env.settings_open title="Folder settings" guard=true>
+        <Modal open=env.settings_open title="Folder settings" guard=true error=env.settings_err>
             <Show when=move || env.settings_open.get()>
                 {move || {
                     env.settings_of
@@ -809,7 +855,7 @@ pub(super) fn FolderDialogs(env: FolderEnv) -> impl IntoView {
                 }}
             </Show>
         </Modal>
-        <Modal open=env.delete_open title="Delete folder">
+        <Modal open=env.delete_open title="Delete folder" error=env.delete_err>
             <Show when=move || env.delete_open.get()>
                 {move || {
                     env.delete_of
@@ -828,6 +874,10 @@ pub(super) fn FolderDialogs(env: FolderEnv) -> impl IntoView {
         </Modal>
     }
 }
+
+/// What the folder settings dialog's toasts and errors are about.
+const SAVING: &str = "Saving the folder";
+const SHOWING: &str = "Showing the folder to devices";
 
 /// Name + the thread settings' fields. What is set here is what a new chat
 /// in the folder starts with; chats already in it are not touched.
@@ -851,7 +901,10 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
     let ongoing = OngoingDraft::of(&folder);
     let has_current = folder.current_thread().is_some();
     let busy = RwSignal::new(false);
+    let saving = Busy::new(busy);
     let toasts = env.toasts;
+    let name_id = lmgw_ui_kit::widgets::field_ctx::unique_id("folder-name");
+    let name_for = name_id.clone();
     // Review W6-11: the self-admin toolset gained in a folder's defaults
     // takes the folder out of a paired device's reach — any folder, not
     // only an ongoing one (review F-17) — said before Save, as the thread
@@ -862,17 +915,18 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
             .with(|p| p.iter().any(|m| m.server_label.trim() == SELF_ADMIN_LABEL))
             && !seeded_body.with_value(attaches_self_admin)
     };
+    let failed = move |line: String| env.settings_err.set(Some(line));
     let save = move |_| {
         let patch = match draft_patch(&draft) {
             Ok(p) => p,
-            Err(e) => return toasts.err(e),
+            Err(e) => return failed(err_line(SAVING, e)),
         };
         let n = name.get_untracked().trim().to_string();
         if n.is_empty() {
-            return toasts.err("a folder needs a name");
+            return failed("A folder needs a name".to_string());
         }
         if ongoing.on.get_untracked() && model.get_untracked().trim().is_empty() {
-            return toasts.err("an ongoing conversation needs a model: pick one");
+            return failed("An ongoing chat needs a model: pick one".to_string());
         }
         // Only what the form changed (reviews W5-17, W6-10).
         let mut body = json!({});
@@ -886,7 +940,7 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
         }
         match ongoing.body() {
             Ok(m) => body.as_object_mut().expect("an object").extend(m),
-            Err(e) => return toasts.err(e),
+            Err(e) => return failed(err_line(SAVING, e)),
         }
         busy.set(true);
         env.scope.spawn(async move {
@@ -898,21 +952,29 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
                 Ok(v) => {
                     env.settings_open.set(false);
                     match v.applied {
-                        Some(a) => toasts.ok(format!(
-                            "folder settings saved, and applied to the current thread ({})",
-                            a.fields.join(", ")
-                        )),
-                        None => toasts.ok("folder settings saved"),
+                        Some(a) => toasts.ok_for(
+                            SAVING,
+                            format!(
+                                "Folder settings saved, and applied to the current conversation ({})",
+                                a.fields.join(", ")
+                            ),
+                        ),
+                        None => toasts.ok_for(SAVING, "Folder settings saved"),
                     }
                     env.refresh.run(());
                 }
-                Err(e) => toasts.err(format!("saving the folder failed: {e}")),
+                Err(e) => {
+                    env.settings_err.try_set(Some(err_line(SAVING, e)));
+                }
             }
             busy.try_set(false);
         });
     };
     // Review F-7: a folder a device's delete hid from devices, and the way
-    // back, saying what devices will then see.
+    // back, saying what devices will then see. Shown again, the notice goes
+    // and the dialog stays open on its form (the name field takes the focus,
+    // as it does at the open): what is typed in it is not saved yet.
+    let hidden = RwSignal::new(folder.devices_hidden);
     let hidden_notice = folder.devices_hidden.then(|| {
         let total = folder.threads_active + folder.threads_archived;
         let fname = folder.name.clone();
@@ -926,49 +988,57 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
                     .await
                 {
                     Ok(_) => {
-                        env.settings_open.set(false);
-                        toasts.ok("the folder is shown to devices again");
+                        hidden.try_set(false);
+                        toasts.ok_for(SHOWING, "The folder is shown to devices again");
                         env.refresh.run(());
                     }
-                    Err(e) => toasts.err(format!("showing the folder to devices failed: {e}")),
+                    Err(e) => {
+                        env.settings_err.try_set(Some(err_line(SHOWING, e)));
+                    }
                 }
                 busy.try_set(false);
             });
         };
         view! {
-            <div class="notice warn folder-devices-hidden">
-                <p>
-                    <b>"Hidden from devices (a device deleted it)."</b>
-                    " A device deleted this folder while it held chats that device could not see, \
-                     so it stays here for them. Paired devices do not see the folder. A device \
-                     allowed lmgw's admin tools still sees the chats in it that use those tools, \
-                     in no folder; Admin Chat stays hidden from every device."
-                </p>
-                <p>
-                    {format!(
-                        "Shown to devices again, '{fname}' comes back to every paired device as a \
-                         new folder, with the chats in it each device may see ({total} in all \
-                         here): never Admin Chat, and the chats with the self-admin tools only \
-                         for a device allowed lmgw's admin tools.",
-                    )}
-                </p>
-                <ConfirmButton
-                    label="Show to devices again"
-                    confirm="Show it to devices?"
-                    class="btn"
-                    disabled=Signal::derive(move || busy.get())
-                    on_confirm=Callback::new(show)
-                />
-            </div>
+            <Show when=move || hidden.get()>
+                <div class="notice warn folder-devices-hidden">
+                    <p>
+                        <b>"Hidden from devices (a device deleted it)."</b>
+                        " A device deleted this folder while it held conversations that device could not see, \
+                         so it stays here for them. Paired devices do not see the folder. A device \
+                         allowed lmgw's admin tools still sees the conversations in it that use those tools, \
+                         in no folder; admin conversations stay hidden from every device."
+                    </p>
+                    <p>
+                        {format!(
+                            "Shown to devices again, '{fname}' comes back to every paired device as a \
+                             new folder, with the conversations in it each device may see ({total} in all \
+                             here): never an admin conversation, and the conversations with the self-admin tools only \
+                             for a device allowed lmgw's admin tools.",
+                        )}
+                    </p>
+                    <ConfirmButton
+                        label="Show to devices again"
+                        confirm="Show it to devices?"
+                        class="btn"
+                        disabled=Signal::derive(move || busy.get())
+                        on_confirm=Callback::new(show)
+                    />
+                </div>
+            </Show>
         }
     });
     view! {
         <div class="chat-settings density-dense folder-settings">
             {hidden_notice}
-            <div class="field">
-                <label>"Name"</label>
+            <div class="field" data-field="name">
+                <label for=name_for>"Name"</label>
+                // The form's first field, also below the hidden-from-devices
+                // notice, whose button comes first.
                 <input
+                    id=name_id
                     class="input"
+                    data-autofocus
                     prop:value=move || name.get()
                     on:input=move |ev| name.set(event_target_value(&ev))
                 />
@@ -977,9 +1047,9 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
             <p class="dim">
                 {move || {
                     if ongoing.on.get() {
-                        "New chats in this folder start with these settings. The current thread takes what you change here unless you untick it below; the folder's other chats keep theirs."
+                        "New conversations in this folder start with these settings. The current conversation takes what you change here unless you untick it below; the folder's other conversations keep theirs."
                     } else {
-                        "New chats in this folder start with these settings. Chats already in it keep theirs."
+                        "New conversations in this folder start with these settings. Conversations already in it keep theirs."
                     }
                 }}
             </p>
@@ -987,7 +1057,7 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
                 <label>
                     {move || {
                         if ongoing.on.get() {
-                            "Model — required for an ongoing conversation"
+                            "Model — required for an ongoing chat"
                         } else {
                             "Model"
                         }
@@ -997,7 +1067,7 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
                     value=model
                     tasks=&["chat"]
                     recent_key="chat"
-                    empty_label="the model picked when starting a chat".to_string()
+                    empty_label="the model picked when starting a conversation".to_string()
                 />
             </div>
             <SettingsFields
@@ -1010,12 +1080,12 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
             <Show when=gains_self_admin>
                 <div class="notice warn">
                     "With the self-admin tools in its defaults, paired devices can no longer \
-                     reach this folder: it leaves their lists, and new chats here start with \
+                     reach this folder: it leaves their lists, and new conversations here start with \
                      the self-admin tools. "
                     <Show when=move || ongoing.on.get()>
-                        "A client asking for this conversation's current thread is told there \
-                         is no such folder, and with the change applied to the current thread, \
-                         that thread leaves their reach too. "
+                        "A client asking for this chat's current conversation is told there \
+                         is no such folder, and with the change applied to the current \
+                         conversation, that conversation leaves their reach too. "
                     </Show>
                     "A device allowed lmgw's admin tools (Usage → Keys → Devices) keeps it."
                 </div>
@@ -1028,8 +1098,10 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
             </button>
             <button
                 class="btn primary"
-                disabled=move || errors.any() || busy.try_get().unwrap_or(false)
-                on:click=save
+                disabled=move || errors.any()
+                aria-disabled=saving.aria_disabled()
+                aria-busy=saving.aria_busy()
+                on:click=saving.press(save)
             >
                 "Save"
             </button>
@@ -1037,63 +1109,71 @@ fn FolderSettingsForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
     }
 }
 
-/// Keep the chats (they lose their folder) or delete them with it.
+/// Keep the conversations (they lose their folder) or delete them with it:
+/// one question, its safe answer first and focused.
 #[component]
 fn FolderDeleteForm(env: FolderEnv, folder: FolderInfo) -> impl IntoView {
     let id = folder.id;
-    let total = folder.threads_active + folder.threads_archived;
-    let what = if total == 0 {
-        "It holds no chats.".to_string()
-    } else if folder.threads_archived > 0 {
-        format!(
-            "It holds {total} chat{} ({} archived).",
-            if total == 1 { "" } else { "s" },
-            folder.threads_archived
-        )
-    } else {
-        format!(
-            "It holds {total} chat{}.",
-            if total == 1 { "" } else { "s" }
-        )
+    let total = usize::try_from(folder.threads_active + folder.threads_archived).unwrap_or(0);
+    let held = lmgw_ui_kit::fmt::count_of(total, "conversations");
+    let what = match (total, folder.threads_archived) {
+        (0, _) => "It holds no conversations.".to_string(),
+        (_, 0) => format!("It holds {held}."),
+        (_, a) => format!("It holds {held} ({a} archived)."),
+    };
+    let busy = Busy::new(env.delete_busy);
+    let press = move |threads: bool| {
+        busy.press(move |ev: leptos::ev::MouseEvent| {
+            // The second press of a double-click is not a decision.
+            if ev.detail() <= 1 {
+                env.delete(id, threads);
+            }
+        })
     };
     view! {
-        <p>
-            <strong>{folder.name.clone()}</strong>
-            " — "
+        <p class="confirm-q">
+            "Delete '"
+            <bdi>{folder.name.clone()}</bdi>
+            "'? "
             {what}
         </p>
         <ModalFooter>
-            <button class="btn ghost" on:click=move |_| env.delete_open.set(false)>
-                "Cancel"
+            <button
+                type="button"
+                class="btn"
+                data-autofocus
+                on:click=move |_| env.delete_open.set(false)
+            >
+                "Keep it"
             </button>
-            {if total == 0 {
-                view! {
-                    <ConfirmButton
-                        label="Delete folder"
-                        confirm="Delete the folder?"
-                        class="btn danger"
-                        on_confirm=Callback::new(move |()| env.delete(id, false))
-                    />
-                }
-                    .into_any()
-            } else {
-                view! {
-                    <button
-                        class="btn"
-                        title="The chats stay, without a folder"
-                        on:click=move |_| env.delete(id, false)
-                    >
-                        "Delete folder, keep the chats"
-                    </button>
-                    <ConfirmButton
-                        label=format!("Delete folder and its {total} chats")
-                        confirm="Delete the chats too?"
-                        class="btn danger"
-                        on_confirm=Callback::new(move |()| env.delete(id, true))
-                    />
-                }
-                    .into_any()
-            }}
+            {(total > 0)
+                .then(|| {
+                    view! {
+                        <button
+                            type="button"
+                            class="btn"
+                            title="The conversations stay, without a folder"
+                            aria-disabled=busy.aria_disabled()
+                            aria-busy=busy.aria_busy()
+                            on:click=press(false)
+                        >
+                            "Delete folder, keep the conversations"
+                        </button>
+                    }
+                })}
+            <button
+                type="button"
+                class="btn danger"
+                aria-disabled=busy.aria_disabled()
+                aria-busy=busy.aria_busy()
+                on:click=press(total > 0)
+            >
+                {if total == 0 {
+                    "Delete folder".to_string()
+                } else {
+                    format!("Delete folder and its {held}")
+                }}
+            </button>
         </ModalFooter>
     }
 }

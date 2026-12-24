@@ -104,6 +104,14 @@ pub struct PlanFiles {
     /// tensors carry, as far as the parts were read: what a file's bytes
     /// hold beside its tensors (D62's cap side).
     pub overhead_bytes: u64,
+    /// Why a later part's header couldn't be read, when one couldn't (the
+    /// first such part's): what that part keeps off the graphics card isn't
+    /// known then, so the fit counts it all on the card, an upper bound and
+    /// never a "doesn't fit" to pass a model over on (find-a-model design
+    /// D17 as revised 2026-12-11). `None` for a whole set read, a file that
+    /// isn't split, and a set not read because its parts don't match its
+    /// name (`size_only` says that).
+    pub later_unread: Option<String>,
     /// What the plan's warnings add: a companion whose header couldn't be
     /// read from the hub, a split file whose parts disagree with its name.
     pub notes: Vec<String>,
@@ -120,6 +128,11 @@ pub struct PlanFiles {
     /// disk, or where `hf_add` puts it for a hub plan (the class asked for,
     /// else the header's, D51).
     pub found_in: Class,
+    /// The llama-server a chat row of it would run, as last read of the
+    /// chat class's image ([`crate::vram::compute::qsa::engine`]): which
+    /// graph a sparse-attention indexer is charged by. Not read by the
+    /// files; the plan's caller sets it ([`PlanFiles::on_class_engine`]).
+    pub(crate) engine: crate::vram::compute::qsa::Engine,
     /// For a file outside the aux dir: whether the same path is in the aux
     /// dir as well (the aux plan's location rule).
     pub in_aux_dir: bool,
@@ -219,6 +232,9 @@ impl PlanFiles {
         f.summary.file_size = bytes;
         f.layer_bits = None;
         f.layer_bits_estimated = false;
+        // Its own bytes are charged whole, so what a later part of the
+        // reference's keeps off the card doesn't enter the estimate.
+        f.later_unread = None;
         f.layer_elements = self.layer_elements;
         f.size_only = None;
         f.listed_bytes = Some(bytes);
@@ -303,7 +319,7 @@ impl PlanFiles {
                 .collect::<Vec<_>>(),
             _ => vec![Err(String::new())],
         };
-        let whole = Whole::of(&summary, &parts);
+        let whole = Whole::of(rel, &summary, &parts);
         let summary = set_summary(summary, &parts);
         let listed_bytes = weights_missing.is_none().then_some(weights_bytes);
         Ok(Self {
@@ -318,6 +334,7 @@ impl PlanFiles {
             layer_elements: whole.layer_elements,
             host_input_elements: whole.host_input_elements,
             overhead_bytes: whole.overhead_bytes,
+            later_unread: whole.later_unread,
             notes: mismatch.iter().cloned().collect(),
             size_only: mismatch.or_else(|| weights_missing.clone()),
             weights_missing,
@@ -325,7 +342,17 @@ impl PlanFiles {
             found_in,
             in_aux_dir: in_aux_dir(found_in, aux_dir, rel),
             source: Source::Disk,
+            engine: Default::default(),
         })
+    }
+
+    /// These files with the llama-server the chat class's image runs, read
+    /// first where it was not read yet.
+    pub(crate) async fn on_class_engine(mut self, state: &crate::state::SharedState) -> Self {
+        let snap = state.snapshot();
+        state.vram.read_class_qsa_engine(state, &snap).await;
+        self.engine = state.vram.class_qsa_engine(&snap);
+        self
     }
 }
 
@@ -414,10 +441,19 @@ pub(crate) struct Whole {
     pub host_input_elements: Option<u64>,
     /// Every part's header bytes and padding bound, of the parts read.
     pub overhead_bytes: u64,
+    /// Why a later part's header wasn't read, the first such part's
+    /// ([`PlanFiles::later_unread`]).
+    pub later_unread: Option<String>,
 }
 
 impl Whole {
-    pub(crate) fn of(first: &ModelSummary, later: &[Result<ModelSummary, String>]) -> Self {
+    /// `rel` names the first part (its later parts' names come from it),
+    /// `later` holds the later parts' reads in order.
+    pub(crate) fn of(
+        rel: &str,
+        first: &ModelSummary,
+        later: &[Result<ModelSummary, String>],
+    ) -> Self {
         let overhead = |all: &[&ModelSummary]| {
             all.iter()
                 .map(|p| p.header_bytes.saturating_add(p.padding_bound))
@@ -435,8 +471,20 @@ impl Whole {
                 layer_elements: first.layer_tensors.map(|(_, e)| e),
                 host_input_elements: inputs(&[first], true),
                 overhead_bytes: overhead(&[first]),
+                later_unread: None,
             };
         }
+        // An empty reason is a set that wasn't read on purpose (its parts
+        // don't match its name): the fit is by its size then (`size_only`).
+        let later_unread = later_parts(rel)
+            .into_iter()
+            .zip(later)
+            .find_map(|(part, r)| match r {
+                Err(why) if !why.is_empty() => Some(format!(
+                    "the header of {part}, a later part of the file, couldn't be read ({why})"
+                )),
+                _ => None,
+            });
         let read: Option<Vec<&ModelSummary>> = later.iter().map(|r| r.as_ref().ok()).collect();
         match read {
             Some(rest) => {
@@ -455,6 +503,7 @@ impl Whole {
                     layer_elements,
                     host_input_elements: inputs(&all, true),
                     overhead_bytes: overhead(&all),
+                    later_unread: None,
                 }
             }
             None => Self {
@@ -464,6 +513,7 @@ impl Whole {
                 layer_elements: None,
                 host_input_elements: inputs(&[first], false),
                 overhead_bytes: overhead(&[first]),
+                later_unread,
             },
         }
     }

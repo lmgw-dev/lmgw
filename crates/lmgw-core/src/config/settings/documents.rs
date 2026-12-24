@@ -1,4 +1,4 @@
-//! Settings › Documents' stored choices (document-conversion design §4.4),
+//! Settings › Document conversion' stored choices (document-conversion design §4.4),
 //! the `documents` section: the tool pool's size, how long async conversion
 //! jobs keep their results, whether the docling adapter fetches web
 //! addresses and from where, whether the layout model is used, and the

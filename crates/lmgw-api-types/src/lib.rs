@@ -113,8 +113,11 @@ pub mod device_link;
 /// this machine runs, and the upstream release check (Windows design §4.2).
 pub mod engine_releases;
 pub mod image_lab;
+/// The Video lab: its form, the `vid_gen` body it becomes, its input slots
+/// and its kept shapes (video-generation design §5).
+pub mod video_lab;
 // The labs-store design record, §1.
-/// Settings › Documents (document-conversion design §4.4, §8): what this
+/// Settings › Document conversion (document-conversion design §4.4, §8): what this
 /// computer can turn into text, the optional tools found, and what
 /// installing a missing one would give.
 pub mod documents;

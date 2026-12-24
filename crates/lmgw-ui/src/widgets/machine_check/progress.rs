@@ -390,7 +390,7 @@ pub(crate) fn ProgressView(progress: RwSignal<Option<Progress>>) -> impl IntoVie
         let n = count.get();
         if let Some(from) = before.filter(|b| n > *b) {
             request_animation_frame(move || {
-                if let Some(el) = out.get_untracked() {
+                if let Some(el) = out.try_get_untracked().flatten() {
                     follow_end(&el, from);
                 }
             });

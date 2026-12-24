@@ -409,7 +409,7 @@ totals and any orphaned `/var/tmp/buildah*` dirs — shown for information,
 **nothing is pruned from here** (clean up untracked images and `/var/tmp`
 orphans by hand).
 
-**Image picker** replaces free text in the four Settings → Runtimes
+**Image picker** replaces free text in the four Settings → Model containers
 class-image fields (chat/aux/audio/image) and the four per-model "Image
 override" fields. Typing still works — anything typed is a valid value,
 Enter/blur commits it, Esc restores the stored value. Opening it lists what's

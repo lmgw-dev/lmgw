@@ -7,9 +7,10 @@
 //! claim held through the call it was a circular wait: the loop hung for
 //! good, held and silent.
 //!
-//! The Chat, a `/v1/responses` run (review finding 1) and a candidate alias
+//! The Chat, a `/v1/responses` run (review finding 1), a candidate alias
 //! whose model the picture evicted (finding 3: the alias may not start it
-//! again, so the next call is picked again through the gate).
+//! again, so the next call is picked again through the gate), and a cloud
+//! image alias that hands the picture to a local fallback at the send.
 
 use std::time::Duration;
 
@@ -186,4 +187,61 @@ async fn a_candidate_lost_to_a_picture_is_picked_again() {
         "the call after the picture went to the primary: {chats:?}"
     );
     assert_eq!(g.runs(), ["gemma", "z", "big"]);
+}
+
+/// A cloud image alias nobody listens for hands the picture to its local
+/// fallback `image/z` at the send (`proxy::hand_on`): the loop lets its
+/// claim go before that admission as it does before the route its resolve
+/// picked, so `z` gets the chat model's room instead of waiting behind the
+/// turn's own claim for good.
+#[tokio::test]
+async fn a_picture_handed_to_a_local_fallback_gets_the_chat_model_s_room() {
+    let g = world().await;
+    let (port, _held) = crate::common::refusing_port();
+    let up = lmgw_core::store::insert_upstream(
+        &g.state.db,
+        &lmgw_core::store::NewUpstream {
+            name: "draw-up".into(),
+            protocol: lmgw_core::config::Protocol::OpenaiCompatible,
+            kind: lmgw_core::config::UpstreamKind::Generic,
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: Some("sk-up".into()),
+            extra_headers: vec![],
+            timeout_ms: 5_000,
+            enabled: true,
+            expose_all: false,
+            expose_prefix: String::new(),
+            supports_responses: false,
+            catalog_all_modalities: true,
+        },
+    )
+    .await
+    .unwrap();
+    lmgw_core::store::insert_alias(
+        &g.state.db,
+        &lmgw_core::store::NewAlias {
+            alias: "draw-cloud".into(),
+            upstream_id: up,
+            upstream_model_id: "draw-model".into(),
+            param_overrides: Default::default(),
+            enabled: true,
+            capabilities_override: Some(json!({"capabilities": {"task": "image_generation"}})),
+            fallback: None,
+        },
+    )
+    .await
+    .unwrap();
+    g.state.reload_snapshot().await.unwrap();
+    crate::support::fallbacks::set_fallback(&g.state, "models", "draw-cloud", Some("image/z"))
+        .await;
+    g.world().tool_args.insert(
+        "gemma".into(),
+        json!({"model": "draw-cloud", "prompt": "a red square"}).to_string(),
+    );
+    let gw = serve(g.state.clone()).await;
+    let body = chat_turn(&gw, "gemma").await;
+    assert!(body.contains(ANSWER), "{body}");
+    assert_eq!(g.world().images, ["z"], "the fallback drew the picture");
+    assert_eq!(g.runs(), ["gemma", "z", "gemma"]);
+    assert_eq!(g.stops(), ["gemma", "z"]);
 }

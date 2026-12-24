@@ -543,7 +543,7 @@ async fn rule3_refuses_a_rung_that_does_not_grow_the_per_slot_context() {
     let err = validate_ladder("/does/not/exist", "m", "base.gguf", &params, &[], &ladder)
         .await
         .unwrap_err();
-    assert!(err.contains("rung 2"), "{err}");
+    assert!(err.contains("Rung 2"), "{err}");
     assert!(
         err.contains("strictly larger") || err.contains("does not exceed"),
         "{err}"
@@ -558,7 +558,7 @@ async fn rule4_refuses_a_rung_with_no_room_for_a_prompt() {
     let err = validate_ladder("/does/not/exist", "m", "base.gguf", &params, &[], &ladder)
         .await
         .unwrap_err();
-    assert!(err.contains("rung 1"), "{err}");
+    assert!(err.contains("Rung 1"), "{err}");
 }
 
 #[tokio::test]
@@ -582,7 +582,7 @@ async fn rule3b_refuses_a_rung_past_its_trained_context_base_included() {
     .await
     .unwrap_err();
     assert!(
-        err.contains("rung 2") && err.contains("trained context (4096)") && err.contains("8192"),
+        err.contains("Rung 2") && err.contains("trained context (4096)") && err.contains("8192"),
         "{err}"
     );
 
@@ -596,7 +596,7 @@ async fn rule3b_refuses_a_rung_past_its_trained_context_base_included() {
     )
     .await
     .unwrap_err();
-    assert!(err.contains("rung 1") && err.contains("(4096)"), "{err}");
+    assert!(err.contains("Rung 1") && err.contains("(4096)"), "{err}");
 
     // Two slots of 4096 each fit a 4096-token trained context.
     assert!(validate_ladder(
@@ -651,7 +651,7 @@ async fn rule5_refuses_a_missing_rung_gguf() {
     let err = validate_ladder(&models_dir, "m", "base.gguf", &params, &[], &ladder)
         .await
         .unwrap_err();
-    assert!(err.contains("rung 2"), "{err}");
+    assert!(err.contains("Rung 2"), "{err}");
 }
 
 #[tokio::test]

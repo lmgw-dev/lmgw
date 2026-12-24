@@ -192,6 +192,7 @@ impl Registry {
             }
             match self.adopt(container_prefix, candidates, row, &name).await {
                 Ok(true) => {
+                    self.watch_exit_of(&name, None);
                     // Adopted before, and unheld again: whatever took its
                     // entry left it running — a stop that failed.
                     if memory.again(&name, row.created) {
@@ -334,10 +335,24 @@ pub enum Unheld {
     NotOurs { name: String, whose: String },
 }
 
-/// A benchmark run's or an agent's container: labelled for this instance,
-/// and no model's — as [`Registry::reconcile`] skips them.
-fn not_a_model(labels: &HashMap<String, String>) -> bool {
+/// A benchmark run's, an agent's or an MCP server's container: labelled for
+/// this instance, and no model's. [`Registry::reconcile`] and this pass
+/// leave them to their own owners:
+/// - a benchmark run's (benchmark design §3.4) is no registry entry:
+///   adopting it would hand a run's container to the reaper, removing it
+///   would cut a run short; `bench::boot_sweep` collects a leftover one;
+/// - an agent's (container-runtime §6.1): adoption would fail on its
+///   missing `lmgw.class`, and the container would be force-removed (a
+///   service an early App-tab request started while `podman ps` was on its
+///   way, or an exited one whose logs a 503 quotes); the agents' own
+///   reconcile collects their leftovers;
+/// - an isolated MCP server's (`mcp::container`): the boot's connects run
+///   beside these passes, so one is often between its `podman create` and
+///   its `podman start`, or serving; its session owns it, and
+///   `mcp::container::boot_sweep` collects the ones an earlier run left.
+pub(super) fn not_a_model(labels: &HashMap<String, String>) -> bool {
     labels.contains_key(crate::bench::BENCH_LABEL)
+        || labels.contains_key(crate::mcp::container::LABEL_MCP)
         || labels
             .get(crate::agents::container::LABEL_KIND)
             .map(String::as_str)

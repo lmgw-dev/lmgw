@@ -27,9 +27,10 @@ use crate::audio::rates::{wav_rate, HEADER_WINDOW};
 use crate::config::Route;
 use crate::egress::{apply_bearer_auth, for_protocol};
 use crate::error::GatewayError;
-use crate::gate::GateHeaders;
+use crate::gate::{GateHeaders, RouteCheck};
 use crate::ingress::ClientProto;
 use crate::ir::Usage;
+use crate::proxy::hand_on::{along, Ask};
 use crate::runtime::registry::Origin;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
@@ -396,15 +397,15 @@ fn note_buffered_answer(
 }
 
 /// Resolve the alias, rewrite `model` to the concrete upstream id, and send —
-/// the shared JSON path behind both audio endpoints. `origin` is whose
-/// traffic the request is (`RequestCtx::origin`, per-request background
-/// design §3).
+/// the shared JSON path behind both audio endpoints — on the route the gate
+/// opens and on each fallback the send hands the request to ([`along`]).
+/// `ask` says whose traffic the request is (`RequestCtx::origin`,
+/// per-request background design §3).
 async fn audio_json_call(
     state: &SharedState,
+    ask: &Ask<'_>,
     endpoint: &str,
     body: &Value,
-    started: Instant,
-    origin: Origin,
 ) -> Result<MediaOutcome, Failed> {
     let alias = body.get("model").and_then(Value::as_str).ok_or((
         None,
@@ -417,16 +418,31 @@ async fn audio_json_call(
     // its share is arbitrated on the way in like theirs. The guard travels out
     // with the outcome (see [`MediaOutcome::admission`]), and a local route
     // comes back on the port its container answers on (§5).
-    let crate::gate::Opened {
-        route,
-        hold: admission,
-        headers,
-    } = crate::gate::open(state, alias, crate::gate::RouteCheck::Audio, origin)
+    let opened = crate::gate::open(state, alias, ask.check, ask.origin)
         .await
         .map_err(|f| (f.route, f.headers, f.error))?;
+    along(state, ask, opened, |o| {
+        json_once(state, endpoint, body, o, ask.started)
+    })
+    .await
+}
+
+/// `body` with `model` the route's own id, sent to `endpoint` on `opened`.
+async fn json_once(
+    state: &SharedState,
+    endpoint: &str,
+    body: &Value,
+    opened: crate::gate::Opened,
+    started: Instant,
+) -> Result<MediaOutcome, Failed> {
+    let crate::gate::Opened {
+        route,
+        hold,
+        headers,
+    } = opened;
     let mut out = body.clone();
     out["model"] = Value::String(route.upstream_model.clone());
-    send_json(state, endpoint, (route, admission, headers), &out, started).await
+    send_json(state, endpoint, (route, hold, headers), &out, started).await
 }
 
 /// Send `out` to `endpoint` on the route the gate opened, with its claim
@@ -510,7 +526,14 @@ pub async fn handle_task_run(state: SharedState, ctx: RequestCtx, body: Value) -
     {
         return r;
     }
-    let tasked = task::task_call(&state, "/tasks/run", &body, started, ctx.origin()).await;
+    let ask = Ask::public(
+        &ctx,
+        &alias,
+        RouteCheck::Audio,
+        RequestClass::Audio,
+        started,
+    );
+    let tasked = task::task_call(&state, &ask, "/tasks/run", &body).await;
     let mut resp = finish_audio(&state, &ctx, alias, started, tasked.result).await;
     if let Some(v) = tasked.report.header_value() {
         resp.headers_mut().insert(SPEECH_HEADER, v);
@@ -538,7 +561,14 @@ pub async fn handle_task_stream(state: SharedState, ctx: RequestCtx, body: Value
     {
         return r;
     }
-    let tasked = task::task_call(&state, "/tasks/stream", &body, started, ctx.origin()).await;
+    let ask = Ask::public(
+        &ctx,
+        &alias,
+        RouteCheck::Audio,
+        RequestClass::Audio,
+        started,
+    );
+    let tasked = task::task_call(&state, &ask, "/tasks/stream", &body).await;
     let mut resp = finish_audio(&state, &ctx, alias, started, tasked.result).await;
     if let Some(v) = tasked.report.header_value() {
         resp.headers_mut().insert(SPEECH_HEADER, v);
@@ -717,7 +747,7 @@ fn explain_missing_route(which: AudioUpload, e: GatewayError) -> GatewayError {
         } if message.contains("unknown endpoint") => GatewayError::Unsupported(format!(
             "this audio.cpp image has no handler for /v1{} — the route landed upstream on \
                  {added}, so the image predates it. Pull a newer one (the image under Settings → \
-                 Runtimes → Audio) and restart the model's container. Upstream said: {message}",
+                 Model containers → Audio) and restart the model's container. Upstream said: {message}",
             which.path()
         )),
         _ => e,
@@ -782,7 +812,14 @@ pub async fn handle_audio_upload(
         {
             return r;
         }
-        let result = audio_json_call(&state, which.path(), &body, started, ctx.origin())
+        let ask = Ask::public(
+            &ctx,
+            &alias,
+            RouteCheck::Audio,
+            RequestClass::Audio,
+            started,
+        );
+        let result = audio_json_call(&state, &ask, which.path(), &body)
             .await
             .map_err(|(r, f, e)| (r, f, explain_missing_route(which, e)));
         return finish_audio(&state, &ctx, alias, started, result).await;
@@ -813,7 +850,14 @@ pub async fn handle_audio_upload(
     {
         return r;
     }
-    let result = multipart_call(&state, &alias, &fields, which, started, ctx.origin(), None).await;
+    let ask = Ask::public(
+        &ctx,
+        &alias,
+        RouteCheck::Audio,
+        RequestClass::Audio,
+        started,
+    );
+    let result = multipart_call(&state, &ask, &fields, which).await;
     finish_audio(&state, &ctx, alias, started, result).await
 }
 
@@ -824,38 +868,52 @@ pub async fn handle_audio_upload(
 /// streaming back, not just until the upload has been sent — see
 /// [`MediaOutcome::admission`].
 ///
-/// `stop` (an in-process caller's, `None` for a client's request) ends the
-/// call at the gate or at the send, as a `canceled` error. Raced here rather
-/// than around the whole call, so a stop once the gate opened still names
-/// the route it opened on the row — as the chat path's does (package A
-/// review #4). `origin` is whose traffic the call is (per-request background
-/// design §3).
+/// `ask` says whose request it is and carries an in-process caller's stop
+/// (`None` for a client's request), which ends the call at the gate or at
+/// the send, as a `canceled` error. Raced here rather than around the whole
+/// call, so a stop once the gate opened still names the route it opened on
+/// the row, as the chat path's does. Its origin is
+/// whose traffic the call is (per-request background design §3).
 pub(super) async fn multipart_call(
     state: &SharedState,
-    alias: &str,
+    ask: &Ask<'_>,
     fields: &[MultipartField],
     which: AudioUpload,
-    started: Instant,
-    origin: Origin,
-    stop: Option<&StopSignal>,
 ) -> Result<MediaOutcome, Failed> {
     let before_answer = || canceled("stopped by the caller before the upstream answered");
     // The gate, as in `audio_json_call`.
+    let alias = ask.rows.alias();
     let opened = tokio::select! {
         biased;
-        () = stopped(stop) => return Err((None, GateHeaders::default(), before_answer())),
-        o = crate::gate::open(state, alias, crate::gate::RouteCheck::Audio, origin) => o,
+        () = stopped(ask.stop) => return Err((None, GateHeaders::default(), before_answer())),
+        o = crate::gate::open(state, alias, ask.check, ask.origin) => o,
     };
     let opened = opened.map_err(|f| (f.route, f.headers, f.error))?;
-    multipart_send(state, opened, fields, which, started, stop).await
+    multipart_send(state, ask, opened, fields, which).await
 }
 
 /// [`multipart_call`] past its gate: the re-encode and the send on the
-/// route `opened` holds — also what a caller that opened the gate its own
-/// way sends with ([`super::transcribe`]'s voice-clip transcription). A
-/// transcription's `language` goes up in the answering row's spelling
-/// ([`asr_language`]).
+/// route `opened` holds, and on each fallback a hop that could not be
+/// reached or is out of quota hands the upload to ([`along`]) — the fields
+/// are in memory, so each route gets its own encoding and no route gets one
+/// twice. Also what a caller that opened the gate its own way sends with
+/// ([`super::transcribe`]'s voice-clip transcription).
 pub(super) async fn multipart_send(
+    state: &SharedState,
+    ask: &Ask<'_>,
+    opened: crate::gate::Opened,
+    fields: &[MultipartField],
+    which: AudioUpload,
+) -> Result<MediaOutcome, Failed> {
+    along(state, ask, opened, |o| {
+        multipart_once(state, o, fields, which, ask.started, ask.stop)
+    })
+    .await
+}
+
+/// One route's send of [`multipart_send`]. A transcription's `language`
+/// goes up in the answering row's spelling ([`asr_language`]).
+pub(super) async fn multipart_once(
     state: &SharedState,
     opened: crate::gate::Opened,
     fields: &[MultipartField],

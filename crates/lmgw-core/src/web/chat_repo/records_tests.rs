@@ -223,10 +223,12 @@ async fn each_message_write_records_its_messages_by_its_author() {
         .await;
     {
         let held = s.chat_live.hold(tid).await;
-        assert!(repo
-            .delete_unheard(&s, &held, tid, unheard, &device)
-            .await
-            .unwrap());
+        assert_eq!(
+            repo.delete_unheard(&s, &held, tid, unheard, &device)
+                .await
+                .unwrap(),
+            Unheard::Deleted
+        );
     }
     f.recorded("delete_unheard", &[(DELETED, vec![unheard])], by_phone)
         .await;
@@ -250,19 +252,30 @@ async fn each_message_write_records_its_messages_by_its_author() {
     )
     .await;
 
-    // One message deleted, then everything after the first one.
+    // The last message deleted, then one with what follows it.
     let last = f.reply("Monday.").await;
     f.recorded("save_reply (after the rewrite)", &[(ADDED, vec![last])], me)
         .await;
-    assert!(repo.delete_message(&s, tid, last, &f.owner).await.unwrap());
+    assert!(repo
+        .delete_message(&s, tid, last, None, &f.owner)
+        .await
+        .unwrap()
+        .is_some());
     f.recorded("delete_message", &[(DELETED, vec![last])], me)
         .await;
     assert_eq!(
-        repo.truncate(&s, tid, user, false, &f.owner).await.unwrap(),
-        2
+        repo.delete_message(&s, tid, reply, Some(1), &f.owner)
+            .await
+            .unwrap()
+            .map(|d| d.unwrap().ids),
+        Some(vec![reply, spoken_user])
     );
-    f.recorded("truncate", &[(DELETED, vec![reply, spoken_user])], me)
-        .await;
+    f.recorded(
+        "delete_message (and what follows)",
+        &[(DELETED, vec![reply, spoken_user])],
+        me,
+    )
+    .await;
 
     // A late MCP task result entering the thread (MCP Tasks design §3.1):
     // the gateway's own.
@@ -303,6 +316,170 @@ async fn each_message_write_records_its_messages_by_its_author() {
     );
 }
 
+/// A spoken reply nobody heard goes alone: a late MCP task result that
+/// entered after it, when the voice turn let go, hangs on the reply's
+/// parent and stays — its task row is marked delivered, so a delete that
+/// took it along would lose it for good.
+#[tokio::test]
+async fn an_unheard_reply_goes_alone_and_the_result_after_it_stays() {
+    let mut f = Fixture::new().await;
+    let (s, tid) = (f.state.clone(), f.tid);
+    let repo = f.repo();
+    let user = f.user("build it").await;
+    let unheard = f.reply("Building.").await;
+    let task = store::mcp_tasks::insert(
+        &s.db,
+        &store::mcp_tasks::NewMcpTask {
+            server_id: 1,
+            server_label: "desktop",
+            task_id: "t1",
+            thread_id: tid,
+            tool: "desktop__build",
+            call_id: "call_1",
+            started_by: None,
+            status: "working",
+            status_message: None,
+            poll_interval_ms: None,
+            ttl_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    let ended = store::mcp_tasks::Ended {
+        status: "completed",
+        status_message: None,
+        result: r#"[{"type":"text","text":"built"}]"#,
+        ended_by: None,
+    };
+    assert!(store::mcp_tasks::end(&s.db, task, &ended).await.unwrap());
+    let result = repo
+        .deliver_task(&s, tid, task)
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id;
+    f.records().await;
+
+    // The journal's guarded delete, as `chat_voice::bound::delete_if` makes it.
+    let device = phone();
+    {
+        let held = s.chat_live.hold(tid).await;
+        assert_eq!(
+            repo.delete_unheard(&s, &held, tid, unheard, &device)
+                .await
+                .unwrap(),
+            Unheard::Deleted
+        );
+    }
+    f.recorded(
+        "delete_unheard with a result after it",
+        &[(DELETED, vec![unheard]), (UPDATED, vec![result])],
+        Some("device 'phone'"),
+    )
+    .await;
+    let line = repo.messages(&s, tid).await.unwrap();
+    assert_eq!(
+        line.iter().map(|m| (m.id, m.parent_id)).collect::<Vec<_>>(),
+        vec![(user, None), (result, Some(user))],
+        "the result follows the user message now"
+    );
+}
+
+/// A spoken reply nobody heard that is one of several answers, with a late
+/// task result under it, may not go alone (the result would become an
+/// answer to its message): it stays, cut to what was heard of it, nothing,
+/// with its whole text as the unheard rest, so the model reads what the
+/// user heard and the reply keeps its place. Its earlier sibling and the
+/// result stay as they were.
+#[tokio::test]
+async fn an_unheard_reply_that_may_not_go_alone_is_cut_to_nothing_heard() {
+    use super::super::chat_voice::bound::{self, delete_if};
+    let mut f = Fixture::new().await;
+    let (s, tid) = (f.state.clone(), f.tid);
+    let repo = f.repo();
+    let user = f.user("build it").await;
+    let first = f.reply("Building.").await;
+    // A regenerate's answer beside it, spoken, and a result under it.
+    let second = {
+        let ticket = s.chat_live.begin(tid).await;
+        let proof = ticket.save_lock().await.unwrap();
+        let r = ChatReply {
+            content: "Building now, this takes a minute.".into(),
+            model: Some("m".into()),
+            under: Some(user),
+            ..Default::default()
+        };
+        repo.save_reply(&s, &proof, &f.owner, tid, &r)
+            .await
+            .unwrap()
+    };
+    let task = store::mcp_tasks::insert(
+        &s.db,
+        &store::mcp_tasks::NewMcpTask {
+            server_id: 1,
+            server_label: "desktop",
+            task_id: "t1",
+            thread_id: tid,
+            tool: "desktop__build",
+            call_id: "call_1",
+            started_by: None,
+            status: "working",
+            status_message: None,
+            poll_interval_ms: None,
+            ttl_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    let ended = store::mcp_tasks::Ended {
+        status: "completed",
+        status_message: None,
+        result: r#"[{"type":"text","text":"built"}]"#,
+        ended_by: None,
+    };
+    assert!(store::mcp_tasks::end(&s.db, task, &ended).await.unwrap());
+    let result = repo
+        .deliver_task(&s, tid, task)
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id;
+    f.records().await;
+
+    // The journal's guarded delete, as its finalize makes it.
+    let turn = s.chat_live.begin(tid).await;
+    let mut kept = spoken();
+    kept.unheard = Some("Building now, this takes a minute.".into());
+    assert_eq!(
+        delete_if(&s, tid, turn.generation(), second, &kept, &phone()).await,
+        bound::Unheard::Cut
+    );
+    f.recorded(
+        "a refused unheard delete, cut instead",
+        &[(UPDATED, vec![second])],
+        Some("device 'phone'"),
+    )
+    .await;
+    let line = repo.messages(&s, tid).await.unwrap();
+    assert_eq!(
+        line.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![user, second, result],
+        "the reply keeps its place, and the result stays under it"
+    );
+    assert_eq!(line[1].content, "", "nothing of it was heard");
+    let voice = line[1].voice.as_ref().unwrap();
+    assert_eq!(voice.via, store::VIA_REALTIME);
+    assert_eq!(
+        voice.unheard.as_deref(),
+        Some("Building now, this takes a minute.")
+    );
+    let aside = repo.message(&s, tid, first).await.unwrap().unwrap();
+    assert_eq!(
+        aside.content, "Building.",
+        "the earlier answer is untouched"
+    );
+}
+
 /// A paired device's caller, as the Chat API resolves its key.
 fn phone() -> Caller {
     Caller::of(&crate::proxy::RequestCtx {
@@ -326,7 +503,7 @@ fn phone() -> Caller {
 /// review of WP10).
 #[tokio::test]
 async fn a_taken_over_session_s_writes_name_their_own_session() {
-    use super::super::chat_voice::bound::{annotate, cut_if, delete_if, Guarded};
+    use super::super::chat_voice::bound::{self, annotate, cut_if, delete_if, Guarded};
     let mut f = Fixture::new().await;
     let (s, tid) = (f.state.clone(), f.tid);
     f.user("hello").await;
@@ -355,8 +532,8 @@ async fn a_taken_over_session_s_writes_name_their_own_session() {
         Guarded::Written(true)
     );
     assert_eq!(
-        delete_if(&s, tid, generation, unheard, &dashboard).await,
-        Guarded::Written(true)
+        delete_if(&s, tid, generation, unheard, &spoken(), &dashboard).await,
+        bound::Unheard::Deleted
     );
     f.recorded(
         "the dashboard's session, drained after the takeover",
@@ -414,18 +591,12 @@ async fn a_failed_write_a_miss_a_temporary_thread_and_a_thread_delete_record_no_
         .update_message(&s, f.tid, user + 1000, &edit, &f.owner)
         .await
         .unwrap());
-    assert!(!f
+    assert!(f
         .repo()
-        .delete_message(&s, f.tid, user + 1000, &f.owner)
+        .delete_message(&s, f.tid, user + 1000, None, &f.owner)
         .await
-        .unwrap());
-    assert_eq!(
-        f.repo()
-            .truncate(&s, f.tid, user, false, &f.owner)
-            .await
-            .unwrap(),
-        0
-    );
+        .unwrap()
+        .is_none());
     assert_eq!(
         f.records().await,
         Vec::<Rec>::new(),

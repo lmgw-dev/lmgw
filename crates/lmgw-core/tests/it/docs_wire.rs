@@ -548,7 +548,7 @@ async fn every_route_that_takes_a_corpus_id_answers_404_not_found_for_one_nothin
         assert_eq!(status, 404, "{method} {path}: {live}");
         assert_keys(&live, &["code", "message"]);
         assert_eq!(live["code"], "not_found", "{path}: {live}");
-        assert_eq!(live["message"], "no corpus 999", "{path}: {live}");
+        assert_eq!(live["message"], "No corpus 999", "{path}: {live}");
     }
 }
 
@@ -597,7 +597,7 @@ async fn the_job_triggers_answer_the_job_and_whether_it_was_already_running() {
     let (status, body) = send(&w.gw, "POST", "/api/docs/corpora/999/ingest", None).await;
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["code"], "not_found");
-    assert_eq!(body["message"], "no corpus 999");
+    assert_eq!(body["message"], "No corpus 999");
 }
 
 #[tokio::test]
@@ -639,7 +639,7 @@ async fn creating_a_corpus_answers_the_corpus_and_the_job_it_started() {
     )
     .await;
     assert_eq!(status, 400, "{refused}");
-    assert_eq!(refused["message"], "corpus bytes@1 already exists");
+    assert_eq!(refused["message"], "Corpus bytes@1 already exists");
 }
 
 #[tokio::test]

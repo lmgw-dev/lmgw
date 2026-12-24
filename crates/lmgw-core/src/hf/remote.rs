@@ -86,6 +86,16 @@ pub struct ReadError {
     pub hub: bool,
     /// The bytes received before the read failed (D123's count).
     pub received: u64,
+    /// The refusal was the hub's rate limit (a 429): a caller that reads for
+    /// several models stops there and keeps what it found (D76).
+    pub limited: bool,
+    /// Seconds until that limit resets, when the hub said.
+    pub reset_s: Option<u64>,
+    /// The refusal was about access (a 401 or a 403): this repo's terms or
+    /// the token, which another repo's reads need not meet. A caller that
+    /// reads for several repos remembers only a hub-wide failure that isn't
+    /// this one or the rate limit (a 5xx, a stall, no connection).
+    pub access: bool,
 }
 
 impl ReadError {
@@ -95,6 +105,9 @@ impl ReadError {
             message: message.into(),
             hub: false,
             received: 0,
+            limited: false,
+            reset_s: None,
+            access: false,
         }
     }
 
@@ -104,7 +117,16 @@ impl ReadError {
             message: message.into(),
             hub: true,
             received: 0,
+            limited: false,
+            reset_s: None,
+            access: false,
         }
+    }
+
+    /// The hub's own trouble, which the next repo's reads would meet too:
+    /// a 5xx, a stall or no connection, not its rate limit and not access.
+    pub fn hub_trouble(&self) -> bool {
+        self.hub && !self.limited && !self.access
     }
 
     fn received(mut self, bytes: u64) -> Self {
@@ -224,7 +246,7 @@ pub async fn remote_header_fetched(
     };
     let read = read(
         &state.proxy_http,
-        &state.http,
+        &state.fetch_http,
         &snap.settings.hf_token,
         repo,
         &file.path,
@@ -289,20 +311,28 @@ pub(crate) async fn read(
         // What every read of this repo would meet (D66): access, the rate
         // limit, the hub's own trouble. A 404 is this file's.
         let hub_wide = matches!(status.as_u16(), 401 | 403 | 429) || status.is_server_error();
-        let fail = |m: String| match hub_wide {
-            true => ReadError::hub(m),
-            false => ReadError::file(m),
+        let access = matches!(status.as_u16(), 401 | 403);
+        let fail = |m: String| ReadError {
+            access,
+            ..match hub_wide {
+                true => ReadError::hub(m),
+                false => ReadError::file(m),
+            }
         };
         if let Some(sentence) = super::hub_refusal(status, &body, repo, !token.is_empty()) {
             return Err(fail(sentence));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(fail(format!(
-                "Hugging Face rate limit reached reading the header of {file}{}",
-                reset
-                    .map(|t| format!(" — it resets in {t} s"))
-                    .unwrap_or_default()
-            )));
+            return Err(ReadError {
+                limited: true,
+                reset_s: reset,
+                ..fail(format!(
+                    "Hugging Face rate limit reached reading the header of {file}{}",
+                    reset
+                        .map(|t| format!(" — it resets in {t} s"))
+                        .unwrap_or_default()
+                ))
+            });
         }
         return Err(fail(format!("GET {url}: {status}")));
     }

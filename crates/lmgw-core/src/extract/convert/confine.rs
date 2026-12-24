@@ -25,7 +25,7 @@
 //! [`tesseract`]). Where they are installed outside `/usr` their rules
 //! reach only what [`reach`] allows; where that is not enough, or their
 //! confined check run at the probe failed ([`verdict`]), they run with
-//! their limits alone and Settings › Documents says why.
+//! their limits alone and Settings › Document conversion says why.
 //!
 //! What each may reach ([`libreoffice`], [`filter`], [`poppler`],
 //! [`tesseract`]):
@@ -88,7 +88,7 @@
 //! gateway's user may write, its database included), `ioctl` on devices
 //! from ABI 5. On an older kernel each of these stays open:
 //! every one the running kernel lacks is named with the ABI found, once in
-//! the log ([`available`]) and on Settings › Documents' "Programs run
+//! the log ([`available`]) and on Settings › Document conversion' "Programs run
 //! confined" (`verdict::confinement`). LibreOffice, whose documents can make
 //! it send requests, needs the network denied: below ABI 4
 //! ([`LIBREOFFICE_MIN_ABI`]) its probe fails by name, as it does without
@@ -331,7 +331,7 @@ pub fn helper(facts: &ToolFacts) -> Option<PathBuf> {
 
 /// [`helper`] for tool `id` at `bin` (pandoc, ffmpeg): `None` also when
 /// its confined check run at the probe failed (`verdict`), so it runs with
-/// its limits alone, as Settings › Documents says.
+/// its limits alone, as Settings › Document conversion says.
 pub fn helper_for(facts: &ToolFacts, id: ToolId, bin: &Path) -> Option<PathBuf> {
     helper(facts).filter(|_| verdict::failure(id, bin).is_none())
 }
@@ -440,7 +440,7 @@ pub fn filter(run: Option<&Path>, file_size: u64) -> Confine {
 }
 
 /// Why a tool runs without confinement, said once per tool and reason in
-/// the log (Settings › Documents says it on the tool's row,
+/// the log (Settings › Document conversion says it on the tool's row,
 /// `verdict::state`).
 fn unconfined(bin: &Path, why: &str) {
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());

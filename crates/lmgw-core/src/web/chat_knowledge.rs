@@ -66,7 +66,7 @@ pub(super) async fn check_kb_ids(
     }
     let known: HashSet<i64> = crate::knowledge::store::list_kbs(&state.knowledge.pool)
         .await
-        .map_err(|e| format!("the knowledge bases could not be read: {e}"))?
+        .map_err(|e| format!("The knowledge bases could not be read: {e}"))?
         .iter()
         .map(|k| k.id)
         .collect();
@@ -79,14 +79,15 @@ pub(super) async fn check_kb_ids(
         Ok(ids)
     } else {
         Err(format!(
-            "no knowledge base with id {} — see the Knowledge page for the ones there are",
+            "No knowledge base with id {} — see the Knowledge page for the ones there are",
             unknown.join(", ")
         ))
     }
 }
 
 pub(super) fn parse_mode(s: &str) -> Result<KbMode, String> {
-    KbMode::parse(s.trim()).ok_or_else(|| format!("kb_mode must be 'auto' or 'tool' (got '{s}')"))
+    KbMode::parse(s.trim())
+        .ok_or_else(|| format!("The knowledge mode (kb_mode) must be 'auto' or 'tool' (got '{s}')"))
 }
 
 /// A thread's own retrieval budget: above zero, like the setting it
@@ -94,7 +95,7 @@ pub(super) fn parse_mode(s: &str) -> Result<KbMode, String> {
 pub(super) fn check_budget(v: Option<i64>) -> Result<(), String> {
     match v {
         Some(n) if n <= 0 => Err(format!(
-            "kb_budget_tokens must be a whole number above 0, or null for the \
+            "The knowledge budget (kb_budget_tokens) must be a whole number of tokens above 0, or null for the \
              chat_kb_budget_tokens setting (got {n})"
         )),
         _ => Ok(()),
@@ -583,6 +584,7 @@ mod tests {
             &history,
             TurnMode::Fresh {
                 user_message_id: Some(3),
+                under: None,
             },
         );
         match kb.auto {
@@ -621,6 +623,7 @@ mod tests {
         });
         let fresh = TurnMode::Fresh {
             user_message_id: None,
+            under: None,
         };
         let kb = plan(4000, &thread, std::slice::from_ref(&m), fresh);
         assert!(matches!(kb.auto, Some(Auto::Reuse { message_id: 7, .. })));
@@ -682,6 +685,7 @@ mod tests {
             &no_refs,
             TurnMode::Fresh {
                 user_message_id: Some(1),
+                under: None,
             },
         );
         assert!(

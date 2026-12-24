@@ -202,7 +202,7 @@ async fn keep(state: &SharedState, form: DocumentsLabForm, inputs: Vec<NewArtifa
         move |ids| {
             let mut stored = form;
             if ids.len() != stored.files.len() {
-                return Err("the files and their rows differ in number".into());
+                return Err("The files and their rows differ in number".into());
             }
             for (f, id) in stored.files.iter_mut().zip(ids) {
                 f.id = *id;

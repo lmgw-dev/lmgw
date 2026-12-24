@@ -102,7 +102,7 @@ impl Gone {
             .with_untracked(|v| on_gone(is_drafted, gone.folder_id, v));
         let OnGone::Wait { folder, model } = step else {
             self.toasts
-                .warn("the open conversation was deleted elsewhere");
+                .warn("The open conversation was deleted elsewhere");
             self.fall_through.run(id);
             return;
         };
@@ -161,7 +161,7 @@ pub(crate) fn held(folder: Option<i64>, folders: &[FolderInfo]) -> Option<String
 
 /// Why the picker is held (review CF-2).
 pub(crate) const HELD: &str =
-    "this folder's ongoing conversation uses its folder's model; change it in the folder settings";
+    "this folder's ongoing chat uses its folder's model; change it in the folder settings";
 
 /// The model the picker is held on now ([`held`]): while a draft waits in
 /// an ongoing folder.
@@ -307,7 +307,7 @@ pub(crate) fn send_new(env: SendNew) {
             Err(e) => {
                 if step(env.rescue, |r| r.failed(ticket)).unwrap_or(false) {
                     env.toasts.err(format!(
-                        "making the new chat failed: {e} — the draft is kept, and Send tries again"
+                        "Making the new conversation failed: {e} — the draft is kept, and Send tries again"
                     ));
                 }
             }
@@ -328,11 +328,11 @@ pub(crate) fn restore(rescue: RwSignal<Rescue>) -> bool {
 }
 
 /// What a failure that put the new chat back adds to its toast.
-pub(crate) const WAITS_AGAIN: &str = " — your draft waits for its new chat again";
+pub(crate) const WAITS_AGAIN: &str = " — your draft waits for its new conversation again";
 
 /// What Send or an attach says while the open that left the new chat has
 /// not shown yet.
-pub(crate) const OPENING: &str = "the conversation is still opening — send once it shows";
+pub(crate) const OPENING: &str = "The conversation is still opening — send once it shows";
 
 /// The new chat ends when a thread opens, and loses its folder when the
 /// folder goes (module doc). The picker follows the model it is held on
@@ -374,8 +374,8 @@ pub(crate) fn watch(
 /// `folder`, its picker `held` on the model an ongoing folder sets.
 pub(crate) fn strip_text(folder: Option<&str>, held: Option<&str>) -> String {
     let mut text = match folder {
-        Some(name) => format!("New chat in “{name}” · made when you send"),
-        None => "New chat · made when you send".to_string(),
+        Some(name) => format!("New conversation in '{name}' · made when you send"),
+        None => "New conversation · made when you send".to_string(),
     };
     if let Some(m) = held {
         if !m.is_empty() {
@@ -411,11 +411,11 @@ pub(crate) fn NewChatStrip(
 /// What an attach says while the new chat waits: files attach to a stored
 /// chat, and this one is made by Send.
 pub(crate) const NO_FILES_YET: &str =
-    "this new chat is made when you send: send the message first, then attach files to it";
+    "This new conversation is made when you send: send the message first, then attach files to it";
 
 /// What a chip whose file went with the deleted conversation says.
 const FILE_GONE: &str =
-    "its file went with the deleted conversation: attach it again once the new chat is made";
+    "Its file went with the deleted conversation: attach it again once the new conversation is made";
 
 /// The chips whose files the server held, gone with their conversation:
 /// each says so and holds no id, so a Send leaves it out and its ✕ deletes
@@ -438,11 +438,11 @@ fn files_gone(chips: RwSignal<Vec<DraftChip>>) -> usize {
 /// The toast as the new chat starts waiting: `lost` files went with the
 /// deleted conversation; `folder` is the new chat's.
 fn draft_kept_note(lost: usize, folder: Option<&str>) -> String {
-    let mut note = "the open conversation was deleted elsewhere — your draft was kept, for a new \
-                    chat"
+    let mut note = "The open conversation was deleted elsewhere — your draft was kept, for a new \
+                    conversation"
         .to_string();
     if let Some(name) = folder {
-        note.push_str(&format!(" in “{name}”"));
+        note.push_str(&format!(" in '{name}'"));
     }
     note.push_str(" that is made when you send");
     match lost {
@@ -523,16 +523,21 @@ mod tests {
     fn the_note_and_the_strip_say_the_chat_is_made_when_you_send() {
         let none = draft_kept_note(0, Some("Kai desktop"));
         assert!(none.contains("deleted elsewhere") && none.contains("draft was kept"));
-        assert!(none.contains("in “Kai desktop” that is made when you send"));
+        assert!(none.contains("in 'Kai desktop' that is made when you send"));
         assert!(!none.contains("attached"));
-        assert!(draft_kept_note(1, None).contains("for a new chat that is made when you send"));
+        assert!(
+            draft_kept_note(1, None).contains("for a new conversation that is made when you send")
+        );
         assert!(draft_kept_note(1, None).contains("its attached file went"));
         assert!(draft_kept_note(3, None).contains("its 3 attached files went"));
         assert_eq!(
             strip_text(Some("Kai desktop"), None),
-            "New chat in “Kai desktop” · made when you send"
+            "New conversation in 'Kai desktop' · made when you send"
         );
-        assert_eq!(strip_text(None, None), "New chat · made when you send");
+        assert_eq!(
+            strip_text(None, None),
+            "New conversation · made when you send"
+        );
     }
 
     /// Review CF-2: a draft waiting in an ongoing folder holds the picker
@@ -554,8 +559,8 @@ mod tests {
         assert_eq!(held(None, &folders), None);
         assert_eq!(
             strip_text(Some("Kai desktop"), Some("fake-echo")),
-            "New chat in “Kai desktop” · made when you send · on fake-echo: this folder's \
-             ongoing conversation uses its folder's model; change it in the folder settings"
+            "New conversation in 'Kai desktop' · made when you send · on fake-echo: this folder's \
+             ongoing chat uses its folder's model; change it in the folder settings"
         );
         assert!(strip_text(Some("f3"), Some("")).ends_with(&format!("made when you send: {HELD}")));
     }

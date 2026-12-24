@@ -22,15 +22,7 @@ use super::super::viz::{store_choice, stored_choice, Variant, Viz, VizFeed};
 use super::chips::Chips;
 use super::machine::{Tone, Who};
 use super::{use_realtime, Mic, Phase, Realtime};
-use lmgw_ui_kit::widgets::Popover;
-
-const ICON_MIC: &str = "M8 1.8a2.2 2.2 0 0 1 2.2 2.2v4a2.2 2.2 0 0 1-4.4 0V4A2.2 2.2 0 0 1 8 1.8z M3.8 7.6a4.2 4.2 0 0 0 8.4 0 M8 11.8v2.4 M5.8 14.2h4.4";
-const ICON_SLASH: &str = "M2.5 2.5l11 11";
-const ICON_STOP: &str = "M4.5 4.5h7v7h-7z";
-const ICON_LEAVE: &str =
-    "M2.2 9.6c3.4-3 8.2-3 11.6 0l-1.3 1.9-2.3-.9V8.9a7 7 0 0 0-4.4 0v1.7l-2.3.9z";
-const ICON_FOCUS: &str = "M2.5 6V2.5H6 M10 2.5h3.5V6 M13.5 10v3.5H10 M6 13.5H2.5V10";
-const ICON_UNFOCUS: &str = "M6 2.5V6H2.5 M13.5 6H10V2.5 M10 13.5V10h3.5 M2.5 10H6v3.5";
+use lmgw_ui_kit::widgets::{Ico, Icon, Popover};
 
 /// `mm:ss` since the session went live.
 fn clock(ms: f64) -> String {
@@ -203,9 +195,10 @@ fn VizTools(
                 on:mousedown=|ev| ev.prevent_default()
                 on:click=move |_| rt.focus.update(|f| *f = !*f)
             >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d=move || if rt.focus.get() { ICON_UNFOCUS } else { ICON_FOCUS }></path>
-                </svg>
+                {move || {
+                    let ico = if rt.focus.get() { Ico::Unfocus } else { Ico::Focus };
+                    view! { <Icon ico=ico class="sm"/> }
+                }}
             </button>
         </div>
         <Popover open=open anchor=anchor class="rt-pop" min_width=280>
@@ -311,10 +304,10 @@ fn Controls(rt: Realtime, live: Memo<bool>, now: RwSignal<f64>) -> impl IntoView
                 on:mousedown=|ev| ev.prevent_default()
                 on:click=move |_| rt.toggle_mute()
             >
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d=ICON_MIC></path>
-                    <path class="slash" d=ICON_SLASH></path>
-                </svg>
+                {move || {
+                    let ico = if rt.muted.get() { Ico::MicOff } else { Ico::Mic };
+                    view! { <Icon ico=ico class="ico"/> }
+                }}
                 <span>{move || if rt.muted.get() { "Unmute" } else { "Mute" }}</span>
             </button>
             <div class="seg rt-mode" role="group" aria-label="Turn detection">
@@ -323,7 +316,7 @@ fn Controls(rt: Realtime, live: Memo<bool>, now: RwSignal<f64>) -> impl IntoView
                     class="seg-btn"
                     class:active=move || !rt.ptt.get()
                     disabled=move || !live.get()
-                    title="Automatic: the gateway hears when you start and stop (the thread's turn detection)"
+                    title="Automatic: the gateway hears when you start and stop (the conversation's turn detection)"
                     data-rt-mode="auto"
                     on:mousedown=|ev| ev.prevent_default()
                     on:click=move |_| rt.set_ptt(false)
@@ -371,7 +364,7 @@ fn Controls(rt: Realtime, live: Memo<bool>, now: RwSignal<f64>) -> impl IntoView
                     on:pointercancel=move |_| rt.talk_up()
                     on:lostpointercapture=move |_| rt.talk_up()
                 >
-                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_MIC></path></svg>
+                    <Icon ico=Ico::Mic class="ico"/>
                     <span>"Talk"</span>
                 </button>
             </Show>
@@ -384,7 +377,7 @@ fn Controls(rt: Realtime, live: Memo<bool>, now: RwSignal<f64>) -> impl IntoView
                 on:mousedown=|ev| ev.prevent_default()
                 on:click=move |_| rt.stop_talking()
             >
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_STOP></path></svg>
+                <Icon ico=Ico::Stop class="ico"/>
                 <span>"Stop talking"</span>
             </button>
             <button
@@ -395,7 +388,7 @@ fn Controls(rt: Realtime, live: Memo<bool>, now: RwSignal<f64>) -> impl IntoView
                 on:mousedown=|ev| ev.prevent_default()
                 on:click=move |_| rt.leave()
             >
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_LEAVE></path></svg>
+                <Icon ico=Ico::HangUp class="ico"/>
                 <span>"Leave"</span>
             </button>
         </div>

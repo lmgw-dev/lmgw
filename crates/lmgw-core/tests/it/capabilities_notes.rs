@@ -107,7 +107,9 @@ fn levels_row_with_a_projector_and_a_cap() {
 }
 
 /// A projector with an audio encoder earns the `input_audio` sentence — and
-/// only then, since claiming it on a vision-only row would be false.
+/// only then, since claiming it on a vision-only row would be false. The row
+/// configures no reasoning, so gemma4 is on, and the notes say why its
+/// template's `default(false)` does not hold (design §3.2).
 #[test]
 fn audio_capable_row_explains_the_input_audio_part() {
     let model = row(
@@ -130,13 +132,281 @@ fn audio_capable_row_explains_the_input_audio_part() {
     assert_notes(
         &d.notes,
         &[
-            "Reasoning is OFF by default. Per request: header x-lmgw-reasoning: on|off, or body chat_template_kwargs {\"enable_thinking\": true|false}.",
+            "Reasoning is ON by default. Per request: header x-lmgw-reasoning: on|off, or body chat_template_kwargs {\"enable_thinking\": true|false}.",
+            "Its chat template's own default for enable_thinking is false, but that default never applies: llama-server hands this template enable_thinking true. The template's thinking goes off with the model's Reasoning setting off, or per request with the header x-lmgw-reasoning: off or the body chat_template_kwargs {\"enable_thinking\": false}. A Thinking budget of 0 leaves that switch on and ends every trace at once, which lmgw publishes as off.",
             "The reasoning trace comes back as message.reasoning_content (delta.reasoning_content when streaming) on /v1/chat/completions, as a thinking block on /v1/messages, and as a reasoning item on /v1/responses.",
             "Images: send an OpenAI image_url content part (an https URL or a data: URI) or an Anthropic image block. Projector: gemma4/mmproj.gguf.",
             "Audio: send OpenAI input_audio parts {data: base64, format: wav|mp3|flac}; llama.cpp sniffs the actual format itself, so the format field only has to be present.",
             "Tools: send OpenAI tools/tool_choice or Anthropic tools; llama-server parses this model's own gemma tool-call syntax into structured tool_calls. Never hand-format a call in the prompt.",
             "No output cap is configured on this model: a response may run to the end of the context window. Set n_predict on the model to publish one.",
         ],
+    );
+}
+
+/// `-rea off` in the freeform args is the row's switch as much as the typed
+/// field is (the loader hoists only `--reasoning`), and the note says where
+/// it sits.
+#[test]
+fn a_freeform_reasoning_switch_is_named_where_it_sits() {
+    let mut model = row("gemma4-e4b", LlamaParams::default());
+    model.args = vec!["-rea".into(), "off".into()];
+    let d = capabilities::for_local_row(
+        &model,
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+    );
+    assert_notes(
+        &d.notes,
+        &[
+            "Reasoning is OFF by default (-rea off in the extra llama-server flags). Per request: header x-lmgw-reasoning: on|off, or body chat_template_kwargs {\"enable_thinking\": true|false}.",
+            "The reasoning trace comes back as message.reasoning_content (delta.reasoning_content when streaming) on /v1/chat/completions, as a thinking block on /v1/messages, and as a reasoning item on /v1/responses.",
+            "Tools: send OpenAI tools/tool_choice or Anthropic tools; llama-server parses this model's own gemma tool-call syntax into structured tool_calls. Never hand-format a call in the prompt.",
+            "No output cap is configured on this model: a response may run to the end of the context window. Set n_predict on the model to publish one.",
+        ],
+    );
+}
+
+const GEMMA4_DEFAULT_NOTE: &str = "Its chat template's own default for enable_thinking is false, but that default never applies: llama-server hands this template enable_thinking true. The template's thinking goes off with the model's Reasoning setting off, or per request with the header x-lmgw-reasoning: off or the body chat_template_kwargs {\"enable_thinking\": false}. A Thinking budget of 0 leaves that switch on and ends every trace at once, which lmgw publishes as off.";
+
+fn gemma4_notes(params: LlamaParams) -> Vec<String> {
+    capabilities::for_local_row(
+        &row("gemma4-e4b", params),
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+    )
+    .notes
+}
+
+/// `--reasoning auto` and an effort leave the switch to the engine, so the
+/// template-default sentence stands beside their flags clause.
+#[test]
+fn the_template_default_sentence_stands_where_the_engine_decides() {
+    for params in [
+        LlamaParams {
+            reasoning: Some("auto".into()),
+            ..Default::default()
+        },
+        LlamaParams {
+            reasoning_effort: Some("low".into()),
+            ..Default::default()
+        },
+    ] {
+        let notes = gemma4_notes(params.clone());
+        assert!(
+            notes[0].starts_with("Reasoning is ON by default ("),
+            "{notes:#?}"
+        );
+        assert_eq!(notes[1], GEMMA4_DEFAULT_NOTE, "{params:?}");
+    }
+}
+
+/// The row's own `enable_thinking: true` kwarg: on, traced to the kwarg, and
+/// no template-default sentence (the row decided, not the engine).
+#[test]
+fn a_gemma4_kwarg_on_is_named_and_needs_no_default_sentence() {
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert("enable_thinking".into(), serde_json::Value::Bool(true));
+    let notes = gemma4_notes(LlamaParams {
+        chat_template_kwargs: kwargs,
+        ..Default::default()
+    });
+    assert_eq!(
+        notes[0],
+        "Reasoning is ON by default (chat_template_kwargs.enable_thinking true). Per request: header x-lmgw-reasoning: on|off, or body chat_template_kwargs {\"enable_thinking\": true|false}."
+    );
+    assert!(
+        !notes.iter().any(|n| n == GEMMA4_DEFAULT_NOTE),
+        "{notes:#?}"
+    );
+}
+
+/// An alias' off over an unconfigured gemma4 row: OFF, and no sentence about
+/// the engine switching it on.
+#[test]
+fn an_alias_off_drops_the_default_sentence() {
+    let overrides = lmgw_core::ir::Params {
+        reasoning: Some(lmgw_core::ir::ReasoningControl {
+            enabled: Some(false),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let notes = capabilities::for_local_row(
+        &row("gemma4-e4b", LlamaParams::default()),
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        Some(&overrides),
+    )
+    .notes;
+    assert!(
+        notes[0].starts_with("Reasoning is OFF by default."),
+        "{notes:#?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n == GEMMA4_DEFAULT_NOTE),
+        "{notes:#?}"
+    );
+}
+
+/// `--no-jinja` in the freeform args: the reasoning note says why the row is
+/// off, and no trace or effort sentence follows it. (The tools sentence is
+/// read from the template text, which such a row does not render; tool
+/// calls do not read the freeform args yet, so it is not pinned here.)
+#[test]
+fn a_freeform_no_jinja_says_why_thinking_is_off() {
+    let mut model = row("gemma4-e4b", LlamaParams::default());
+    model.args = vec!["--no-jinja".into()];
+    let d = capabilities::for_local_row(
+        &model,
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+    );
+    assert_eq!(
+        d.notes[0],
+        "Thinking is off on this row: its extra llama-server flags include --no-jinja, so llama-server does not render the model's chat template (it formats the turns from its own built-in list) and hands the model no thinking switch, and no request can turn one on. Only a model that thinks unprompted still produces a trace."
+    );
+    assert!(
+        !d.notes.iter().any(|n| n.contains("reasoning_content")),
+        "{:#?}",
+        d.notes
+    );
+}
+
+/// `--no-jinja --chat-template chatml`, the pair llama-server's own startup
+/// error suggests: one statement of what the engine does (the built-in
+/// format, thinking off), and no note claiming the reasoning was read from
+/// the model file's template.
+#[test]
+fn no_jinja_with_a_built_in_template_is_one_statement() {
+    let mut model = row("gemma4-e4b", LlamaParams::default());
+    model.args = vec![
+        "--no-jinja".into(),
+        "--chat-template".into(),
+        "chatml".into(),
+    ];
+    let d = capabilities::for_local_row(
+        &model,
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+    );
+    assert_eq!(
+        d.notes[0],
+        "Thinking is off on this row: its extra llama-server flags include --no-jinja and --chat-template, so llama-server renders no chat template; it formats the turns in the built-in format it matches to that --chat-template, hands the model no thinking switch, and no request can turn one on. Only a model that thinks unprompted still produces a trace."
+    );
+    assert!(
+        !d.notes
+            .iter()
+            .any(|n| n.contains("chat template in the model file")),
+        "{:#?}",
+        d.notes
+    );
+}
+
+/// The Reasoning setting and a kwarg that disagree: the published value is
+/// the kwarg's, and a note says why.
+#[test]
+fn settings_that_disagree_say_which_one_decides() {
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert("enable_thinking".into(), serde_json::Value::Bool(false));
+    let notes = gemma4_notes(LlamaParams {
+        reasoning: Some("on".into()),
+        chat_template_kwargs: kwargs,
+        ..Default::default()
+    });
+    assert!(
+        notes[0].starts_with("Reasoning is OFF by default ("),
+        "{notes:#?}"
+    );
+    assert_eq!(
+        notes[1],
+        "The row sets thinking both ways: llama-server reads chat_template_kwargs.enable_thinking false after --reasoning on, and the later one decides."
+    );
+}
+
+/// A flag llama-server will not start with: published as if it were not
+/// there (gemma4 on), not named among the row's flags, and said.
+#[test]
+fn a_refused_flag_is_said_and_not_counted() {
+    let mut model = row("gemma4-e4b", LlamaParams::default());
+    model.args = vec!["-rea=off".into()];
+    let d = capabilities::for_local_row(
+        &model,
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+    );
+    assert_eq!(
+        d.capabilities.unwrap().reasoning.unwrap().enabled,
+        Some(true)
+    );
+    assert!(
+        d.notes[0].starts_with("Reasoning is ON by default. "),
+        "{:#?}",
+        d.notes
+    );
+    assert!(
+        d.notes.iter().any(|n| n
+            == "llama-server will not start with -rea=off in the extra llama-server flags (it takes no = spelling: -rea off); the reasoning published here reads the row as if that flag were not there."),
+        "{:#?}",
+        d.notes
+    );
+    let typed = gemma4_notes(LlamaParams {
+        reasoning: Some("maybe".into()),
+        ..Default::default()
+    });
+    assert!(
+        typed[0].starts_with("Reasoning is ON by default. "),
+        "{typed:#?}"
+    );
+    assert!(
+        typed.iter().any(|n| n
+            == "llama-server will not start with --reasoning maybe (it takes on, off or auto); the reasoning published here reads the row as if that flag were not there."),
+        "{typed:#?}"
+    );
+}
+
+/// A kwarg `enable_thinking` that is not a boolean: published as if it were
+/// not there, said with what the server does with it, and no sentence about
+/// the server handing the template true.
+#[test]
+fn a_kwarg_that_is_not_a_boolean_is_said() {
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert(
+        "enable_thinking".into(),
+        serde_json::Value::String("false".into()),
+    );
+    let notes = gemma4_notes(LlamaParams {
+        chat_template_kwargs: kwargs,
+        ..Default::default()
+    });
+    assert!(
+        notes[0].starts_with("Reasoning is ON by default. "),
+        "{notes:#?}"
+    );
+    assert!(
+        notes.iter().any(|n| n
+            == "The kwarg enable_thinking \"false\" in the row's chat_template_kwargs is not true or false: llama-server answers every request that does not set enable_thinking itself (as x-lmgw-reasoning: on|off does) with 400 (invalid type), and the reasoning published here reads the row as if that kwarg were not there."),
+        "{notes:#?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n == GEMMA4_DEFAULT_NOTE),
+        "{notes:#?}"
     );
 }
 

@@ -11,6 +11,7 @@ use lmgw_api_types::AgentChatOpened;
 use serde_json::json;
 
 use super::*;
+use crate::widgets::Busy;
 use crate::widgets::{Ico, Icon};
 
 #[component]
@@ -61,13 +62,13 @@ pub(super) fn RunActions(kind: String, ctx: RunCtx) -> impl IntoView {
                         // Amber, not red: the thread was created. A warning
                         // here is "it opened, and here is what is off about
                         // it" — an unserved alias, a missing MCP server.
-                        toasts.warn(w);
+                        toasts.warn_for("Opening the chat", w);
                     }
                     if let Some(go) = navigate.try_get_value() {
                         go(&v.url, Default::default());
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Opening the chat", e),
             }
         });
     };
@@ -91,15 +92,15 @@ pub(super) fn RunActions(kind: String, ctx: RunCtx) -> impl IntoView {
             <button
                 type="button"
                 class="btn suggested"
-                disabled=move || busy.get() || ctx.blocked()
+                disabled=move || ctx.blocked() aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
                 title=move || {
                     if ctx.blocked() {
                         why()
                     } else {
-                        "Open a Chat thread seeded from this agent, with the config as it stands".to_string()
+                        "Open a Chat conversation seeded from this agent, with the config as it stands".to_string()
                     }
                 }
-                on:click=open_chat
+                on:click=Busy::new(busy).press(open_chat)
             >
                 {move || if busy.get() { "Opening…" } else { "Open in Chat" }}
             </button>

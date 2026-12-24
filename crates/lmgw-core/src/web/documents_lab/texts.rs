@@ -195,7 +195,7 @@ pub(super) fn zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        let name = f.name().map_err(|e| e.to_string())?.into_owned();
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
         out.push((name, buf));

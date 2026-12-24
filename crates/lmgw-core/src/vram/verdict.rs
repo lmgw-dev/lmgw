@@ -453,7 +453,11 @@ impl VramScheduler {
         // (`partial::llama`, not done yet for rungs).
         let mut fp = self
             .plans
-            .local(&snap.settings.router.models_dir, &row)
+            .local_on(
+                &snap.settings.router.models_dir,
+                &row,
+                self.qsa_engine(snap, model_id),
+            )
             .await;
         fp.llama = None;
         Some(fp)
@@ -533,7 +537,10 @@ impl VramScheduler {
         match class {
             Class::Chat => {
                 let row = snap.local_models.iter().find(|m| m.model_id == model_id)?;
-                let fp = self.plans.local(&s.router.models_dir, row).await;
+                let fp = self
+                    .plans
+                    .local_on(&s.router.models_dir, row, self.qsa_engine(snap, model_id))
+                    .await;
                 let fp = self.gate_fit(snap, model_id, fp);
                 Some(self.fit_to_card(snap, class, model_id, fp))
             }

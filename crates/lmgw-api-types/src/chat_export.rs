@@ -63,7 +63,9 @@ pub struct ChatExport {
     pub folder: Option<ExportRef>,
     /// The thread's personality profile; `null` for none.
     pub profile: Option<ExportRef>,
-    /// Oldest first.
+    /// Every message of the thread in the order they were written, the
+    /// answers kept aside and what follows them included: `parent_id` and
+    /// `chosen` say where each one stands.
     pub messages: Vec<ExportMessage>,
     /// The attachments not yet sent with a message.
     pub draft_attachments: Vec<ExportAttachment>,
@@ -122,6 +124,15 @@ pub struct ExportThread {
 pub struct ExportMessage {
     pub id: i64,
     pub thread_id: i64,
+    /// The message before this one in its conversation; `null` for the
+    /// thread's first message. Answers given to one message again share it.
+    pub parent_id: Option<i64>,
+    /// Whether the conversation follows this message among the answers
+    /// that share its `parent_id` (exactly one of them is). The file holds
+    /// every message, the answers kept aside and what follows them
+    /// included; the conversation as it reads is the chosen line from the
+    /// first message.
+    pub chosen: bool,
     /// `user`, `assistant` or `tool`.
     pub role: String,
     pub content: String,

@@ -46,7 +46,7 @@ pub fn OperationDoc(op: Operation, components: Value) -> impl IntoView {
                     let params = params.clone();
                     move || {
                         view! {
-                            <h4 class="sv-h">"Parameters"</h4>
+                            <h3 class="sv-h">"Parameters"</h3>
                             <div class="sv-params">
                                 <For each=move || params.clone() key=|p| p.to_string() let:p>
                                     {render_param_row(p)}
@@ -58,17 +58,17 @@ pub fn OperationDoc(op: Operation, components: Value) -> impl IntoView {
 
                 {body.clone().map(|(mime, schema)| {
                     view! {
-                        <h4 class="sv-h">
+                        <h3 class="sv-h">
                             "Request body"
                             <span class="dim">
                                 " · " {mime} {if body_required { " · required" } else { " · optional" }}
                             </span>
-                        </h4>
+                        </h3>
                         {components.with_value(|c| schema_view(&schema, c, &[], body_required))}
                     }
                 })}
 
-                <h4 class="sv-h">"Responses"</h4>
+                <h3 class="sv-h">"Responses"</h3>
                 <div class="sv-responses">
                     {
                         let responses = responses.clone();
@@ -84,7 +84,7 @@ pub fn OperationDoc(op: Operation, components: Value) -> impl IntoView {
                     let sse_events = sse_events.clone();
                     move || {
                         view! {
-                            <h4 class="sv-h">"SSE events"</h4>
+                            <h3 class="sv-h">"SSE events"</h3>
                             <div class="sv-responses">
                                 <For each=move || sse_events.clone() key=|(n, _)| n.clone() let:ev>
                                     {

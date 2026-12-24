@@ -206,6 +206,7 @@ async fn enabling_the_row_back_still_validates() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("unified KV"), "{err}");
     assert!(!get_by_id(&state, "toggle-back-on").await.enabled);
@@ -237,6 +238,7 @@ async fn a_plain_update_that_leaves_it_enabled_still_validates() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("unified KV"), "{err}");
 }

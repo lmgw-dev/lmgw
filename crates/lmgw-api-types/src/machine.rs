@@ -184,7 +184,7 @@ pub struct SettingsFitChange {
     pub class: String,
     /// The model whose own setting this is; `None` for the class's setting.
     pub model: Option<String>,
-    /// The field as the dashboard names it: "Settings → Runtimes → Chat →
+    /// The field as the dashboard names it: "Settings → Model containers → Chat →
     /// Image" for a class, "Image override" or "Extra podman run args
     /// override" on a model's page.
     pub field: String,

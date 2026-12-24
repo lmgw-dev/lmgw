@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use lmgw_api_types::UpstreamView;
 
 use super::{protocol_label, Catalog, Page, Sel, LLAMA_CPP};
-use crate::fmt::grouped;
+use crate::fmt::count_of;
 use crate::pages::collection::{host_of, matches, CollectionPane, Item, Line};
 use crate::widgets::list_pane::ListRefs;
 use crate::widgets::{filter_words, Dot, Ico, Icon};
@@ -35,8 +35,8 @@ pub(super) fn catalog_words(u: &UpstreamView, cat: Option<&Catalog>) -> Option<S
         return None;
     }
     match cat {
-        Some(Catalog::Ready(n)) if u.expose_all => Some(format!("{} models", grouped(*n as u64))),
-        Some(Catalog::Ready(n)) => Some(format!("{} models · aliases only", grouped(*n as u64))),
+        Some(Catalog::Ready(n)) if u.expose_all => Some(count_of(*n, "models")),
+        Some(Catalog::Ready(n)) => Some(format!("{} · aliases only", count_of(*n, "models"))),
         _ => None,
     }
 }
@@ -106,7 +106,7 @@ pub(super) fn UpList(
             Some(l) => {
                 let off = l.iter().filter(|u| !u.enabled).count();
                 let quota = l.iter().filter(|u| u.quota.is_some()).count();
-                let mut parts = vec![crate::fmt::count_of(l.len(), "upstreams")];
+                let mut parts = vec![count_of(l.len(), "upstreams")];
                 if off > 0 {
                     parts.push(format!("{off} disabled"));
                 }
@@ -131,11 +131,14 @@ pub(super) fn UpList(
             loaded=Signal::derive(move || page.list.with(Option::is_some))
             error=page.error
             retry=Callback::new(move |()| page.retry())
-            empty="No upstreams yet: add your first provider with +"
+            things="upstreams"
+            action="add your first provider with +"
+            what="the upstream list"
             sel=sel
             narrow=narrow
             refs=refs
             open_row=open_row
+            nav_out=page.list_nav
             actions=ViewFn::from(move || {
                 view! {
                     <button

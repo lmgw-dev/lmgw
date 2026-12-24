@@ -212,7 +212,7 @@ pub fn class_section(class: &str) -> Option<&'static str> {
 /// restart.
 pub async fn set_class_default(class: &str, image: &str) -> Result<MessageAck> {
     let Some(patch) = class_default_patch(class, image) else {
-        return Err(crate::api::Error::Transport(format!(
+        return Err(crate::api::Error::Client(format!(
             "'{class}' is not a class with a default image"
         )));
     };

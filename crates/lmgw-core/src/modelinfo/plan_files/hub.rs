@@ -116,6 +116,11 @@ pub async fn from_hub(
     target: Option<Class>,
 ) -> Result<PlanFiles, ReadError> {
     let rel = hf::dest_rel_path(repo, file).map_err(ReadError::file)?;
+    // Which graph an indexer is charged by: the chat class's image's.
+    state
+        .vram
+        .read_class_qsa_engine(state, &state.snapshot())
+        .await;
     let weights = entry(listing, file).ok_or_else(|| {
         ReadError::file(format!(
             "{file} is not in {repo}'s file list at main — lmgw__hf_repo lists what is"
@@ -164,7 +169,7 @@ pub async fn from_hub(
     } else {
         parts.push(Err(String::new()));
     }
-    let whole = Whole::of(&head.summary, &parts);
+    let whole = Whole::of(file, &head.summary, &parts);
     let summary = super::set_summary(head.summary, &parts);
     let found_in = target.unwrap_or_else(|| match super::super::class_for(&summary).0 {
         "aux" => Class::Aux,
@@ -275,9 +280,11 @@ pub async fn from_hub(
         layer_elements: whole.layer_elements,
         host_input_elements: whole.host_input_elements,
         overhead_bytes: whole.overhead_bytes,
+        later_unread: whole.later_unread,
         notes,
         found_in,
         in_aux_dir,
+        engine: state.vram.class_qsa_engine(&state.snapshot()),
         source: Source::Hub {
             repo: repo.to_string(),
             file: file.to_string(),

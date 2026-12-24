@@ -7,7 +7,7 @@
 //! - **The bound** is the memory lmgw may use, read as the tool pool reads
 //!   it (`pool_size::read`: a cgroup limit below the machine's memory, else
 //!   the machine's memory). Where the memory is not read yet (Windows,
-//!   macOS) nothing is bounded, and Settings › Documents says so.
+//!   macOS) nothing is bounded, and Settings › Document conversion says so.
 //! - **A share** is the request's upload and its output budget
 //!   (`super::upload::request_share`: the declared body length, or the most
 //!   `max_body_mb` allows for a body sent without one), taken *before* the

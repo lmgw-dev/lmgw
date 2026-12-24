@@ -144,13 +144,47 @@ pub fn sf_list(hops: &[(String, FallbackReason)]) -> String {
         .join(", ")
 }
 
-/// What the request carries to every hop: the site's route check and whose
-/// traffic it is. Policy (scope and budget) is not checked again per hop
-/// (§14.9).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Walk {
+/// What the request carries to every hop: the site's route check, whose
+/// traffic it is, and what its caller does before a local hop is admitted.
+/// Policy (scope and budget) is not checked again per hop (§14.9).
+#[derive(Clone, Copy)]
+pub(crate) struct Walk<'a> {
     pub(crate) check: RouteCheck,
     pub(crate) origin: Origin,
+    /// The caller's step before a local hop's admission ([`BeforeLocal`]):
+    /// `None` for a caller that holds no claim of its own.
+    pub(crate) before_local: Option<&'a dyn BeforeLocal>,
+}
+
+impl<'a> Walk<'a> {
+    /// A walk for `check` as `origin`'s traffic, with no step before a
+    /// local hop.
+    pub(crate) fn new(check: RouteCheck, origin: Origin) -> Self {
+        Self {
+            check,
+            origin,
+            before_local: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Walk<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Walk")
+            .field("check", &self.check)
+            .field("origin", &self.origin)
+            .field("before_local", &self.before_local.is_some())
+            .finish()
+    }
+}
+
+/// A caller's step before a local hop the walk reached is admitted, as it
+/// takes it before the route its own resolve picked (an image tool call's
+/// claim hook: the Chat's tool loop lets its GPU claim go when the route
+/// lands on the GPU, so the hop's admission does not wait behind the very
+/// request it serves).
+pub(crate) trait BeforeLocal: Send + Sync {
+    fn before_admit<'a>(&'a self, route: &'a Route) -> crate::erased::Erased<'a, ()>;
 }
 
 /// Where a walk from a hop that cannot answer went.
@@ -286,10 +320,10 @@ pub(crate) fn past_disabled(
 /// The static stop of the hop `key` (whose route is `route`), if any
 /// (module doc): a local hop held, a CPU row's GPU container under the
 /// hold, a cloud hop with a fallback whose upstream is remembered out of
-/// quota (§14.6) on a request whose `check` falls back on a quota, or — for
-/// a caller that may fall back (`at`) — a GPU hop with a fallback the last
-/// machine check says this computer cannot start (machine-check design
-/// §2.5, [`super::machine_setup::stop`]). A pinned caller is never swapped
+/// quota (§14.6) on a request whose `check` falls back on a quota and that
+/// is not pinned, or — for a caller that may fall back (`at`) — a GPU hop
+/// with a fallback the last machine check says this computer cannot start
+/// (machine-check design §2.5, [`super::machine_setup::stop`]). A pinned caller is never swapped
 /// for that verdict (D97): it tries the start, whose failure answers it
 /// `gpu_setup`, rather than a fallback it would refuse.
 pub(super) fn stop_at(
@@ -304,7 +338,7 @@ pub(super) fn stop_at(
         return Some(Stop::block(block, key));
     }
     let Some(target) = crate::vram::classify(route) else {
-        return quota_stop(state, snap, route, key, check);
+        return quota_stop(state, snap, route, key, check, at);
     };
     match crate::vram::gpu_container_under_hold(state, snap, &target) {
         Some(GatewayError::GpuHold { detail, .. }) => Some(Stop {
@@ -321,15 +355,19 @@ pub(super) fn stop_at(
 /// A cloud hop skipped for its upstream's remembered quota (§14.6): only
 /// with a fallback to skip to — without one the request goes to the
 /// upstream, so its client gets the provider's own answer and the memory
-/// learns when the credit is back.
+/// learns when the credit is back. Never for a pinned caller (`at`): a
+/// corpus's embedder or reranker would only refuse the fallback's answer
+/// after it ran, so it gets the hop's own quota error, as at the send
+/// (`proxy::hand_on`).
 fn quota_stop(
     state: &SharedState,
     snap: &Snapshot,
     route: &Route,
     key: &HopKey,
     check: RouteCheck,
+    at: AtAdmission,
 ) -> Option<Stop> {
-    if !check.quota_falls_back() || snap.fallback_of(key).is_none() {
+    if at == AtAdmission::Pinned || !check.quota_falls_back() || snap.fallback_of(key).is_none() {
         return None;
     }
     // A look that takes nothing: a re-check that is due is the send's to
@@ -459,7 +497,7 @@ pub(crate) async fn walk_static(
 /// ([`take`]). `from` is the hop that falls back: its name and identity.
 pub(crate) fn fall_back<'a>(
     state: &'a SharedState,
-    walk: Walk,
+    walk: Walk<'a>,
     mut chain: Chain,
     from: (&'a str, HopKey),
     next: FallbackRoute,
@@ -494,7 +532,7 @@ pub(crate) fn fall_back<'a>(
 /// would.
 pub(crate) fn take<'a>(
     state: &'a SharedState,
-    walk: Walk,
+    walk: Walk<'a>,
     mut chain: Chain,
     name: String,
     key: HopKey,
@@ -551,6 +589,9 @@ pub(crate) fn take<'a>(
                 headers,
             });
         }
+        if let Some(before) = walk.before_local {
+            before.before_admit(&route).await;
+        }
         let admitted = match walk.origin {
             Origin::Background => {
                 super::guest::admit(
@@ -603,10 +644,7 @@ pub(crate) async fn from_hold(
         Some(c) => HopKey::Candidate(c.row.id),
         None => HopKey::Local(hold.class(), hold.model_id().to_string()),
     };
-    let walk = Walk {
-        check,
-        origin: hold.origin(),
-    };
+    let walk = Walk::new(check, hold.origin());
     let tried = {
         let mut c = chain.clone();
         c.leave(hold.alias(), key.clone());

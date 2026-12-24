@@ -30,7 +30,7 @@ pub fn parse_env(raw: &str) -> Result<Vec<(String, String)>, String> {
         }
         let (k, v) = line
             .split_once('=')
-            .ok_or_else(|| format!("invalid env line (expected KEY=VALUE): {line}"))?;
+            .ok_or_else(|| format!("Invalid env line (expected KEY=VALUE): {line}"))?;
         out.push((k.trim().to_string(), v.trim().to_string()));
     }
     Ok(out)
@@ -47,7 +47,7 @@ pub fn parse_headers(raw: &str) -> Result<Vec<(String, String)>, String> {
         }
         let (n, v) = line
             .split_once(':')
-            .ok_or_else(|| format!("invalid header line (expected Name: Value): {line}"))?;
+            .ok_or_else(|| format!("Invalid header line (expected Name: Value): {line}"))?;
         out.push((n.trim().to_string(), v.trim().to_string()));
     }
     Ok(out)
@@ -102,7 +102,7 @@ pub fn parse_capabilities_override(v: &Value) -> Result<Option<Value>, String> {
         Value::Null => return Ok(None),
         Value::String(s) if s.trim().is_empty() => return Ok(None),
         Value::String(s) => serde_json::from_str::<Value>(s.trim())
-            .map_err(|e| format!("capabilities_override: invalid JSON ({e})"))?,
+            .map_err(|e| format!("The capability override is not valid JSON ({e})"))?,
         other => other.clone(),
     };
     let check_base = Derived {
@@ -139,7 +139,7 @@ pub(super) fn require_all(missing: &[(&str, bool)]) -> Result<(), String> {
     if absent.is_empty() {
         return Ok(());
     }
-    Err(format!("create requires: {}", absent.join(", ")))
+    Err(format!("A create needs: {}", absent.join(", ")))
 }
 
 /// Reject an empty path or one that escapes the dir it will be joined onto
@@ -211,13 +211,13 @@ pub(crate) fn resolve_model_class(
     let matches = find_model_classes(snap, model_id);
     match matches.len() {
         0 => Err(format!(
-            "no model named '{model_id}' is configured in any class"
+            "No model named '{model_id}' is configured in any class"
         )),
         1 => {
             let found = matches[0];
             match given {
                 Some(g) if g != found => Err(format!(
-                    "target '{}' does not match model '{model_id}', which is a {found} model",
+                    "The target '{}' does not match model '{model_id}', which is a {found} model",
                     g.as_str()
                 )),
                 _ => Ok(found),
@@ -226,7 +226,7 @@ pub(crate) fn resolve_model_class(
         _ => match given {
             Some(g) if matches.contains(&g) => Ok(g),
             _ => Err(format!(
-                "model '{model_id}' exists in more than one class ({}) — pass target to \
+                "The model '{model_id}' exists in more than one class ({}) — pass target to \
                  disambiguate",
                 matches
                     .iter()
@@ -249,7 +249,7 @@ pub(crate) fn resolve_model_class(
 pub(super) fn parse_upstream_kind(s: &str) -> Result<UpstreamKind, String> {
     match UpstreamKind::parse(s) {
         Some(UpstreamKind::SdCpp) | None => Err(format!(
-            "invalid kind '{s}' (generic|llama_server|audio_cpp). Local image models are rows in \
+            "Invalid kind '{s}' (generic|llama_server|audio_cpp). Local image models are rows in \
              the image class, not upstreams."
         )),
         Some(kind) => Ok(kind),
@@ -265,7 +265,7 @@ pub(crate) fn parse_class_target(target: Option<&str>) -> Result<Option<Class>, 
         Some("aux") => Ok(Some(Class::Aux)),
         Some("audio") => Ok(Some(Class::Audio)),
         Some("image") => Ok(Some(Class::Image)),
-        Some(other) => Err(format!("unknown target '{other}' (chat|aux|audio|image)")),
+        Some(other) => Err(format!("Unknown target '{other}' (chat|aux|audio|image)")),
     }
 }
 
@@ -445,7 +445,7 @@ pub fn patch_from_args<T: for<'de> Deserialize<'de>>(
     args: Option<Map<String, Value>>,
 ) -> Result<T, String> {
     let value = Value::Object(args.unwrap_or_default());
-    serde_json::from_value(value).map_err(|e| format!("invalid arguments: {e}"))
+    serde_json::from_value(value).map_err(|e| format!("Invalid arguments: {e}"))
 }
 
 /// Whether a mode permits a given tool class, with an error naming the setting
@@ -458,7 +458,7 @@ pub fn check_mode(mode: SelfAdmin, needs_write: bool) -> Result<(), String> {
                 .to_string(),
         ),
         (SelfAdmin::ReadOnly, true) => Err(
-            "this tool mutates gateway configuration and self-admin is set to read_only — \
+            "This tool mutates gateway configuration and self-admin is set to read_only — \
              set Self-admin tools under Settings → Network & access to 'full' to allow it"
                 .to_string(),
         ),

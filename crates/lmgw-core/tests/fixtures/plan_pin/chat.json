@@ -3,7 +3,7 @@
   "configured_as": [],
   "configured_note": "Models already serving this GGUF, and how they differ from the plan. Values the plan read out of the file are facts; the rest are defaults a deliberate variant (a CPU-only twin, a short-context twin) may be overriding on purpose — so this is a proposal to review, not a correction to apply blindly. The one exception is 'unset', which lists configuration the file provably cannot support.",
   "model_id": "demo-chat",
-  "next_step": "pass these to lmgw__local_model_set action=create (adding model_id), then lmgw__container target=chat action=apply, then lmgw__local_model_test",
+  "next_step": "pass these to lmgw__local_model_set action=create (adding model_id), then lmgw__container target=chat action=apply, then lmgw__local_model_test (the plan does not try the projector: the test loads it)",
   "params": {
     "cache_type_k": "q8_0",
     "cache_type_v": "q8_0",
@@ -34,7 +34,7 @@
   },
   "target": "chat",
   "warnings": [
-    "projector support is not verified by the plan — run lmgw__local_model_test after applying",
+    "Pictures: not tried yet. The first picture you send checks it.",
     "on the GPU at ctx_size 131072, this row's estimated footprint is 1.6 GiB (weights 14.0 MiB, KV cache 1.6 GiB) plus the 32.0 MiB headroom, more than the declared GPU memory budget, 160 MiB (Settings → GPU → Admission → Budget): admission will refuse to load it (\"no eviction can make it fit\"). The largest ctx_size that fits is 9216 (127 MiB there). The plan keeps the trained context, so the overrun stays visible: lower ctx_size to at most 9216 yourself, or run it on the CPU (n_gpu_layers 0)"
   ]
 }

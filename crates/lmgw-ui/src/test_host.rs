@@ -16,6 +16,8 @@
 //!   banner and no card above its empty state, and a `gpu_setup` card is its
 //!   sentence alone, as a paired device's sidebar shows them (machine-check
 //!   design D178);
+//! - no connection state (`ChatHost::down` is `None`), so the Chat says every
+//!   read that got no answer itself, as a paired device's sidebar does;
 //! - the HTML preview in a page of the host's that receives the HTML by
 //!   `postMessage` (`PreviewFrame::Posted`, served by the check's proxy).
 //!

@@ -281,7 +281,7 @@ impl Runner {
                     Some((code, msg)) => Some(self.refused(action, code.as_deref(), msg)),
                     None if !ended => Some(
                         "the action's stream ended without its picture; it may still arrive when \
-                         the thread is read again"
+                         the conversation is read again"
                             .to_string(),
                     ),
                     None => None,
@@ -510,7 +510,7 @@ pub(super) fn ActionBar(
                 class="btn sm"
                 data-media-action="attach"
                 title="Add the picture to the next message, so the model sees it"
-                disabled=attaching
+                aria-disabled=move || attaching().then_some("true")
                 aria-busy=move || attaching().then_some("true")
                 on:click=move |_| ctx.attach.run(attach_a.clone())
             >

@@ -290,15 +290,15 @@ pub fn notes(limit: &InputLimit, alias: &str) -> Vec<String> {
     let mut out = Vec::new();
     if limit.tokens.is_none() {
         out.push(format!(
-            "the per-input limit of '{alias}' is unknown to this gateway, so chunk_tokens could \
-             not be checked against it — an oversized chunk shows up as an embedding error on \
-             its file"
+            "The per-input limit of '{alias}' is unknown to this gateway, so the chunk size \
+             could not be checked against it: an oversized chunk shows up as an embedding error \
+             on its file"
         ));
     }
     if limit.tokenizer == "tiktoken_guess" {
         out.push(format!(
             "'{alias}' has no tokenizer this gateway can reach, so chunks are sized with \
-             tiktoken o200k_base — an approximation of its tokens"
+             tiktoken o200k_base, an approximation of its tokens"
         ));
     }
     out

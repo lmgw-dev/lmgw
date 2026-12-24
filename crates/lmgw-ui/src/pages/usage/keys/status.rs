@@ -1,15 +1,14 @@
 //! Nothing selected: what the keys add up to and the ways to add one. The
 //! global budget against this period's spend, the form that creates a key
-//! (two kinds, one form; a client key can be created already fenced),
-//! pairing a device with the link strip above it, the transfers between
-//! devices, and why a budget refusal is a 403.
+//! (two kinds, one form; a client key can be created already limited), the
+//! way to Apps & devices (pairing, the device link, the transfers), and why
+//! a budget refusal is a 403.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use lmgw_api_types::{KeyCreated, KeysResponse, ToolInventory};
 use serde_json::json;
 
-use super::super::devices::{LinkStrip, TransfersSection};
 use super::super::scope_editor::{AliasScopeEditor, ScopeState, ToolScopeEditor};
 use super::super::*;
 use super::detail::FreshNote;
@@ -17,7 +16,7 @@ use super::{Fresh, KeysCtx};
 use crate::fmt::grouped;
 use crate::widgets::nav_split::{track_scroll, DetailHead};
 use crate::widgets::{
-    use_toasts, ActionRow, ComboRow, EntryRow, Explain, Ico, Icon, PrefGroup, StackRow, SwitchRow,
+    use_toasts, Busy, ComboRow, EntryRow, Explain, Ico, Icon, Loading, PrefGroup, SwitchRow,
 };
 
 #[component]
@@ -30,10 +29,6 @@ pub(super) fn StatusPage(page: KeysCtx, narrow: Memo<bool>, back: Callback<()>) 
                 .map(|k| k.keys.iter().filter(|r| r.kind == "device").count())
         })
     });
-    let auth_off = move || {
-        keys.data
-            .with(|d| d.as_ref().is_some_and(|k| !k.auth_enabled))
-    };
     view! {
         <DetailHead narrow=narrow back=back title="Keys & budgets" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll" tabindex="-1" on:scroll=move |ev| track_scroll(&ev, scrolled)>
@@ -43,7 +38,7 @@ pub(super) fn StatusPage(page: KeysCtx, narrow: Memo<bool>, back: Callback<()>) 
                         <Icon ico=Ico::Key/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Keys & budgets"</h1>
+                        <h2>"Keys & budgets"</h2>
                         <div class="sub">
                             "Every credential and internal identity, with its scope, budget and spend. "
                             "Pick one in the list, or add one."
@@ -66,36 +61,22 @@ pub(super) fn StatusPage(page: KeysCtx, narrow: Memo<bool>, back: Callback<()>) 
                     </a>
                 </PrefGroup>
                 <KeyCreate page=page/>
-                <PrefGroup
-                    title="Devices"
-                    desc="A client app — a desktop assistant, a phone — pairs with a link that carries a key of its own: the Chat API and /v1 under that key's scope and budget, and nothing of this dashboard."
-                >
-                    <Show when=auth_off>
-                        <div class="prow notice-row warn">
-                            "Require API key is off: anyone who reaches this gateway's address uses /v1 "
-                            "without a key, whatever a device's scope and budget say. Switch it on under "
-                            <a href="/settings">"Settings → Network & access"</a>
-                            "."
+                // The paired devices are keys and listed here; pairing, the
+                // device link and the transfers are on Apps & devices.
+                <PrefGroup title="Devices">
+                    <a class="prow action" href="/apps">
+                        <div class="prow-text">
+                            <span class="prow-title">"Devices"</span>
+                            <span class="prow-sub">{move || match devices.get() {
+                                Some(n) if n > 0 => format!(
+                                    "Paired apps and Kai are under Apps & devices; {} under Devices in the list",
+                                    crate::fmt::count_of(n, "devices")
+                                ),
+                                _ => "Paired apps and Kai are under Apps & devices".to_string(),
+                            }}</span>
                         </div>
-                    </Show>
-                    <ActionRow
-                        title="Pair a device…"
-                        sub=Signal::derive(move || match devices.get() {
-                            None => String::new(),
-                            Some(0) => "No device is paired yet".to_string(),
-                            Some(n) => format!("{} paired: under Devices in the list", crate::fmt::count_of(n, "devices")),
-                        })
-                        chevron=true
-                        on_click=Callback::new(move |()| page.devices.pair_open.set(true))
-                    />
-                    <StackRow title="Device link" class="dev-strip-row">
-                        <LinkStrip keys=keys refresh=page.refresh/>
-                    </StackRow>
-                </PrefGroup>
-                <PrefGroup title="Transfers">
-                    <StackRow class="xfer-row">
-                        <TransfersSection/>
-                    </StackRow>
+                        <Icon ico=Ico::Right class="prow-chevron"/>
+                    </a>
                 </PrefGroup>
                 <div class="pref-group kexplain">
                     <Explain
@@ -113,7 +94,7 @@ pub(super) fn StatusPage(page: KeysCtx, narrow: Memo<bool>, back: Callback<()>) 
                         <code>"/mcp/admin"</code> " ask for — it is named " <code>"owner:<name>"</code>
                         " and stays copyable from its page. A device key is a paired client app's: the "
                         "Chat API and " <code>"/v1"</code> " under its own scope and budget, hash-only — "
-                        "New token pairs it again."
+                        "New key… pairs it again."
                     </Explain>
                 </div>
             </div>
@@ -181,9 +162,13 @@ fn GlobalBudget(keys: Src<KeysResponse>) -> impl IntoView {
         {line}
         <Show when=move || keys.data.with(Option::is_none)>
             <div class="prow">
-                <span class="prow-sub">
-                    {move || if keys.err.with(Option::is_some) { "Not loaded" } else { "Loading…" }}
-                </span>
+                {move || {
+                    if keys.err.with(Option::is_some) {
+                        view! { <span class="prow-sub">"Not loaded"</span> }.into_any()
+                    } else {
+                        view! { <Loading what="the global budget"/> }.into_any()
+                    }
+                }}
             </div>
         </Show>
     }
@@ -250,15 +235,21 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
         }
         let k = kind.get_untracked();
         let mut body = json!({ "name": n, "kind": k });
+        let mut made_scope = None;
         // Only a client key has a scope, and only a scope that narrows
         // anything is sent.
         if k == "client" && scope_open.get_untracked() && !scope.is_default() {
             if scope.tool_mode.get_untracked() != "all" && scope.groups.get_untracked().is_none() {
-                toasts.err("the tool list is still loading — try again in a moment");
+                toasts.err("The tool list is still loading: try again in a moment");
                 return;
             }
-            body["scope_mode"] = json!(scope.scope_mode.get_untracked());
-            body["scope_patterns"] = json!(untrack(|| scope.alias_patterns()));
+            let model_scope = super::ModelScope {
+                mode: scope.scope_mode.get_untracked(),
+                patterns: untrack(|| scope.alias_patterns()),
+            };
+            body["scope_mode"] = json!(model_scope.mode);
+            body["scope_patterns"] = json!(model_scope.patterns);
+            made_scope = Some(model_scope);
             body["tool_scope_mode"] = json!(scope.tool_mode.get_untracked());
             body["tool_scope_patterns"] = json!(untrack(|| scope.tool_patterns()));
         }
@@ -270,7 +261,7 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
                 Ok(v) => v,
                 Err(e) => {
                     busy.try_set(false);
-                    toasts.err(e.to_string());
+                    toasts.err_for("Creating the key", e);
                     return;
                 }
             };
@@ -286,28 +277,32 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
                     id,
                     name: v.name,
                     key: v.key,
+                    scope: made_scope,
                 }))
                 .is_none();
             page.refresh.try_update(|n| *n = n.wrapping_add(1));
             if !alive.alive() {
                 // Leaving the status page disposed the form's signals;
                 // reading one (`scope.load`) would trap the module.
-                toasts.warn(if !kept {
-                    if k == "owner" {
-                        format!(
-                            "key '{named}' was created, but Keys & budgets was left before it \
+                toasts.warn_for(
+                    "Creating the key",
+                    if !kept {
+                        if k == "owner" {
+                            format!(
+                                "Key '{named}' was created, but Keys & budgets was left before it \
                              could be shown; it stays copyable from its page there"
-                        )
-                    } else {
-                        format!(
-                            "key '{key_name}' was created, but Keys & budgets was left before \
+                            )
+                        } else {
+                            format!(
+                                "Key '{key_name}' was created, but Keys & budgets was left before \
                              its secret could be shown, and it is not shown again: revoke it on \
                              its page there and create another"
-                        )
-                    }
-                } else {
-                    format!("key '{named}' was created: its page in the list shows it")
-                });
+                            )
+                        }
+                    } else {
+                        format!("Key '{named}' was created: its page in the list shows it")
+                    },
+                );
                 return;
             }
             busy.set(false);
@@ -315,11 +310,21 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
             scope.load("all", "", "all", "");
             scope_open.set(false);
             let q = super::list_query(&window().location().search().unwrap_or_default());
+            // The key's page shows it once: the focus goes to its Copy.
+            page.fresh_focus.set(true);
             page.go(&format!("/usage/keys/{id}{q}"), false);
         });
     };
     let blank = move || name.with(|n| n.trim().is_empty());
     let client = move || kind.get() == "client";
+    // A name typed or the fence switched on is a draft: leaving the page
+    // with it asks first.
+    page.nav.guard().watch_in(
+        "the new key",
+        Signal::derive(move || !blank() || scope_open.get()),
+        Signal::stored("/usage/keys".to_string()),
+    );
+    let go_id = crate::widgets::field_ctx::unique_id("key-create-go");
     view! {
         <section class="pref-group key-create" node_ref=box_ref>
             <div class="pref-head">
@@ -343,8 +348,8 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
                 <ComboRow title="Kind" value=kind options=kind_opts/>
                 <Show when=client>
                     <SwitchRow
-                        title="Fence it now"
-                        sub="Narrow its aliases and tools before it exists, so it is never wide open"
+                        title="Limit it before it is made"
+                        sub="Choose the models and tools it can reach now, so it never reaches everything"
                         value=scope_open
                     />
                 </Show>
@@ -360,9 +365,11 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
                 </Show>
                 <div class="prow key-create-go">
                     <div class="prow-text">
-                        <span class="prow-sub">
+                        <span class="prow-sub" id=go_id.clone()>
                             {move || {
-                                if client() {
+                                if blank() {
+                                    "Name the key first"
+                                } else if client() {
                                     "Creates the key at once and shows its plaintext on its page, once"
                                 } else {
                                     "Creates the key at once, named owner:<name>"
@@ -373,8 +380,12 @@ fn KeyCreate(page: KeysCtx) -> impl IntoView {
                     <div class="prow-end">
                         <button
                             class="btn suggested"
-                            disabled=move || blank() || busy.get()
-                            on:click=move |_| create()
+                            disabled=blank
+                            aria-disabled=Busy::new(busy).aria_disabled()
+                            aria-busy=Busy::new(busy).aria_busy()
+                            title=move || blank().then_some("Name the key first")
+                            aria-describedby=go_id
+                            on:click=Busy::new(busy).press(move |_| create())
                         >
                             {move || if busy.get() { "Creating…" } else { "Create key" }}
                         </button>

@@ -96,7 +96,7 @@ fn the_chosen_model_its_fallback_and_their_upstreams_are_refused() {
         let why = refusal(&s, tool, Some(&args(a.clone())));
         let why = why.unwrap_or_else(|| panic!("{tool} {a} passed"));
         assert!(
-            why.contains("Nothing was changed") && why.contains("Settings › Documents"),
+            why.contains("Nothing was changed") && why.contains("Settings › Document conversion"),
             "{why}"
         );
     }
@@ -320,8 +320,9 @@ fn a_refusal_names_the_setting_the_model_and_the_hop() {
     let a = args(json!({"action": "update", "id": 2, "upstream_model": "x"}));
     let why = refusal(&s, "lmgw__model_set", Some(&a)).unwrap();
     assert!(
-        why.contains("the page-reading model 'example-vision', chosen on Settings › Documents")
-            && why.contains("through its fallback 'example-backup'")
+        why.contains(
+            "the page-reading model 'example-vision', chosen on Settings › Document conversion"
+        ) && why.contains("through its fallback 'example-backup'")
             && why.contains("The owner changes it in the dashboard. Nothing was changed"),
         "{why}"
     );

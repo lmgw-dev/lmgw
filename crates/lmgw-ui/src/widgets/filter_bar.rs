@@ -10,6 +10,7 @@ use leptos::html;
 use leptos::prelude::*;
 
 use crate::fmt::{count_of, grouped};
+use lmgw_ui_kit::widgets::load_error::DASH;
 
 /// A filter set elsewhere (a clicked row, a URL) and the callback that removes it.
 type FilterChip = (String, Callback<()>);
@@ -36,6 +37,13 @@ pub struct FacetSet {
 /// "Showing 17 of 395 models · Clear". Clear empties the search, resets the
 /// facet to All and calls `on_clear`, which is where a caller resets the
 /// filters it owns (the ones behind `chips` and `extra`).
+///
+/// `counts_known`: while it is false (the list has not been read yet, or its
+/// read failed) every count is unknown, so each chip says "—" where its
+/// number goes and the count reads "— <noun>", never "All 0". The chips
+/// keep their place and can be pressed; `facets.items` may stay empty
+/// until then, so one bar serves before and after the read. Unset, the
+/// counts are always known.
 ///
 /// `/` focuses the search box when no field has focus and no modal is open
 /// (the first search box on the page, if there are several — see
@@ -75,16 +83,20 @@ pub fn FilterBar(
     /// or while there is nothing to count yet ("Loading…"). Empty: the count.
     #[prop(optional, into)]
     status: Option<Signal<String>>,
+    /// The counts are read (see above); unset, always.
+    #[prop(optional, into)]
+    counts_known: Option<Signal<bool>>,
 ) -> impl IntoView {
     let input: NodeRef<html::Input> = NodeRef::new();
     let noun = StoredValue::new(noun);
+    let known = move || counts_known.is_none_or(|k| k.get());
 
     let narrowed = move || {
         !query.with(|q| q.trim().is_empty())
             || facets.is_some_and(|f| !f.active.with(String::is_empty))
             || chips.is_some_and(|c| c.with(|c| !c.is_empty()))
             || active.is_some_and(|a| a.get())
-            || shown.get() != total.get()
+            || (known() && shown.get() != total.get())
     };
     let clear = move || {
         query.set(String::new());
@@ -153,7 +165,11 @@ pub fn FilterBar(
                                 on:click=move |_| f.active.set(id.clone())
                             >
                                 {label}
-                                <span class="count">{move || grouped(n.get() as u64)}</span>
+                                <span class="count">
+                                    {move || {
+                                        if known() { grouped(n.get() as u64) } else { DASH.to_string() }
+                                    }}
+                                </span>
                             </button>
                         }
                     };
@@ -193,6 +209,9 @@ pub fn FilterBar(
                 {move || {
                     if let Some(st) = status.map(|s| s.get()).filter(|s| !s.is_empty()) {
                         return st;
+                    }
+                    if !known() {
+                        return noun.with_value(|n| format!("{DASH} {n}"));
                     }
                     let (s, t) = (shown.get(), total.get());
                     let all = noun.with_value(|n| count_of(t, n));

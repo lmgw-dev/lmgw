@@ -1,0 +1,97 @@
+[
+ {
+  "js": "'A Folder settings Save that turns a folder into an ongoing chat (or back) keeps the keyboard focus on the folder in the Conversations list: the folder head is the same element before and after the save, its Ongoing mark drawn into it, where the head was drawn anew under the focus and left it on <body>. It CREATES a folder named focus-ongoing-demo and DELETES it again at the end (any left by an earlier run first). SETUP: a dev instance with the alias fake-echo (scripts/chat-actions-setup.sh) and scripts/mock-openai.py on its port. Run: scripts/ui-drive.py scripts/drive/chat-folder-ongoing-focus.json --dsf 1.25 --size 1152x768 --token-file <dir>.token --base http://<addr> --podman-guard <prefix> (also at 800x600)'"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "js": "(async () => { const h = {'content-type': 'application/json'}; const l = await (await fetch('/chat/api/threads')).json(); for (const f of l.folders || []) if (f.name === 'focus-ongoing-demo') await fetch('/chat/api/folders/' + f.id + '/delete', {method: 'POST', headers: h, body: JSON.stringify({threads: 'keep'})}); const r = await fetch('/chat/api/folders', {method: 'POST', headers: h, body: JSON.stringify({name: 'focus-ongoing-demo', defaults: {model_alias: 'fake-echo'}})}); const f = await r.json(); sessionStorage.setItem('ffoId', f.id); return r.status + ' ' + f.id; })()"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "until": "!!document.querySelector('.chat-shell > .dock.left')",
+  "timeout": 15
+ },
+ {
+  "js": "(() => { const r = document.querySelector('.chat-shell > .dock.left > .dock-rail'); if (r) r.click(); window.__fid = sessionStorage.getItem('ffoId'); window.__head = () => document.querySelector(`.thread-folder[data-folder-id=\"${window.__fid}\"]`); return r ? 'the list opened from its rail' : 'the list is docked'; })()"
+ },
+ {
+  "until": "!!window.__head()",
+  "timeout": 15,
+  "label": "the folder is in the list"
+ },
+ {
+  "repeat": 2,
+  "steps": [
+   {
+    "js": "(() => { window.__was = window.__head(); window.__on = window.__was.classList.contains('ongoing'); return 'ongoing before: ' + window.__on; })()"
+   },
+   {
+    "js": "(() => { window.__was.focus(); return document.activeElement === window.__was; })()"
+   },
+   {
+    "js": "(() => { window.__was.parentElement.querySelector('.row-menu-btn').click(); return 'menu'; })()"
+   },
+   {
+    "until": "[...document.querySelectorAll('.menu-list .menu-item')].some(i => i.textContent.trim() === 'Folder settings')",
+    "timeout": 5
+   },
+   {
+    "js": "(() => { [...document.querySelectorAll('.menu-list .menu-item')].find(i => i.textContent.trim() === 'Folder settings').click(); return 'settings'; })()"
+   },
+   {
+    "until": "!!document.querySelector('dialog[open] input[id^=\"folder-name\"]')",
+    "timeout": 5,
+    "label": "Folder settings is open"
+   },
+   {
+    "js": "(() => { const box = [...document.querySelectorAll('dialog[open] label.row')].find(l => l.textContent.includes('One chat: every client continues')).querySelector('input[type=checkbox]'); box.click(); return 'ongoing now ' + box.checked; })()"
+   },
+   {
+    "focus": "dialog[open] input[id^=\"folder-name\"]"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "until": "!document.querySelector('dialog[open]') && window.__head() && window.__head().classList.contains('ongoing') !== window.__on",
+    "timeout": 10,
+    "label": "Save closed the dialog and the folder's Ongoing mark changed"
+   },
+   {
+    "wait": 0.3
+   },
+   {
+    "expect": "document.activeElement === window.__head()",
+    "label": "the focus is on the folder's head 0.3 s after the save"
+   },
+   {
+    "expect": "window.__head() === window.__was",
+    "label": "the same element: the head was not drawn anew"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "expect": "document.activeElement === window.__head()",
+    "label": "and still there 1.8 s after it"
+   },
+   {
+    "expect": "!!window.__head().querySelector('.folder-ongoing') === window.__head().classList.contains('ongoing')",
+    "label": "the Ongoing mark follows the folder's state"
+   }
+  ]
+ },
+ {
+  "js": "(async () => { const h = {'content-type': 'application/json'}; const r = await fetch('/chat/api/folders/' + window.__fid + '/delete', {method: 'POST', headers: h, body: JSON.stringify({threads: 'keep'})}); return 'folder deleted: ' + r.status; })()"
+ }
+]

@@ -7,7 +7,8 @@ use lmgw_api_types::{
 use serde_json::{json, Value};
 
 use super::*;
-use crate::widgets::{use_toasts, Explain};
+use crate::widgets::Busy;
+use crate::widgets::{use_toasts, Explain, WireName};
 
 // ---------------------------------------------------------------------------
 // App (container-runtime §3.3, §7)
@@ -96,11 +97,25 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
             busy.set(false);
             match res {
                 Ok(message) => {
-                    toasts.ok(message);
+                    toasts.ok_for(
+                        if start {
+                            "Starting the app"
+                        } else {
+                            "Stopping the app"
+                        },
+                        message,
+                    );
                     generation.update(|g| *g += 1);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for(
+                    if start {
+                        "Starting the app"
+                    } else {
+                        "Stopping the app"
+                    },
+                    e,
+                ),
             }
         });
     };
@@ -117,7 +132,7 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
         }
         let url = dev_draft.get_untracked().trim().to_string();
         if !clear && url.is_empty() {
-            toasts.err("type the dev server's URL first, e.g. http://127.0.0.1:5173");
+            toasts.err("Type the dev server's URL first, e.g. http://127.0.0.1:5173");
             return;
         }
         busy.set(true);
@@ -132,11 +147,11 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
             busy.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Setting the dev server", v.message);
                     generation.update(|g| *g += 1);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Setting the dev server", e),
             }
         });
     };
@@ -159,12 +174,12 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
         "not running — the first request to the app starts it".to_string()
     };
     let idle_line = match svc.idle_seconds {
-        0 => "stays up until you stop it (service.idle_seconds = 0)".to_string(),
-        n => format!("stops after {n}s with no request (service.idle_seconds)"),
+        0 => "stays up until you stop it".to_string(),
+        n => format!("stops after {n} s idle"),
     };
     let start_line = match svc.start_timeout_seconds {
-        0 => "a start waits as long as the container takes (start_timeout_seconds = 0)".to_string(),
-        n => format!("a start waits up to {n}s for its health probe"),
+        0 => "a start waits as long as the container takes".to_string(),
+        n => format!("a start waits up to {n} s for its health probe"),
     };
     let last = svc
         .idle_seconds_now
@@ -194,7 +209,7 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
                 "its tools are registered as the MCP server 'agent:{}' (container path {path}). \
                  An aggregate tools/list never starts a container, so while this app is stopped \
                  its tools are not listed and the MCP page shows the row as sleeping; a \
-                 tools/call on one of them, a chat thread attaching the label '{}', or Start \
+                 tools/call on one of them, a Chat conversation attaching the label '{}', or Start \
                  brings it up.",
                 d.id, d.id
             )
@@ -239,6 +254,7 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
     let toggle = move |which: &'static str| {
         drawer.update(|d| *d = if *d == which { "" } else { which });
     };
+    let pressed = move |which: &'static str| move || (drawer.get() == which).to_string();
     let seg = move |which: &'static str| {
         move || {
             if drawer.get() == which {
@@ -271,23 +287,33 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
             </span>
             {(!last.is_empty() && !dev_active).then(|| view! { <span class="dim mono-sm">{last}</span> })}
             <span class="spacer"></span>
-            <div class="seg">
+            <div class="seg" role="group" aria-label="Show under the app">
                 <button
+                    type="button"
                     class=seg("info")
+                    aria-pressed=pressed("info")
                     title="how the app is served and kept, and the folders it holds"
                     on:click=move |_| toggle("info")
                 >
                     "Info"
                 </button>
                 <button
+                    type="button"
                     class=seg("dev")
+                    aria-pressed=pressed("dev")
                     title="serve the app from a dev server on this machine instead of its image"
                     on:click=move |_| toggle("dev")
                 >
                     "Dev server"
                     {dev_active.then(|| view! { <span class="count attn">"on"</span> })}
                 </button>
-                <button class=seg("log") title="what the container itself wrote" on:click=move |_| toggle("log")>
+                <button
+                    type="button"
+                    class=seg("log")
+                    aria-pressed=pressed("log")
+                    title="what the container itself wrote"
+                    on:click=move |_| toggle("log")
+                >
                     "Log"
                     <span class="count">{log_count}</span>
                 </button>
@@ -309,12 +335,12 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
                 // per agent is the contract, and a button that looks pressable
                 // during the slowest part of the operation reads as "nothing
                 // happened".
-                disabled=move || busy.get() || dev_active || starting || !enabled
-                on:click=move |_| press(true)
+                disabled=move || dev_active || starting || !enabled aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                on:click=Busy::new(busy).press(move |_| press(true))
                 title=if !enabled {
                     "this agent is disabled; enable it (the header's menu, or the Run tab) before its app can start"
                 } else if dev_active {
-                    "this agent is served from its dev_url; no container is started for it"
+                    "this agent is served from its dev server; no container is started for it"
                 } else if starting {
                     "a start is already in flight"
                 } else {
@@ -325,8 +351,18 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
             </button>
             <button
                 class="btn flat sm"
-                disabled=move || busy.get()
-                on:click=move |_| press(false)
+                // Nothing to stop: no container runs (or a dev server
+                // serves the app, which lmgw does not run).
+                disabled=dev_active || !(running || starting)
+                aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                on:click=Busy::new(busy).press(move |_| press(false))
+                title=if dev_active {
+                    "this agent is served from its dev server; no container runs for it"
+                } else if !(running || starting) {
+                    "the app's container is not running"
+                } else {
+                    "stop the app's container"
+                }
             >
                 "Stop"
             </button>
@@ -442,7 +478,8 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
         <Show when=move || drawer.get() == "dev">
             <div class="app-drawer">
                 <div class="row dev-row">
-                    <label class="lab-label" for="agent-dev-url">"Dev server (dev_url)"</label>
+                    <label class="lab-label" for="agent-dev-url">"Dev server"</label>
+                    <WireName name="dev_url"/>
                     <input
                         id="agent-dev-url"
                         class="input mono-sm"
@@ -450,13 +487,13 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
                         prop:value=move || dev_draft.get()
                         on:input=move |ev| dev_draft.set(event_target_value(&ev))
                     />
-                    <button class="btn sm" disabled=move || busy.get() on:click=move |_| set_dev(false)>
+                    <button class="btn sm" aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy() on:click=Busy::new(busy).press(move |_| set_dev(false))>
                         "Use dev server"
                     </button>
                     <button
                         class="btn flat sm"
-                        disabled=move || busy.get() || !dev_active
-                        on:click=move |_| set_dev(true)
+                        disabled=move || !dev_active aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| set_dev(true))
                     >
                         "Clear"
                     </button>
@@ -497,7 +534,7 @@ pub(super) fn AppTab(d: AgentDetail, reload: Callback<()>) -> impl IntoView {
                         prop:value=move || log_lines.get()
                         on:input=move |ev| log_lines.set(event_target_value(&ev))
                     />
-                    <button class="btn flat sm" disabled=move || log_busy.get() on:click=fetch_log.clone()>
+                    <button class="btn flat sm" aria-disabled=Busy::new(log_busy).aria_disabled() aria-busy=Busy::new(log_busy).aria_busy() on:click=Busy::new(log_busy).press(fetch_log.clone())>
                         "Read"
                     </button>
                 </div>

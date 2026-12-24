@@ -652,3 +652,71 @@ fn the_compose_file_gives_the_image_what_the_unit_does() {
         "the entrypoint makes the user namespace the compose file's options are for"
     );
 }
+
+/// The web search add-on for a Docker host (`docker/websearch/`, docs/server.md section 14) adds a
+/// SearXNG beside lmgw and changes nothing of lmgw's own service, so starting it leaves a running
+/// lmgw as it is. Read as text, as the compose file is: these are the lines the docs' steps and
+/// the MCP row (`SEARXNG_URL=http://searxng:8080`) depend on.
+#[test]
+fn the_web_search_override_adds_a_searxng_nothing_else_reaches() {
+    let over = read("docker/websearch/docker-compose.override.yml");
+    let lines: Vec<&str> = over
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    let has = |line: &str| {
+        assert!(
+            lines.contains(&line),
+            "docker-compose.override.yml lacks the line: {line}"
+        );
+    };
+    // One service, under the name the bridge's SEARXNG_URL resolves; lmgw's is not redefined, so
+    // its config hash, and with it its container, stays.
+    let services: Vec<&str> = over
+        .lines()
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   ") && l.ends_with(':'))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        services,
+        ["searxng:", "lmgw-searxng-cache:"],
+        "{services:?}"
+    );
+    // No published port: only the project's network reaches it.
+    assert!(!lines.contains(&"ports:"), "the SearXNG publishes no port");
+    // A pinned tag: SearXNG tags every commit, and `latest` would change at a restart.
+    let image = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("image: docker.io/searxng/searxng:"))
+        .expect("the SearXNG image, by its full name");
+    assert!(
+        image.split_once('-').is_some_and(|(date, commit)| {
+            date.split('.').count() == 3 && commit.chars().all(|c| c.is_ascii_hexdigit())
+        }),
+        "the SearXNG tag is one commit's (<year>.<month>.<day>-<commit>), got {image}"
+    );
+    // Its own user and no capabilities, with the settings read-only and the secret from the
+    // file the docs make.
+    has("user: searxng:searxng");
+    has("- ALL");
+    has("- ./searxng/settings.yml:/etc/searxng/settings.yml:ro");
+    has("- ./secrets/searxng.env");
+    // The bridge asks for JSON, which SearXNG refuses (403) unless its settings list it; the
+    // limiter would need a Valkey the add-on does not start.
+    let settings = read("docker/websearch/searxng/settings.yml");
+    let set: Vec<&str> = settings.lines().map(str::trim).collect();
+    assert!(set.contains(&"- json"), "search.formats lists json");
+    assert!(set.contains(&"limiter: false"), "the limiter is off");
+    assert!(
+        !settings.contains("secret_key"),
+        "the secret key is the env file's, never in the tracked settings"
+    );
+    // The docs name the same service address and the same image the row and the file use.
+    let docs = read_path(&packaging_dir().join("../../docs/server.md"));
+    assert!(docs.contains("`SEARXNG_URL=http://searxng:8080`"), "docs");
+    assert!(
+        docs.contains("packaging/server/docker/websearch/"),
+        "docs/server.md says where the add-on is"
+    );
+}

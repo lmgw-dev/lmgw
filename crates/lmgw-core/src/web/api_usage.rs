@@ -180,7 +180,7 @@ fn parse_filter(r: RangeInput) -> Result<UsageFilter, String> {
     let hours = (to_dt - from_dt).num_hours();
     if hours > MAX_WINDOW_HOURS {
         return Err(format!(
-            "window is {hours} hours; the maximum is {MAX_WINDOW_HOURS} \
+            "The window is {hours} hours; the maximum is {MAX_WINDOW_HOURS} \
              (about three years) — narrow 'from'/'to'"
         ));
     }
@@ -1085,8 +1085,23 @@ async fn prices_inner(st: &SharedState) -> Result<dto::PricesResponse, String> {
     })
 }
 
-pub async fn prices(State(st): State<SharedState>) -> Response {
-    ops_result(prices_inner(&st).await.and_then(ok_value))
+/// `GET /api/usage/prices`'s one argument.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct PricesQuery {
+    /// `1`: answer only the counts (`PricesCount`), for a tab that shows how
+    /// many and needs no list.
+    count: Option<u8>,
+}
+
+pub async fn prices(State(st): State<SharedState>, Query(q): Query<PricesQuery>) -> Response {
+    let answer = prices_inner(&st).await.map(|p| match q.count {
+        Some(1) => dto::PricesAnswer::Count(dto::PricesCount {
+            count: p.prices.len() as u64,
+            unpriced: p.unpriced_models.len() as u64,
+        }),
+        _ => dto::PricesAnswer::List(p),
+    });
+    ops_result(answer.and_then(ok_value))
 }
 
 // ---------------------------------------------------------------------------

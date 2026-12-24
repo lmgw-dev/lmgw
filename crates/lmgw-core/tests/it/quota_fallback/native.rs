@@ -17,7 +17,7 @@ async fn native(g: &Gpu, alias: &str, status: u16, body: Value) -> MockServer {
     mock
 }
 
-async fn respond(gw: &Gw, model: &str) -> reqwest::Response {
+pub(super) async fn respond(gw: &Gw, model: &str) -> reqwest::Response {
     gw.client()
         .post(format!("{gw}/v1/responses"))
         .json(&json!({"model": model, "input": "hi"}))
@@ -27,7 +27,7 @@ async fn respond(gw: &Gw, model: &str) -> reqwest::Response {
 }
 
 /// The text a Response object answered with.
-async fn answered_text(resp: reqwest::Response) -> String {
+pub(super) async fn answered_text(resp: reqwest::Response) -> String {
     assert_eq!(resp.status(), 200, "{:?}", resp.headers());
     let v: Value = resp.json().await.unwrap();
     v["output"]

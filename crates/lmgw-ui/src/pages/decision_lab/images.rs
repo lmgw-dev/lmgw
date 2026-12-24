@@ -56,7 +56,7 @@ fn add_files(lab: Lab, files: Vec<web_sys::File>) {
                         })
                     });
                 }
-                Err(e) => lab.toasts.err(e),
+                Err(e) => lab.toasts.err_for("Reading the image", e),
             }
         });
     }
@@ -87,7 +87,7 @@ pub(super) fn ImagesCard(lab: Lab) -> impl IntoView {
     view! {
         <Show when=shown>
             <section class="pref-group lab-card dl-images">
-                <h3 class="lab-h3">"Images"</h3>
+                <h2 class="lab-h3">"Images"</h2>
                 <div class="boxed lab-box">
                     <label
                         class="dl-drop"

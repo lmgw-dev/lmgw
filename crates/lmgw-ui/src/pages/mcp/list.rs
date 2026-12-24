@@ -183,11 +183,14 @@ pub(super) fn McpList(
             loaded=Signal::derive(move || page.servers.rows.with(Option::is_some))
             error=page.servers.error
             retry=Callback::new(move |()| page.reload())
-            empty="No MCP servers yet: + wires one in, and its tools appear on /mcp"
+            things="MCP servers"
+            action="+ wires one in, and its tools appear on /mcp"
+            what="the MCP server list"
             sel=sel
             narrow=narrow
             refs=refs
             open_row=open_row
+            nav_out=page.list_nav
             actions=ViewFn::from(move || {
                 view! {
                     <button

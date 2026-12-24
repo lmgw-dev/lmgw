@@ -10,6 +10,7 @@ use crate::store::KeyAccount;
 fn conflict(code: &'static str, message: String) -> Refusal {
     Refusal {
         status: axum::http::StatusCode::CONFLICT,
+        field: None,
         code,
         message,
     }
@@ -60,7 +61,7 @@ pub(super) fn refuse_door(
 pub(super) fn refuse_reserved_name(name: &str) -> Result<(), Refusal> {
     if name.starts_with(crate::accounts::DOOR_KEY_PREFIX) {
         return Err(Refusal::from(format!(
-            "owner key names starting with '{}' are the accounts' sign-in keys; pick another \
+            "Owner key names starting with '{}' are the accounts' sign-in keys; pick another \
              name",
             crate::accounts::DOOR_KEY_PREFIX
         )));

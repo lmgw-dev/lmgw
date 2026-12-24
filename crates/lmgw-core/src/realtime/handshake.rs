@@ -116,7 +116,17 @@ pub(super) async fn unbound(
 ) -> Result<Unbound, Response> {
     let refused =
         |e: crate::error::GatewayError| (e.http_status(), Json(e.to_openai_json())).into_response();
-    let chat = match resolve::resolve_chat(&state.snapshot(), requested) {
+    let snap = state.snapshot();
+    // A name of the client's own is the key's to use before it is resolved
+    // (`resolve::asked_alias`): outside the scope, an existing name and an
+    // unknown one get the one refusal, the scope's, with its row.
+    if let Some(name) = resolve::asked_alias(&snap, requested) {
+        super::policy::check(state, ctx, name, crate::telemetry::RequestClass::Chat)
+            .await
+            .map_err(refused)?;
+    }
+    let key = ctx.current_key_name(&snap);
+    let chat = match resolve::resolve_chat(&snap, requested, key.as_deref()) {
         Ok(r) => r,
         Err(e) => {
             // The row names what the client asked for, so "which model did
@@ -137,10 +147,14 @@ pub(super) async fn unbound(
     };
     // No transcription model is named at the handshake: the default chain,
     // which never refuses — a text session needs no ASR (§5.2).
-    let asr = asr::resolve_asr(state, None).await.map_err(refused)?;
+    let asr = asr::resolve_asr(state, None, key.as_deref())
+        .await
+        .map_err(refused)?;
     // The TTS setting and the voice a session starts with: also never a
     // refusal — a text session never speaks (§5.3).
-    let speech = speech::initial(state).await.map_err(refused)?;
+    let speech = speech::initial(state, key.as_deref())
+        .await
+        .map_err(refused)?;
     super::policy::check_session(state, ctx, &chat, &asr, &speech.tts)
         .await
         .map_err(refused)?;

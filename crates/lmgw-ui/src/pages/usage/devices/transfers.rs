@@ -17,7 +17,7 @@ use super::logic;
 use super::*;
 use crate::fmt::{fmt_bytes, rel_time_at};
 use crate::live::use_live;
-use crate::widgets::{use_toasts, Modal, ModalFooter};
+use crate::widgets::{use_toasts, LoadError, Loading, Modal, ModalFooter};
 
 /// A state's chip: its class and its words (`ready` says whom it waits
 /// for).
@@ -27,7 +27,7 @@ fn state_chip(t: &Transfer) -> (&'static str, String) {
         TransferState::Ready => ("chip info", format!("waiting for {}", t.to.name)),
         TransferState::Delivered => ("chip ok", "delivered".into()),
         TransferState::Declined => ("chip off", "declined".into()),
-        TransferState::Canceled => ("chip off", "canceled".into()),
+        TransferState::Canceled => ("chip off", "cancelled".into()),
         TransferState::Expired => ("chip off", "expired".into()),
         TransferState::Failed => ("chip err", "failed".into()),
         other => ("chip off", other.as_str().to_string()),
@@ -111,13 +111,16 @@ pub(in crate::pages::usage) fn TransfersSection() -> impl IntoView {
             ask_open.set(false);
             match res {
                 Ok(_) => {
-                    toasts.ok(format!(
-                        "the transfer from {} to {} is canceled; its bytes are deleted",
-                        t.from.name, t.to.name
-                    ));
+                    toasts.ok_for(
+                        "Cancelling the transfer",
+                        format!(
+                            "The transfer from {} to {} is cancelled; its bytes are deleted",
+                            t.from.name, t.to.name
+                        ),
+                    );
                     tick.update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Cancelling the transfer", e),
             }
         });
     };
@@ -191,9 +194,17 @@ pub(in crate::pages::usage) fn TransfersSection() -> impl IntoView {
                     {move || list.get().map(|l| head_words(&l)).unwrap_or_default()}
                 </span>
             </div>
-            {move || err.get().map(|e| view! { <p class="notice warn">"Could not load — " {e}</p> })}
+            <LoadError
+                what="the transfers"
+                error=err
+                retry=Callback::new(move |()| tick.update(|v| *v = v.wrapping_add(1)))
+            />
             {move || match list.get() {
-                None => view! { <p class="dim devices-empty">"Loading…"</p> }.into_any(),
+                None if err.with(Option::is_some) => ().into_any(),
+                None => view! {
+                    <Loading what="the transfers" retry=Callback::new(move |()| tick.update(|v| *v = v.wrapping_add(1)))/>
+                }
+                    .into_any(),
                 Some(l) if l.transfers.is_empty() => view! {
                     <p class="dim wrap devices-empty">
                         "No transfers. An app that declared its app id when it paired offers a "
@@ -219,7 +230,7 @@ pub(in crate::pages::usage) fn TransfersSection() -> impl IntoView {
                 .into_any(),
             }}
         </div>
-        <Modal open=ask_open title="Cancel a transfer">
+        <Modal open=ask_open title="Cancel transfer">
             {move || {
                 asking
                     .get()
@@ -237,7 +248,7 @@ pub(in crate::pages::usage) fn TransfersSection() -> impl IntoView {
                             </p>
                             <p class="notice warn">
                                 "Its bytes on lmgw are deleted now, an upload in progress stops, "
-                                "and both devices are told it was canceled."
+                                "and both devices are told it was cancelled."
                             </p>
                         }
                     })
@@ -247,7 +258,7 @@ pub(in crate::pages::usage) fn TransfersSection() -> impl IntoView {
                     "Keep it"
                 </button>
                 <button class="btn danger" disabled=move || busy.get() on:click=confirm>
-                    "Cancel the transfer"
+                    "Cancel transfer"
                 </button>
             </ModalFooter>
         </Modal>
@@ -288,9 +299,9 @@ mod tests {
         let now = logic::parse_utc_secs("2026-10-21T12:00:00Z").unwrap();
         assert_eq!(
             when_words(&ended, now),
-            "ended 2h ago: device 'phone' was deleted"
+            "ended 2 h ago: device 'phone' was deleted"
         );
-        assert_eq!(when_words(&t(TransferState::Ready), now), "expires in 6d");
+        assert_eq!(when_words(&t(TransferState::Ready), now), "expires in 6 d");
         let l = TransferList {
             transfers: vec![t(TransferState::Uploading), ended],
             stored_bytes: 50,

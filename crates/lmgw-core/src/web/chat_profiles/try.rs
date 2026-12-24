@@ -107,7 +107,7 @@ impl Tried {
                     return Err(err_json(
                         StatusCode::NOT_FOUND,
                         "not_found",
-                        "thread not found",
+                        "Conversation not found",
                     ))
                 }
                 Err(e) => {

@@ -22,6 +22,7 @@ use super::result::{FileResult, Text};
 use super::words;
 use crate::fmt::{fmt_bytes, grouped};
 use crate::widgets::use_toasts;
+use crate::widgets::Loading;
 
 /// Steps through `count` pages: "‹ 3 of 41 ›".
 #[component]
@@ -265,14 +266,18 @@ async fn fetch(t: Text) -> Loaded {
     match t {
         Text::Inline(s) => Loaded::Ready(s),
         Text::Kept { href, .. } => {
+            // A refusal says its message, a 401 raises the sign-in.
             let sent = gloo_net::http::Request::get(&href).send().await;
-            match sent {
-                Ok(r) if r.ok() => match r.text().await {
+            let checked = match sent {
+                Ok(r) => crate::api::checked(r).await.map_err(|e| e.to_string()),
+                Err(e) => Err(super::super::lab_rows::unanswered(e)),
+            };
+            match checked {
+                Ok(r) => match r.text().await {
                     Ok(s) => Loaded::Ready(s),
-                    Err(e) => Loaded::Failed(e.to_string()),
+                    Err(e) => Loaded::Failed(super::super::lab_rows::unanswered(e)),
                 },
-                Ok(r) => Loaded::Failed(format!("HTTP {}", r.status())),
-                Err(e) => Loaded::Failed(e.to_string()),
+                Err(e) => Loaded::Failed(e),
             }
         }
     }
@@ -341,7 +346,7 @@ fn TextForm(
         };
         leptos::task::spawn_local(async move {
             match lmgw_ui_kit::clipboard::write_text(&s).await {
-                Ok(()) => toasts.ok(format!("copied ({})", fmt_bytes(s.len() as u64))),
+                Ok(()) => toasts.ok(format!("Copied ({})", fmt_bytes(s.len() as u64))),
                 Err(e) => toasts.err(format!("Not copied: {e}.")),
             }
         });
@@ -377,9 +382,9 @@ fn TextForm(
         </div>
         <div class="doclab-text">
             {move || match loaded.get() {
-                Loaded::Loading => view! { <div class="dim">"Reading the text…"</div> }.into_any(),
+                Loaded::Loading => view! { <Loading what="the text"/> }.into_any(),
                 Loaded::Failed(e) => {
-                    view! { <div class="notice err">{format!("The text did not load: {e}")}</div> }
+                    view! { <div class="notice err">{format!("Could not load the text: {e}")}</div> }
                         .into_any()
                 }
                 Loaded::Ready(_) => match form {
@@ -424,7 +429,7 @@ pub(super) fn FileView(f: FileResult, #[prop(into)] expert: Signal<bool>) -> imp
     let switch = (all.len() > 1).then(|| {
         let all = all.clone();
         view! {
-            <div class="seg doclab-forms">
+            <div class="seg doclab-forms" role="group" aria-label="Which form shows">
                 {all
                     .into_iter()
                     .map(|k| {
@@ -433,6 +438,7 @@ pub(super) fn FileView(f: FileResult, #[prop(into)] expert: Signal<bool>) -> imp
                                 type="button"
                                 class="seg-btn"
                                 class:active=move || form.get() == k
+                                aria-pressed=move || (form.get() == k).to_string()
                                 on:click=move |_| form.set(k)
                             >
                                 {k.label()}

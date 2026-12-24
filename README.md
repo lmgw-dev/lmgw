@@ -85,10 +85,10 @@ Android and [Inkference](https://github.com/lmgw-dev/inkference) for Firefox
 ## Features
 
 **Local models**
-- **One container per model.** Chat, embedding and rerank models run on llama.cpp or ik_llama.cpp, and decision models on llama.cpp from b11361 on. audio.cpp covers TTS, ASR and a dozen other audio tasks, and stable-diffusion.cpp generates and edits images.
+- **One container per model.** Chat, embedding and rerank models run on llama.cpp or ik_llama.cpp, and decision models on llama.cpp from b11361 on. audio.cpp covers TTS, ASR and a dozen other audio tasks, and stable-diffusion.cpp generates and edits images and makes video.
 - **VRAM-aware scheduling.** Admission works from measured GPU memory (NVML, or amdgpu sysfs). A model that doesn't fit waits, or pushes out an idle one, and idle models hand their memory back. A row's footprint counts llama.cpp's compute buffers and lays the KV cache out the way llama.cpp does, and a plan that can't fit the card says so.
 - **Several graphics cards.** lmgw measures each card on its own and puts each model on one card: of the cards that hold it, the one it leaves least free on, so the large free blocks stay for large models. The model's container gets only that card. A model that doesn't fit pushes out idle models on that card only, and an idle model pushed out starts again on another card that has room for it. A chat model whose context you set and that no single card holds is split over the fewest cards that hold it together. The **GPU pin** in a model's editor keeps it on cards you choose. **Settings → GPU** shows each card's headroom and what the engine costs on it, and the GPU panel shows each card with the models on it. AMD cards and the Windows build's native engines can't be handed a single card yet: their models run on every card they see, as before. See [several graphics cards](#several-graphics-cards).
-- **From Hugging Face to a running model.** Download a GGUF together with its projector and draft model, and lmgw proposes llama.cpp settings from the file's metadata. **Find a model** takes a name as someone said it ("qwen 3.6"), a link or a shared model text, and picks the one file that fits your graphics card. The Models page shows the licence the file's header states.
+- **From Hugging Face to a running model.** Download a GGUF together with its projector and draft model, and lmgw proposes llama.cpp settings from the file's metadata. A large per-layer lookup table, such as Qwen4's n-gram table, is kept in the computer's memory and never takes GPU memory; where memory is short, the model's settings can read it from disk instead. **Find a model** takes a name as someone said it ("qwen 3.6"), a link or a shared model text, and picks the one file that fits your graphics card. The Models page shows the licence the file's header states.
 - **Engine builds and benchmarks.** Build engine images from any git ref with pull requests merged in. Benchmarks measure prefill, decode, VRAM and tokens per joule.
 
 **API and routing**
@@ -110,15 +110,15 @@ Android and [Inkference](https://github.com/lmgw-dev/inkference) for Firefox
 
 **Operations**
 - **Usage and cost.** Every request is logged with its tokens, latency and price. Charts break it down by alias and key.
-- **API keys with policy.** A key can carry alias and tool scopes, a budget, rate limits and a concurrency cap.
-- **GPU hold.** A tray switch pauses local models while you need the card for something else. Each model and alias can have its own fallback, of the same model type, and a fallback can have one in turn: a held model's requests go along that chain to the first that can answer. The `x-lmgw-fallback` header names the one that answered, and `x-lmgw-fallback-chain` lists every hop with its reason. An audio model switched to the CPU (its row's "Runs on") takes no VRAM and keeps serving through the hold.
+- **API keys with policy.** A key can carry alias and tool scopes, a budget, rate limits and a concurrency cap. A key with a model scope lists only the models it may use.
+- **GPU hold.** A tray switch pauses local models while you need the card for something else. Each model and alias can have its own fallback, of the same model type, and a fallback can have one in turn: a held model's requests go along that chain to the first that can answer. The same fallback answers when a cloud upstream can't be reached, on every route: chat, embeddings, rerank, audio, images and the rest, and when it is out of quota (read from OpenAI's own API so far; other providers' quota errors are not read yet). The `x-lmgw-fallback` header names the one that answered, and `x-lmgw-fallback-chain` lists every hop with its reason. An audio model switched to the CPU (its row's "Runs on") takes no VRAM and keeps serving through the hold.
 - **Background requests.** A client doing speculative work, such as pre-generating what a user may ask for next, sends `x-lmgw-background: on`. The request then uses a local model only if that disturbs nobody: it shares a model that is already loaded, or starts one into free GPU memory, and never evicts or waits for a model other work is using. Otherwise the model's fallback answers, or a `503` with code `gpu_deferred` says to retry later. Other work never interrupts a background request once it has started; the client cancels one by closing it.
 
 **Dashboard and extensions**
 - **Desktop app, remote-ready.** The tray menu covers the GPU hold, starting and stopping models, and updates, and the dashboard opens in a native window. Bind lmgw to your LAN and the same dashboard works remotely in any browser.
 - **Rust from gateway to dashboard.** The dashboard is about 88,000 lines of Rust (Leptos), compiled to WebAssembly and built with cargo and Trunk. There's no npm anywhere in the tree. JavaScript is limited to vendored libraries for chat rendering (highlight.js, KaTeX, Mermaid, DOMPurify) and about 700 lines of glue for the window title bar and code blocks.
-- **Chat, plus labs for audio, images and documents.** Chat with any alias, with attachments, knowledge bases and MCP tools. Dictate into it, have replies read aloud, or talk with a conversation in voice mode, all on your own speech models (see [Voice in the Chat](#voice-in-the-chat)). The Audio lab and Image lab are playgrounds for the speech and image routes, the Documents lab for the document conversion.
-- **Lab store and the Decision lab.** The labs keep their runs on the server, in a store of their own that survives restarts until you delete it. The Decision lab runs `/v1/systemone` questions against a decision model: question sets, set runs with their metrics, and JSONL or CSV export. The Audio and Image labs save the files their runs made, one file as it is or several as a zip with a manifest. Batch agents can classify through a question set too.
+- **Chat, plus labs for audio, images, video and documents.** Chat with any alias, with attachments, knowledge bases and MCP tools. Dictate into it, have replies read aloud, or talk with a conversation in voice mode, all on your own speech models (see [Voice in the Chat](#voice-in-the-chat)). The Audio lab and Image lab are playgrounds for the speech and image routes, the Documents lab for the document conversion. The Video lab makes clips on stable-diffusion.cpp's video models (Wan 2.1 and 2.2, LTX-2.3, HunyuanVideo 1.5, MiniMax-H3, LingBot-Video, each with a recipe): text, a start or end picture, reference pictures, control frames or audio in, a WebM out, with the job's steps and preview while it runs. Video is in the lab only: no `/v1` route serves it yet.
+- **Lab store and the Decision lab.** The labs keep their runs on the server, in a store of their own that survives restarts until you delete it. The Decision lab runs `/v1/systemone` questions against a decision model: question sets, set runs with their metrics, and JSONL or CSV export. The Audio, Image and Video labs save the files their runs made, one file as it is or several as a zip with a manifest. Batch agents can classify through a question set too.
 - **Self-administration over MCP.** The `lmgw__*` tools on `/mcp/admin` let an agent such as Claude Code inspect and configure the gateway. They stay off until you enable their key, and start out read-only.
 - **Agents.** JSON manifests define chat presets, batch pipelines whose results you review before anything gets written, and container agents that bring their own UI.
 
@@ -150,7 +150,7 @@ go to `$XDG_DATA_HOME/lmgw`, usually `~/.local/share/lmgw`, unless
 
 - **Linux or Windows, x86_64.** Linux is the main platform: developed and used daily on Fedora, and packaged as an RPM or an AppImage. Windows has a native build with its own installer (see **Install**). There is no macOS build yet.
 - **Podman** runs local models and stdio MCP servers on Linux, and the RPM depends on it. Cloud-only use needs no GPU. The Windows build has no Podman: it runs the engines as native processes (see **Install**).
-- **NVIDIA GPU** is the tested path. Model containers get the card through `--device nvidia.com/gpu=all --security-opt label=disable` (the default in **Settings → Runtimes**; on a computer with several cards lmgw passes the cards it chose for the model instead, see [several graphics cards](#several-graphics-cards)), so you need the driver plus NVIDIA's container toolkit (the `nvidia-container-toolkit-base` package, from [NVIDIA's repository](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)). lmgw writes the card's CDI description itself, without root, into its own runtime directory, writes it again after a driver or package update, and points the containers it gives the card to (models, benchmarks, the probes that read an engine's options, and MCP servers whose run arguments ask for it) at it, so there is no `nvidia-ctk cdi generate` to run for them. Containers you start yourself still read the system's description in `/etc/cdi` or `/var/run/cdi`, and so do lmgw's when the toolkit isn't installed or Podman has no `--cdi-spec-dir` option. lmgw checks at start whether this computer can run local models (the card, its driver, the toolkit, Podman, the model settings) and says in plain words what is missing. The dashboard shows the result on **Settings → GPU** (the "This computer" card), on the Overview and above the Chat's empty state, and the tray gains a "Graphics card needs attention…" item when something needs doing. Where the fix is a package, **Set it up** in the app's window installs NVIDIA's container toolkit (or switches the model settings) after a native confirmation and your password (a polkit prompt) through `lmgw-machine-helper`, a small root helper the RPM installs; **Show the commands** lists exactly what it would run. In a browser the card shows the same commands to type instead, since a remote page can't open a password prompt on your desktop. Through the API the check is the `machine_check` op and the `lmgw__machine_check` tool.
+- **NVIDIA GPU** is the tested path. Model containers get the card through `--device nvidia.com/gpu=all --security-opt label=disable` (the default in **Settings → Model containers**; on a computer with several cards lmgw passes the cards it chose for the model instead, see [several graphics cards](#several-graphics-cards)), so you need the driver plus NVIDIA's container toolkit (the `nvidia-container-toolkit-base` package, from [NVIDIA's repository](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)). lmgw writes the card's CDI description itself, without root, into its own runtime directory, writes it again after a driver or package update, and points the containers it gives the card to (models, benchmarks, the probes that read an engine's options, and MCP servers whose run arguments ask for it) at it, so there is no `nvidia-ctk cdi generate` to run for them. Containers you start yourself still read the system's description in `/etc/cdi` or `/var/run/cdi`, and so do lmgw's when the toolkit isn't installed or Podman has no `--cdi-spec-dir` option. lmgw checks at start whether this computer can run local models (the card, its driver, the toolkit, Podman, the model settings) and says in plain words what is missing. The dashboard shows the result on **Settings → GPU** (the "This computer" card), on the Overview and above the Chat's empty state, and the tray gains a "Graphics card needs attention…" item when something needs doing. Where the fix is a package, **Set it up** in the app's window installs NVIDIA's container toolkit (or switches the model settings) after a native confirmation and your password (a polkit prompt) through `lmgw-machine-helper`, a small root helper the RPM installs; **Show the commands** lists exactly what it would run. In a browser the card shows the same commands to type instead, since a remote page can't open a password prompt on your desktop. Through the API the check is the `machine_check` op and the `lmgw__machine_check` tool.
 - **AMD** works on a Ryzen APU with Vulkan images and a few changed settings, as [docs/amd-arch.md](docs/amd-arch.md) describes. Self-built Vulkan and ROCm images are untested.
 
 ## Install
@@ -165,7 +165,7 @@ sudo dnf install ./lmgw-*.x86_64.rpm
 ```
 
 The RPM recommends `poppler-utils` (PDF text) and `tesseract`, which dnf
-installs by default; lmgw runs without them, and **Settings → Documents** says
+installs by default; lmgw runs without them, and **Settings → Document conversion** says
 what each optional program adds ([docs/documents.md](docs/documents.md)).
 
 From then on the app checks for new releases in the background and offers to
@@ -228,7 +228,7 @@ system libopus that WebRTC calls link.
 ```sh
 sudo dnf install rust cargo rust-std-static-wasm32-unknown-unknown \
     webkit2gtk4.1-devel gtk3-devel libsoup3-devel librsvg2-devel openssl-devel \
-    libayatana-appindicator-gtk3-devel opus-devel rpm-build gcc gcc-c++ make
+    libayatana-appindicator-gtk3-devel opus-devel rpm-build gcc gcc-c++ make brotli
 export PATH="$HOME/.cargo/bin:$PATH"   # cargo installs land here
 cargo install tauri-cli --version '^2.0' --locked
 # Trunk builds the dashboard. Take its release binary, since building trunk
@@ -241,7 +241,8 @@ Then build and install the RPM:
 
 ```sh
 git clone https://github.com/lmgw-dev/lmgw.git && cd lmgw
-(cd crates/lmgw-ui && trunk build --release)   # the dashboard, embedded into the binary
+(cd crates/lmgw-ui && trunk build --release --cargo-profile wasm-release)   # the dashboard, embedded into the binary
+bash ci/compress-dist.sh crates/lmgw-ui/dist     # its brotli copies, embedded with it
 cargo build --release -p lmgw-machine-helper    # the root helper the RPM packs; build it before the bundle
 cargo tauri build --bundles rpm                 # or --bundles appimage on other distributions
 sudo dnf install target/release/bundle/rpm/lmgw-*.rpm
@@ -251,10 +252,10 @@ Arch Linux notes are in [docs/amd-arch.md](docs/amd-arch.md).
 
 ## Quick start
 
-1. Start **lmgw** from the application menu. It lands in the tray, and **Open Dashboard** opens the dashboard with you already signed in.
-2. Add a model. For a local one, open **Models → Add from Hugging Face**, pick a file and choose **Download & create**. A fresh install keeps the files under `~/.local/share/lmgw/models/`, one folder per kind of model, and **Settings → Runtimes** shows and changes those folders. For a cloud model, add a provider under **Upstreams**.
+1. Start **lmgw** from the application menu. It lands in the tray, and **Open dashboard** opens the dashboard with you already signed in.
+2. Add a model. For a local one, open **Models → Add from Hugging Face**, pick a file and choose **Download & create**. A fresh install keeps the files under `~/.local/share/lmgw/models/`, one folder per kind of model, and **Settings → Model containers** shows and changes those folders. For a cloud model, add a provider under **Upstreams**.
    To find a model by its name instead, use **Models → Find a model**: it picks the file that fits your graphics card. If a friend sent you a model (their **Send to a friend** button copies a short text with its link), paste it into the Find box. Any Hugging Face link to a model or one of its files works there too.
-3. Call it in either dialect. A local model answers to its id, and a cloud model to the name **Models** lists for it (`GET /v1/models` lists every name the gateway answers to). An alias under **Models** is optional: it gives a model a name of your own.
+3. Call it in either dialect. A local model answers to its id, and a cloud model to the name **Models** lists for it (`GET /v1/models` lists every name the gateway answers to, and to a key with a model scope the names that key may use). An alias under **Models** is optional: it gives a model a name of your own.
 
 ```sh
 # OpenAI style
@@ -284,10 +285,10 @@ the gateway's HTTP API.
 ### Remote use from a browser
 
 The window is optional. lmgw serves the dashboard itself, and on the same
-machine the tray's **Open in Browser** opens it already signed in. Remote
+machine the tray's **Open in browser** opens it already signed in. Remote
 access takes three changes. Set the bind address to `0.0.0.0:<port>` under
 **Settings → Network & access**, restart the gateway from the tray, and turn on
-**Require gateway API keys on /v1** so the API isn't open to your whole
+**Require a client key on /v1** so the API isn't open to your whole
 network. Then open `http://<host>:<port>/` in any browser on your LAN and sign
 in with the `owner:dashboard` key, copied from **Usage → Keys & budgets**.
 
@@ -317,8 +318,8 @@ Chat thread) where they need more:
   the dark mode works with no model at all.
 
 Kai and Kai mobile pair over the device link. Open **Pair a device…** under
-**Usage → Keys & budgets** (in the list's add menu, or on the page shown while
-no key is selected) and choose the address the device should use (this computer, the LAN
+**Apps & devices** (Connect in the sidebar), or in the + menu of
+**Usage → Keys & budgets**, and choose the address the device should use (this computer, the LAN
 or WireGuard); if the device listener is off, pairing turns it on (it can also
 be switched under **Settings → Network & access → Devices**). lmgw then shows a
 pairing link and its QR code. They carry lmgw's CA fingerprint and a one-time token that expires after
@@ -616,7 +617,7 @@ follows is for NVIDIA cards, which lmgw can hand to a container one by one.
 ### Network and access defaults
 
 - The gateway listens on **`127.0.0.1:8787`**, loopback only. **Settings → Network & access** changes that after a restart.
-- `/v1` and `/mcp` accept requests **without a key** until you turn on **Require gateway API keys on /v1**. Turn it on before you bind to anything but loopback. Keys live under **Usage → Keys & budgets**.
+- `/v1` and `/mcp` accept requests **without a key** until you turn on **Require a client key on /v1**. Turn it on before you bind to anything but loopback. Keys live under **Usage → Keys & budgets**.
 - The dashboard and its `/api` need an owner credential, either a session cookie or an owner key. The tray window signs itself in, and every start logs a login link.
 
 ## Documentation
@@ -629,7 +630,7 @@ follows is for NVIDIA cards, which lmgw can hand to a container one by one.
 | [docs/amd-arch.md](docs/amd-arch.md) | Running on Arch Linux with an AMD Ryzen APU |
 | [docs/server.md](docs/server.md) | Running lmgw headless on a server: the Podman image, its rootless Quadlet unit, TLS, accounts, updates and migrations |
 | [docs/accounts.md](docs/accounts.md) | Sign-in accounts on the desktop, and its TLS listener for sign-in from other machines |
-| [docs/documents.md](docs/documents.md) | What lmgw turns into text, the optional programs it uses (poppler, tesseract, …) and the Settings → Documents page |
+| [docs/documents.md](docs/documents.md) | What lmgw turns into text, the optional programs it uses (poppler, tesseract, …) and the Settings → Document conversion page |
 | [docs/design/](docs/design/) | Design records for each major feature |
 | [examples/agents/folder-chat](examples/agents/folder-chat/README.md) | A complete container agent that chats with a folder of documents |
 
@@ -769,6 +770,16 @@ downloads, retries, deletes and voice-library edits answer `dev_shared_models_di
 and an image start skips creating its LoRA and upscaler dirs there. To test those,
 point the copy's models dir at a folder inside its data dir. A row's own extra run
 args and an agent you re-enable in a copy still reach production's paths.
+
+A dev copy is offline by default. `scripts/dev-copy.sh copy` points every upstream
+that is not on loopback at the copy's port + 100, where `scripts/mock-openai.py`
+can answer its model listings, and replaces its key and header values with
+`dev-copy`. It switches every MCP server off except the device rows, points
+`agent:<id>` rows at the copy itself, replaces the Hugging Face, update feed and
+forge tokens, and turns the update checks off, so no page sends production's keys
+to a provider. `LMGW_DEV_COPY_REAL_UPSTREAMS=1` keeps the upstream rows and their
+keys, and `LMGW_DEV_COPY_REAL_MCP=1` keeps the MCP servers. Such a copy says so
+when it is made and every time it starts. The script's header has the full list.
 
 Your real data dir belongs to the installed app (the RPM; on Arch, the release's
 package `docs/amd-arch.md` describes). Do not run a work-in-progress build on it:

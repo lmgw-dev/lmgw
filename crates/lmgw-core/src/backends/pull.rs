@@ -403,7 +403,7 @@ async fn via_command(
                 if exit.is_none() && ctx.canceled() {
                     let ended = terminate(&kill, &mut status, CANCEL_GRACE).await;
                     pulling.drain(&mut stdout, &mut stderr).await;
-                    tracing::info!("pull of {image} canceled: podman {}", describe(&ended));
+                    tracing::info!("pull of {image} cancelled: podman {}", describe(&ended));
                     return Ok(Pulled::Canceled);
                 }
                 if exited_at.is_some_and(|t| t.elapsed() > PIPE_DRAIN_GRACE) {
@@ -458,7 +458,7 @@ impl JobExecutor for ImagePullExecutor {
                     match via_api::run(&ctx, &image, old_id.clone(), lines, CANCEL_POLL).await {
                         via_api::Ended::Pulled(log) => Pulled::Log(log),
                         via_api::Ended::Canceled => {
-                            tracing::info!("pull of {image} canceled");
+                            tracing::info!("pull of {image} cancelled");
                             Pulled::Canceled
                         }
                         via_api::Ended::Failed(e) => {

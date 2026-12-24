@@ -17,12 +17,16 @@ use lmgw_api_types::bench_ops::BenchRunSummary;
 
 use super::delta::ThresholdControl;
 use super::frame::BnFrame;
-use super::{build_words, compare_href, fmt_rate, run_href, status_look, use_bn, Bn};
+use super::{build_words, compare_href, run_href, status_look, use_bn, Bn};
 use crate::bench_api::LiveBench;
 use crate::pages::backends::{ago, local_ts};
 use crate::url_state::use_query_signal;
-use crate::widgets::list_pane::{ListBox, ListHead, ListNav, ListRefs, ListSearch};
-use crate::widgets::{filter_words, matches_word, Dot, Ico, Icon, ListRow, PrefGroup, StackRow};
+use crate::widgets::list_pane::{
+    ListBox, ListEmpty, ListHead, ListNav, ListNotice, ListRefs, ListSearch,
+};
+use crate::widgets::{
+    filter_words, matches_word, ActionRow, Dot, Ico, Icon, ListRow, PrefGroup, StackRow,
+};
 
 /// The list pane's state, made by the page.
 #[derive(Clone, Copy)]
@@ -157,10 +161,10 @@ fn meta_of(s: &BenchRunSummary, live: Option<&LiveBench>) -> String {
         s.commit.as_deref(),
     ));
     if let Some(v) = s.headline.prefill_tok_s {
-        parts.push(format!("prefill {}", fmt_rate(v)));
+        parts.push(format!("prefill {}", crate::fmt::rate(v)));
     }
     if let Some(v) = s.headline.decode_tok_s {
-        parts.push(format!("decode {}", fmt_rate(v)));
+        parts.push(format!("decode {}", crate::fmt::rate(v)));
     }
     if s.previous_id.is_some() {
         let (r, i) = (s.regressions.unwrap_or(0), s.improvements.unwrap_or(0));
@@ -200,16 +204,22 @@ fn tip_of(s: &BenchRunSummary, threshold: f64) -> String {
     let h = &s.headline;
     let mut nums = Vec::new();
     if let (Some(v), Some(t)) = (h.prefill_tok_s, h.prefill_tokens) {
-        nums.push(format!("prefill {} tok/s at {t} tokens", fmt_rate(v)));
+        nums.push(format!(
+            "prefill {} tok/s at {t} tokens",
+            crate::fmt::rate(v)
+        ));
     }
     if let Some(v) = h.ttft_ms {
         nums.push(format!("TTFT {}", super::fmt_ms(v)));
     }
     if let Some(v) = h.decode_tok_s {
-        nums.push(format!("decode {} tok/s at depth 64", fmt_rate(v)));
+        nums.push(format!("decode {} tok/s at depth 64", crate::fmt::rate(v)));
     }
     if let (Some(v), Some(n)) = (h.aggregate_tok_s, h.aggregate_streams) {
-        nums.push(format!("aggregate {} tok/s with {n} streams", fmt_rate(v)));
+        nums.push(format!(
+            "aggregate {} tok/s with {n} streams",
+            crate::fmt::rate(v)
+        ));
     }
     if let Some(v) = h.decode_tokens_per_joule {
         nums.push(format!("{} tok/J", super::fmt_tokj(v)));
@@ -231,7 +241,7 @@ fn tip_of(s: &BenchRunSummary, threshold: f64) -> String {
     }
     if let Some(prev) = s.previous_id {
         t.push(format!(
-            "against run {prev} at a {threshold} % threshold: {} worse, {} better",
+            "against run {prev} at a {threshold}% threshold: {} worse, {} better",
             s.regressions.unwrap_or(0),
             s.improvements.unwrap_or(0)
         ));
@@ -304,37 +314,23 @@ pub fn RunsPane(list: RunsList, narrow: Memo<bool>) -> impl IntoView {
             placeholder="Search runs"
             title="Run id, model, quant, image or notes"
         />
-        {move || {
-            bn.runs_err
-                .get()
-                .map(|e| {
-                    view! {
-                        <div class="notice err mlist-notice">
-                            "Loading the runs failed: "
-                            {e}
-                            <button class="btn sm" on:click=move |_| bn.load_runs()>
-                                "Retry"
-                            </button>
-                        </div>
-                    }
-                })
-        }}
+        <ListNotice
+            error=bn.runs_err
+            what="the run list"
+            retry=Callback::new(move |()| bn.load_runs())
+        />
         <ListBox nav=nav label="Benchmark runs">
-            <Show when=move || bn.runs.with(Option::is_none) && bn.runs_err.with(Option::is_none)>
-                <div class="mlist-empty">"Loading…"</div>
-            </Show>
-            <Show when=move || bn.runs.with(Option::is_some) && list.shown.with(Vec::is_empty)>
-                <div class="mlist-empty">
-                    {move || {
-                        let q = list.query.get();
-                        if q.trim().is_empty() {
-                            "No benchmark runs yet: start one with +".to_string()
-                        } else {
-                            format!("No runs match \u{201c}{}\u{201d}", q.trim())
-                        }
-                    }}
-                </div>
-            </Show>
+            <ListEmpty
+                loaded=Signal::derive(move || bn.runs.with(Option::is_some))
+                error=bn.runs_err
+                empty=Signal::derive(move || list.shown.with(Vec::is_empty))
+                query=list.query
+                things="benchmark runs"
+                // The button's glyph never stands alone on a line.
+                action="start one with\u{a0}+"
+                what="the run list"
+                retry=Callback::new(move |()| bn.load_runs())
+            />
             <For each=move || list.shown.get() key=|id| *id let:id>
                 <RunRow id=id list=list threshold=threshold/>
             </For>
@@ -445,20 +441,10 @@ pub fn StatusPage() -> impl IntoView {
             count()
         )
     };
-    let actions = ViewFn::from(move || {
-        view! {
-            <button
-                type="button"
-                class="btn suggested"
-                title="Pick a row, an image and the phases, see the plan, then start"
-                on:click=move |_| bn.open_new(None)
-            >
-                "New benchmark"
-            </button>
-        }
-    });
+    // A start page: its action is a row in the page, as the other start
+    // pages have theirs (the list's + does the same).
     view! {
-        <BnFrame title="Benchmarks" sub=Signal::derive(sub) actions=actions>
+        <BnFrame title="Benchmarks" sub=Signal::derive(sub) start_page=true>
             {move || {
                 bn.live
                     .get()
@@ -501,6 +487,14 @@ pub fn StatusPage() -> impl IntoView {
                 <div class="prow bn-thr-row">
                     <ThresholdControl/>
                 </div>
+            </PrefGroup>
+            <PrefGroup title="Start">
+                <ActionRow
+                    title="New benchmark"
+                    sub="Pick a row, an image and the phases, see the plan, then start"
+                    chevron=true
+                    on_click=Callback::new(move |()| bn.open_new(None))
+                />
             </PrefGroup>
         </BnFrame>
     }

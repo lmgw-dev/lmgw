@@ -74,7 +74,9 @@ impl Fixture {
     }
 
     async fn set(&self, patch: Value) -> Result<lmgw_api_types::AuxModelSaved, String> {
-        ops::aux_model_set(&self.state, serde_json::from_value(patch).unwrap()).await
+        ops::aux_model_set(&self.state, serde_json::from_value(patch).unwrap())
+            .await
+            .map_err(String::from)
     }
 
     fn row(&self, model_id: &str) -> AuxModel {
@@ -314,12 +316,15 @@ async fn the_op_refuses_what_an_aux_row_cannot_carry() {
         (json!({"threads": 0}), "threads: 0"),
         (json!({"ubatch_size": -512}), "ubatch_size"),
         (json!({"batch_size": 0}), "batch_size"),
-        (json!({"mmproj_path": "../elsewhere.gguf"}), "mmproj_path"),
+        (
+            json!({"mmproj_path": "../elsewhere.gguf"}),
+            "Projector file",
+        ),
         (json!({"pooling": "cls"}), "no pooling"),
         (json!({"extra_args": ["--reranking"]}), "--reranking"),
         (json!({"extra_args": ["--embeddings"]}), "--embeddings"),
         (json!({"extra_args": ["--pooling=cls"]}), "--pooling=cls"),
-        (json!({"kind": "classify"}), "embed|rerank|decision"),
+        (json!({"kind": "classify"}), "embed, rerank or decision"),
     ] {
         let e = f.set(create(extra.clone())).await.unwrap_err();
         assert!(e.contains(says), "{extra}: {e}");

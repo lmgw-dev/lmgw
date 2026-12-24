@@ -13,18 +13,27 @@
 //! The rows hold plain signals, so a page wires them to whatever keeps its
 //! state (a `FormState`, a draft struct). Rules: kit.css, "preference rows".
 
+use leptos::context::Provider;
+use leptos::html;
 use leptos::prelude::*;
 
+use super::field_ctx::{use_field, FieldCtx};
+use super::field_fix;
 use super::icon::{Ico, Icon};
 use super::Select;
 
 /// The rows that hold typed text: one line, several, a number or blank.
 mod entry;
+/// The spin field both number controls are drawn with, and the blank-able one.
+mod spin_input;
 /// Whole numbers read and shown exactly, past what an `f64` holds.
 mod whole;
 pub use entry::{
-    number_shown, number_stepped, number_text, number_typed, EntryRow, NumberRow, TextRow,
+    number_shown, number_stepped, number_stepped_by, number_text, number_typed, EntryRow,
+    NumberRow, TextRow,
 };
+pub use spin_input::{number_error, NumberField};
+use spin_input::{spin_input, SpinParts};
 
 /// A heading, an optional sentence under it, and the box of rows.
 #[component]
@@ -68,7 +77,9 @@ pub fn WireName(#[prop(into)] name: Oco<'static, str>) -> impl IntoView {
 }
 
 /// The title and subtitle every row starts with, and under them why the
-/// row's value is refused (`err`), in red.
+/// row's value is refused (`err`), in red. Inside a row's [`FieldCtx`] the
+/// title, subtitle and error carry its ids, so the row's control is named by
+/// its title and described by the other two.
 #[component]
 pub(crate) fn RowText(
     title: TextProp,
@@ -79,25 +90,49 @@ pub(crate) fn RowText(
     #[prop(default = None)]
     wire: Option<&'static str>,
 ) -> impl IntoView {
+    let field = use_field();
+    let (title_id, hint_id, err_id) = match &field {
+        Some(f) => (
+            Some(f.title_id.clone()),
+            Some(f.hint_id.clone()),
+            Some(f.err_id.clone()),
+        ),
+        None => (None, None, None),
+    };
+    let title_text = match title_id {
+        // The title's own words, without the wire name after it.
+        Some(id) => view! { <span id=id>{move || title.get()}</span> }.into_any(),
+        None => (move || title.get()).into_any(),
+    };
     view! {
         <div class="prow-text">
             <span class="prow-title">
-                {move || title.get()}
+                {title_text}
                 {wire.map(|w| view! { " " <WireName name=w/> })}
             </span>
             {sub.map(|s| {
                 move || {
                     let t = s.get();
-                    (!t.is_empty()).then(|| view! { <span class="prow-sub">{t.to_string()}</span> })
+                    let id = hint_id.clone();
+                    (!t.is_empty()).then(|| view! { <span class="prow-sub" id=id>{t.to_string()}</span> })
                 }
             })}
             {err.map(|e| {
                 move || {
-                    e.get().map(|m| view! { <span class="prow-err" role="alert">{m}</span> })
+                    let id = err_id.clone();
+                    e.get().map(|m| view! { <span class="prow-err" role="alert" id=id>{m}</span> })
                 }
             })}
         </div>
     }
+}
+
+/// A row's [`FieldCtx`]: its title names the control, `err` marks it invalid.
+pub(crate) fn row_field(title: &TextProp, err: Option<Signal<Option<String>>>) -> FieldCtx {
+    FieldCtx::new(
+        title.clone(),
+        Signal::derive(move || err.is_some_and(|e| e.with(Option::is_some))),
+    )
 }
 
 fn is_on(s: Option<Signal<bool>>) -> bool {
@@ -125,12 +160,21 @@ pub fn ActionRow(
     /// The request field it sets, after the title.
     #[prop(optional)]
     wire: Option<&'static str>,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let action = on_click.is_some();
+    let fix = field_fix::register(field);
     view! {
         <div
             class="prow"
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |_| fix.map_or((), field_fix::Fix::clear)
+            on:change=move |_| fix.map_or((), field_fix::Fix::clear)
             class:action=action
             class:danger=danger
             class:dirty=move || is_on(dirty)
@@ -154,7 +198,10 @@ pub fn ActionRow(
                 }
             }
         >
-            <RowText title=title sub=sub wire=wire/>
+            {match fix {
+                Some(f) => view! { <RowText title=title sub=sub err=Signal::from(f.msg) wire=wire/> }.into_any(),
+                None => view! { <RowText title=title sub=sub wire=wire/> }.into_any(),
+            }}
             {children.map(|c| view! { <div class="prow-end">{c()}</div> })}
             {chevron.then(|| view! { <Icon ico=Ico::Right class="prow-chevron"/> })}
         </div>
@@ -243,20 +290,40 @@ pub fn SwitchRow(
     /// The request field it sets, after the title.
     #[prop(optional)]
     wire: Option<&'static str>,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
 ) -> impl IntoView {
     let label = title.clone();
+    let fix = field_fix::register(field);
+    // A flip from anywhere (the row, the switch, a Discard) answers the mark.
+    if let Some(f) = fix {
+        Effect::new(move |prev: Option<bool>| {
+            let v = value.get();
+            if prev.is_some_and(|p| p != v) {
+                f.clear();
+            }
+            v
+        });
+    }
     view! {
         <div
             class="prow action"
             class:dirty=move || is_on(dirty)
             class:off=move || disabled.get()
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
             on:click=move |_| {
                 if !disabled.get_untracked() {
                     value.update(|v| *v = !*v);
                 }
             }
         >
-            <RowText title=title sub=sub wire=wire/>
+            {match fix {
+                Some(f) => view! { <RowText title=title sub=sub err=Signal::from(f.msg) wire=wire/> }.into_any(),
+                None => view! { <RowText title=title sub=sub wire=wire/> }.into_any(),
+            }}
             <Switch value=value label=label disabled=disabled/>
         </div>
     }
@@ -270,6 +337,9 @@ pub struct Spin {
     pub max: Option<f64>,
     /// Digits after the point.
     pub digits: usize,
+    /// An amount of money: shown with its `digits` always (a stored 7 or
+    /// 7.0 as "7.00"), as the app writes money.
+    pub money: bool,
 }
 
 impl Default for Spin {
@@ -279,6 +349,7 @@ impl Default for Spin {
             min: None,
             max: None,
             digits: 0,
+            money: false,
         }
     }
 }
@@ -404,7 +475,11 @@ impl Spin {
     /// What was typed, as a value of this spin: a number within its bounds.
     /// Out of bounds is an error to show, never a value moved to the bound.
     pub fn check(&self, text: &str) -> Result<f64, SpinError> {
-        let v = self.read(text)?;
+        self.bounded(self.read(text)?)
+    }
+
+    /// `v` when it is within the bounds, else which one it is past.
+    pub fn bounded(&self, v: f64) -> Result<f64, SpinError> {
         if let Some(m) = self.min.filter(|m| v < *m) {
             return Err(SpinError::Below(m));
         }
@@ -456,6 +531,18 @@ pub enum SpinError {
 /// of the spin (not a number, out of its bounds) stays in the field, marked
 /// invalid with the reason, and the value keeps what it had; − and + stop
 /// at the bounds.
+///
+/// It is a `spinbutton` (drawn as [`NumberField`] is): ↑/↓ step, PgUp/PgDn
+/// step ten times (both stop at the bounds), and − and + are not Tab stops
+/// of their own. A typed value that reads lands in `value` as it is typed,
+/// so a page's unsaved count follows the typing; the field shows it the
+/// spin's way ("131 072") once it is left. Inside a row or a
+/// [`super::Field`] it is named by the title and described by the hint and
+/// the error; its buttons say "Decrease <title>" and "Increase <title>".
+///
+/// ```ignore
+/// <SpinButton value=ctx spin=Spin { step: 1024.0, min: Some(0.0), ..Spin::default() } unit="tokens"/>
+/// ```
 #[component]
 pub fn SpinButton(
     value: RwSignal<f64>,
@@ -470,69 +557,80 @@ pub fn SpinButton(
     invalid: Option<RwSignal<Option<String>>>,
 ) -> impl IntoView {
     let bad = invalid.unwrap_or_else(|| RwSignal::new(None));
-    let step = move |d: f64| {
+    // The value the typing put in `value`: the field keeps the typed text
+    // for it rather than showing it reformatted under the caret.
+    let typed = StoredValue::new(None::<f64>);
+    let step = Callback::new(move |n: i64| {
         bad.set(None);
-        value.set(spin.clamp(value.get_untracked() + d));
-    };
-    let at_min = move || spin.min.is_some_and(|m| value.get() <= m);
-    let at_max = move || spin.max.is_some_and(|m| value.get() >= m);
-    let field: NodeRef<leptos::html::Input> = NodeRef::new();
+        typed.set_value(None);
+        value.set(spin.clamp(value.get_untracked() + n as f64 * spin.step));
+    });
+    let field_el: NodeRef<leptos::html::Input> = NodeRef::new();
     // A value set from elsewhere (a step, Discard) replaces whatever was typed.
     Effect::new(move |_| {
         let v = value.get();
+        if typed.get_value() == Some(v) {
+            return;
+        }
+        typed.set_value(None);
         bad.set(None);
-        if let Some(f) = field.get_untracked() {
+        if let Some(f) = field_el.get_untracked() {
             f.set_value(&spin.show(v));
         }
     });
-    view! {
-        <div class="spin" on:click=|ev| ev.stop_propagation()>
-            <input
-                class="spin-field"
-                class:invalid=move || bad.with(Option::is_some)
-                node_ref=field
-                inputmode="decimal"
-                spellcheck="false"
-                aria-invalid=move || bad.with(Option::is_some).then_some("true")
-                title=move || bad.get()
-                disabled=move || disabled.get()
-                prop:value=move || spin.show(value.get())
-                on:change=move |ev| {
-                    let text = event_target_value(&ev);
-                    match spin.check(&text) {
-                        Ok(v) if v == value.get_untracked() => {
-                            bad.set(None);
-                            // The same value, typed another way: shown the spin's way.
-                            if let Some(f) = field.get_untracked() {
-                                f.set_value(&spin.show(v));
-                            }
-                        }
-                        Ok(v) => value.set(v),
-                        Err(e) => bad.set(Some(spin.describe(&text, e))),
-                    }
-                }
-            />
-            {unit.map(|u| view! { <span class="spin-unit">{move || u.get()}</span> })}
-            <button
-                type="button"
-                class="spin-btn"
-                title="Less"
-                disabled=move || disabled.get() || at_min()
-                on:click=move |_| step(-spin.step)
-            >
-                <Icon ico=Ico::Minus/>
-            </button>
-            <button
-                type="button"
-                class="spin-btn"
-                title="More"
-                disabled=move || disabled.get() || at_max()
-                on:click=move |_| step(spin.step)
-            >
-                <Icon ico=Ico::Plus/>
-            </button>
-        </div>
-    }
+    let unit_text = unit.clone();
+    let value_text = Signal::derive(move || {
+        let v = spin.show(value.get());
+        match unit_text.as_ref().map(|u| u.get().to_string()) {
+            Some(u) if !u.is_empty() => format!("{v} {u}"),
+            _ => v,
+        }
+    });
+    let on_input = Callback::new(move |text: String| {
+        // A value that reads counts at once; text that does not is judged
+        // when the field is left.
+        if let Ok(v) = spin.check(&text) {
+            bad.set(None);
+            typed.set_value(Some(v));
+            if v != value.get_untracked() {
+                value.set(v);
+            }
+        }
+    });
+    let on_change = Callback::new(move |text: String| match spin.check(&text) {
+        Ok(v) if v == value.get_untracked() => {
+            bad.set(None);
+            typed.set_value(None);
+            // The same value, typed another way: shown the spin's way.
+            if let Some(f) = field_el.get_untracked() {
+                f.set_value(&spin.show(v));
+            }
+        }
+        Ok(v) => {
+            typed.set_value(None);
+            value.set(v);
+        }
+        Err(e) => bad.set(Some(spin.describe(&text, e))),
+    });
+    spin_input(SpinParts {
+        spin,
+        field_el,
+        start: spin.show(value.get_untracked()),
+        now: Signal::derive(move || Some(value.get())),
+        value_text,
+        invalid: Signal::derive(move || bad.with(Option::is_some)),
+        tip: bad.into(),
+        disabled,
+        placeholder: None,
+        unit,
+        buttons: true,
+        at_min: Signal::derive(move || spin.min.is_some_and(|m| value.get() <= m)),
+        at_max: Signal::derive(move || spin.max.is_some_and(|m| value.get() >= m)),
+        step,
+        on_input,
+        on_change,
+        label: None,
+    })
 }
 
 /// A row with a number field.
@@ -552,16 +650,32 @@ pub fn SpinRow(
     /// The request field it sets, after the title.
     #[prop(optional)]
     wire: Option<&'static str>,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
 ) -> impl IntoView {
     // Typed text the spin refuses: said under the title, until a value lands.
     let bad = invalid.unwrap_or_else(|| RwSignal::new(None::<String>));
+    let fix = field_fix::register(field);
+    let err = field_fix::with_fix(Some(Signal::from(bad)), fix).unwrap_or_else(|| bad.into());
+    let ctx = row_field(&title, Some(err));
     view! {
-        <div class="prow" class:dirty=move || is_on(dirty) class:invalid=move || bad.with(Option::is_some)>
-            <RowText title=title sub=sub err=Signal::from(bad) wire=wire/>
-            {match unit {
-                Some(u) => view! { <SpinButton value=value spin=spin unit=u invalid=bad/> }.into_any(),
-                None => view! { <SpinButton value=value spin=spin invalid=bad/> }.into_any(),
-            }}
+        <div
+            class="prow"
+            class:dirty=move || is_on(dirty)
+            class:invalid=move || err.with(Option::is_some)
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |_| fix.map_or((), field_fix::Fix::clear)
+        >
+            <Provider value=ctx>
+                <RowText title=title sub=sub err=err wire=wire/>
+                {match unit {
+                    Some(u) => view! { <SpinButton value=value spin=spin unit=u invalid=bad/> }.into_any(),
+                    None => view! { <SpinButton value=value spin=spin invalid=bad/> }.into_any(),
+                }}
+            </Provider>
         </div>
     }
 }
@@ -580,13 +694,31 @@ pub fn ComboRow(
     /// The request field it sets, after the title.
     #[prop(optional)]
     wire: Option<&'static str>,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
 ) -> impl IntoView {
+    let fix = field_fix::register(field);
+    let err = fix.map(|f| Signal::from(f.msg));
+    let ctx = row_field(&title, err);
     view! {
-        <div class="prow combo" class:dirty=move || is_on(dirty)>
-            <RowText title=title sub=sub wire=wire/>
-            <div class="prow-end">
-                <Select value=value options=options placeholder=placeholder/>
-            </div>
+        <div
+            class="prow combo"
+            class:dirty=move || is_on(dirty)
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:change=move |_| fix.map_or((), field_fix::Fix::clear)
+        >
+            <Provider value=ctx>
+                {match err {
+                    Some(e) => view! { <RowText title=title sub=sub err=e wire=wire/> }.into_any(),
+                    None => view! { <RowText title=title sub=sub wire=wire/> }.into_any(),
+                }}
+                <div class="prow-end">
+                    <Select value=value options=options placeholder=placeholder/>
+                </div>
+            </Provider>
         </div>
     }
 }
@@ -648,23 +780,56 @@ pub fn StateDot(#[prop(into)] dot: Signal<Dot>) -> impl IntoView {
 }
 
 /// A record's state as its hero shows it: the chip of [`Dot::chip_class`]
-/// with the same dot its list row has, and the state's word.
+/// with the same dot its list row has, and the state's word. Read out as
+/// "State: <word>", apart from the chips beside it.
+///
+/// The word is one text node that is only ever changed in place, never
+/// replaced. A hero draws its chip anew with every state read (its view is
+/// a closure over the live frame), and a reactive child drawn anew is a new
+/// text node in place of the old one. WebKitGTK (2.52) lays a wrapping row
+/// whose text node was replaced out as one line for a moment when another
+/// node changes in the same layout, so a hero whose chips take two lines
+/// was 28 px shorter for that moment: the detail's scroller, scrolled to its
+/// end, was clamped by that much, and an open pop in it closed.
 #[component]
 pub fn StateChip(
     #[prop(into)] dot: Signal<Dot>,
     #[prop(into)] word: TextProp,
     #[prop(optional, into)] title: Option<TextProp>,
 ) -> impl IntoView {
+    let said = word.clone();
+    let chip = NodeRef::<html::Span>::new();
+    // A plain string child: drawn anew, it sets the text it holds (and only
+    // when it differs); a word that changes later is set the same way.
+    let first = word.get().to_string();
+    Effect::new(move |_| {
+        let w = word.get();
+        let Some(text) = chip.get().and_then(|c| c.last_child()) else {
+            return;
+        };
+        if text.node_value().as_deref() != Some(&*w) {
+            text.set_node_value(Some(&w));
+        }
+    });
     view! {
         <span
+            node_ref=chip
             class=move || dot.get().chip_class()
+            role="img"
+            aria-label=move || format!("State: {}", said.get())
             title=move || title.as_ref().map(|t| t.get().to_string())
         >
             <span class=move || dot.get().class()></span>
-            {move || word.get()}
+            {first}
         </span>
     }
 }
+
+/// Provided by a list whose rows are links (a navigation list of pages,
+/// each row inside its `<a>`): its [`ListRow`]s are then no listbox options,
+/// and the list marks the shown page's link `aria-current="page"` itself.
+#[derive(Clone, Copy)]
+pub struct RowsAreLinks;
 
 /// The two-line list row: the name, its state (a dot and a word) at the
 /// end of the first line, the facts on the second. Selected rows get the
@@ -687,7 +852,9 @@ pub fn ListRow(
     /// An icon before the name (a sidebar's category).
     #[prop(optional)]
     icon: Option<Ico>,
-    /// The row's tooltip: what its ellipsized lines say in full.
+    /// The row's tooltip: what its ellipsized lines say in full. Unset, it is
+    /// the name and, on a second line, the meta, so a name or meta cut with
+    /// "…" can always be read whole.
     #[prop(optional, into)]
     title: Option<TextProp>,
     /// A symbolic icon after the state word (or alone), the row's state in a
@@ -701,16 +868,31 @@ pub fn ListRow(
     #[prop(optional, into)]
     quiet_name: Signal<bool>,
 ) -> impl IntoView {
+    let tip = {
+        let (name, meta) = (name.clone(), meta.clone());
+        move || match &title {
+            Some(t) => t.get().to_string(),
+            None => {
+                let n = name.get();
+                match meta.as_ref().map(|m| m.get()) {
+                    Some(m) if !m.trim().is_empty() => format!("{n}\n{m}"),
+                    _ => n.to_string(),
+                }
+            }
+        }
+    };
+    // A row of a list of links is the link's content, not an option.
+    let option = use_context::<RowsAreLinks>().is_none();
     view! {
         <div
             class="lrow"
             class:has-ico=icon.is_some()
-            title=move || title.as_ref().map(|t| t.get().to_string())
+            title=tip
             data-key=key
             class:sel=move || is_on(selected)
             class:off=move || is_on(off)
-            role="option"
-            aria-selected=move || is_on(selected).to_string()
+            role=option.then_some("option")
+            aria-selected=move || option.then(|| is_on(selected).to_string())
             on:click=move |_| {
                 if let Some(c) = on_click {
                     c.run(());
@@ -755,6 +937,35 @@ pub fn ListRow(
 /// The unsaved-changes pill at the bottom of a pane: how many, Discard and
 /// Save, a refused save's reason. It is there only while something is
 /// unsaved (or the save failed); a clean form shows nothing.
+///
+/// - `reason`: why Save cannot be pressed now ("Name the key first"); while
+///   Save is disabled and it is not empty, the line says it in place of the
+///   count, and the button carries it as its tooltip and description.
+/// - Required fields ([`super::EntryRow`]'s `required`, …) in the pill's pane
+///   that are empty count as fields to fix once left; Save shows "Needed" on
+///   every one that is empty and saves only when none is, focusing the first
+///   on screen; the line names them ("1 field to fix · Needed: Name"), also
+///   one a search hides.
+/// - When Save or Discard hides the pill with the focus on it, the focus goes
+///   to the pane's scroller, not to `<body>`.
+/// - `error_field`: the request field a refused save was about (the error
+///   body's `field`). While the error shows and a row of the pill's pane
+///   names that field (`field="name"` on the row, `data-field`), shown or in
+///   a closed fold, "Not saved: …" is a button: a press opens the folds
+///   around the row, scrolls to it, says the message in its error slot with
+///   its control marked invalid until it is next typed into, and focuses the
+///   control (a row a filter still hides leaves the focus on the message).
+///   Nothing moves before the press. Without such a row it is the words
+///   alone.
+/// - "N fields to fix" is a button too: a press runs `on_fix` when given (a
+///   page that has to open the field's category first), else focuses the
+///   first control marked invalid in the pane, scrolled into view.
+///
+/// ```ignore
+/// <SaveToast dirty_count=n saving=saving error=err on_save=save on_discard=discard
+///            reason=Signal::derive(move || if name.get().is_empty() { "Name the key first".into() } else { String::new() })/>
+/// <SaveToast … error=err error_field=Signal::derive(move || err_field.get())/>  // err_field from `e.field()`
+/// ```
 #[component]
 pub fn SaveToast(
     #[prop(into)] dirty_count: Signal<usize>,
@@ -768,51 +979,155 @@ pub fn SaveToast(
     /// The Save button's word ("Create model"); "Save" when unset.
     #[prop(optional, into)]
     save_label: Option<TextProp>,
+    /// Why Save is disabled, said while it is (empty: nothing to say).
+    #[prop(optional, into)]
+    reason: Option<Signal<String>>,
+    /// The request field the shown `error` is about: its row is pointed at.
+    #[prop(optional, into)]
+    error_field: Option<Signal<Option<String>>>,
+    /// What "N fields to fix" does; unset, it focuses the first one.
+    #[prop(optional)]
+    on_fix: Option<Callback<()>>,
 ) -> impl IntoView {
+    // A refusal for the missing session is answered by signing in again:
+    // from then on the pending save is simply pressed again.
+    let error =
+        Signal::derive(move || error.get().filter(|e| !crate::http::stale_session_error(e)));
+    let root: NodeRef<html::Div> = NodeRef::new();
+    let line_id = super::field_ctx::unique_id("save-line");
     let n = move || dirty_count.get();
-    let bad = move || invalid.map_or(0, |i| i.get());
+    let needed = move || {
+        root.get()
+            .and_then(|r| r.parent_element())
+            .map_or(0, |pane| super::required::missing(Some(&pane)))
+    };
+    let bad = move || invalid.map_or(0, |i| i.get()) + needed();
+    // The required fields it waits for, by name.
+    let needed_names = move || {
+        root.get()
+            .and_then(|r| r.parent_element())
+            .map_or_else(Vec::new, |pane| super::required::missing_names(Some(&pane)))
+    };
     // A field to fix is unsaved input too, even where its value has not
     // moved (a spin keeps the old value while it shows the refused text).
-    let shown = move || n() > 0 || bad() > 0 || error.with(Option::is_some);
+    let shown = Memo::new(move |_| n() > 0 || bad() > 0 || error.with(Option::is_some));
     // Named: a `>` inside a `view!` attribute closure ends the tag.
     let blocked = move || saving.get() || n() == 0 || bad() > 0;
     let clean = move || saving.get() || (n() == 0 && bad() == 0);
+    let why = move || {
+        reason
+            .map(|r| r.get())
+            .filter(|r| blocked() && !saving.get() && !r.trim().is_empty())
+    };
+    let handing = hand_off_on_hide(root, Signal::derive(move || shown.get()));
+    // Over an anchored pane the toasts stand above this pill: it says how far
+    // up it reaches, measured again when its words change.
+    super::toast_anchor::follow_pill(
+        root,
+        Signal::derive(move || shown.get()),
+        Signal::derive(move || {
+            let mut h = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&(error.get(), n(), bad(), why()), &mut h);
+            std::hash::Hasher::finish(&h)
+        }),
+    );
+    // While it saves the button keeps the focus (`aria-busy`, presses do
+    // nothing): a refusal is then said beside it.
+    let busy = super::Busy::new(saving);
+    let save = move |_| {
+        handing.set_value(focus_within(root));
+        let pane = root.get_untracked().and_then(|r| r.parent_element());
+        if super::required::reveal(pane.as_ref()) > 0 {
+            return;
+        }
+        on_save.run(());
+    };
+    // The leave question offers this Save ("Save and leave") while its
+    // draft is the one with changes (another pill running the same `on_save`
+    // shows the same draft).
+    if let Some(g) = super::dirty_guard::try_use_dirty_guard() {
+        g.save_hook(
+            on_save,
+            Callback::new(move |()| {
+                let pane = root.get_untracked().and_then(|r| r.parent_element());
+                if super::required::reveal(pane.as_ref()) == 0 {
+                    on_save.run(());
+                }
+            }),
+            Signal::derive(move || n() > 0 || bad() > 0),
+            saving,
+            Memo::new(move |_| {
+                let b = bad();
+                if saving.get() {
+                    Some("Saving\u{2026}".to_string())
+                } else if b > 0 {
+                    Some(format!(
+                        "{b} {} to fix",
+                        if b == 1 { "field" } else { "fields" }
+                    ))
+                } else {
+                    why()
+                }
+            })
+            .into(),
+            root,
+        );
+    }
     view! {
-        <div class="save-toast" class:show=shown role="status">
-            <span class="save-toast-text">
-                {move || match (n(), bad()) {
-                    (_, b) if b > 0 => {
-                        format!("{b} {} to fix", if b == 1 { "field" } else { "fields" })
+        <div class="save-toast" class:show=move || shown.get() role="status" node_ref=root>
+            <span class="save-toast-text" id=line_id.clone()>
+                {move || {
+                    let (line, fixing) = match (why(), n(), bad()) {
+                        (Some(r), _, _) => (r, false),
+                        (None, _, b) if b > 0 => {
+                            (format!("{b} {} to fix", if b == 1 { "field" } else { "fields" }), true)
+                        }
+                        (None, 1, _) => ("1 unsaved change".to_string(), false),
+                        (None, k, _) => (format!("{k} unsaved changes"), false),
+                    };
+                    let line = match needed_names() {
+                        u if u.is_empty() => line,
+                        u => format!("{line} \u{b7} Needed: {}", u.join(", ")),
+                    };
+                    if fixing {
+                        let tip = line.clone();
+                        view! {
+                            <button
+                                type="button"
+                                class="save-link"
+                                title=tip
+                                on:click=move |_| field_fix::fix_press(root, on_fix)
+                            >
+                                {line}
+                            </button>
+                        }
+                            .into_any()
+                    } else {
+                        line.into_any()
                     }
-                    (1, _) => "1 unsaved change".to_string(),
-                    (k, _) => format!("{k} unsaved changes"),
                 }}
             </span>
-            {move || {
-                error
-                    .get()
-                    .map(|e| {
-                        let tip = e.clone();
-                        view! {
-                            <span class="save-toast-err" title=tip>
-                                {format!("Not saved: {e}")}
-                            </span>
-                        }
-                    })
-            }}
+            <field_fix::SaveErr root=root error=error field=error_field class="save-toast-err"/>
             <button
                 type="button"
                 class="btn"
                 disabled=clean
-                on:click=move |_| on_discard.run(())
+                on:click=move |_| {
+                    handing.set_value(focus_within(root));
+                    on_discard.run(());
+                }
             >
                 "Discard"
             </button>
             <button
                 type="button"
                 class="btn suggested"
-                disabled=blocked
-                on:click=move |_| on_save.run(())
+                disabled=move || !saving.get() && blocked()
+                aria-disabled=busy.aria_disabled()
+                aria-busy=busy.aria_busy()
+                title=why
+                aria-describedby=move || why().map(|_| line_id.clone())
+                on:click=busy.press(save)
             >
                 {move || {
                     if saving.get() {
@@ -824,6 +1139,47 @@ pub fn SaveToast(
             </button>
         </div>
     }
+}
+
+/// Is the focus inside `root`?
+pub(crate) fn focus_within(root: NodeRef<html::Div>) -> bool {
+    let (Some(r), Some(a)) = (
+        root.get_untracked(),
+        window().document().and_then(|d| d.active_element()),
+    ) else {
+        return false;
+    };
+    r.contains(Some(&a))
+}
+
+/// The focus hand-off of a save pill or bar: once `shown` turns false after
+/// a press that had the focus inside `root` (the caller sets the returned
+/// flag on the press), and the focus is still in there or nowhere, the pane's
+/// scroller takes it (`.mdetail-scroll`, else `.detail-scroll`).
+pub(crate) fn hand_off_on_hide(root: NodeRef<html::Div>, shown: Signal<bool>) -> StoredValue<bool> {
+    let handing = StoredValue::new(false);
+    Effect::new(move |_| {
+        if shown.get() || !handing.get_value() {
+            return;
+        }
+        handing.set_value(false);
+        // A save that moved to another page has taken the pill with it.
+        request_animation_frame(move || {
+            if root.try_get_untracked().is_none() {
+                return;
+            }
+            if !(super::focus::focus_lost() || focus_within(root)) {
+                return;
+            }
+            if let Some(pane) = root
+                .get_untracked()
+                .and_then(|r| super::focus::pane_scroller(&r))
+            {
+                super::focus::focus_el(&pane);
+            }
+        });
+    });
+    handing
 }
 
 #[cfg(test)]
@@ -852,12 +1208,14 @@ mod tests {
         min: None,
         max: None,
         digits: 0,
+        money: false,
     };
     const DEC: Spin = Spin {
         step: 0.1,
         min: None,
         max: None,
         digits: 1,
+        money: false,
     };
 
     #[test]
@@ -924,6 +1282,7 @@ mod tests {
             min: Some(0.0),
             max: Some(8192.0),
             digits: 0,
+            money: false,
         };
         assert_eq!(s.check("-1"), Err(SpinError::Below(0.0)));
         assert_eq!(s.check("9000"), Err(SpinError::Above(8192.0)));

@@ -1,5 +1,5 @@
 //! The picture-description model as a setting (design §4.4, §8, ruling 5,
-//! D5, D14): what a save checks, what Settings › Documents shows beside the
+//! D5, D14): what a save checks, what Settings › Document conversion shows beside the
 //! choice (the page-reading model's facts, told for pictures:
 //! [`facts_of`](crate::extract::convert::model_help::settings::facts_of)),
 //! and the capability report's "Picture descriptions" row ([`apply`]), so
@@ -24,7 +24,7 @@ pub async fn validate(state: &SharedState, alias: &str) -> Result<(), String> {
     validate_for(state, alias, Purpose::Pictures).await
 }
 
-/// What Settings › Documents shows for the chosen model.
+/// What Settings › Document conversion shows for the chosen model.
 pub async fn facts(state: &SharedState) -> PageReader {
     let snap = state.snapshot();
     let alias = snap.settings.documents.picture_alias.trim().to_string();

@@ -101,7 +101,7 @@ async fn queue_and_say(
         let row = store::get_hf_model(&state.db, id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("download entry {id} for {part} vanished"))?;
+            .ok_or_else(|| format!("Download entry {id} for {part} vanished"))?;
         let started = matches!(hf_download::start(state, &row).await?, Spawn::Started(_));
         // Read again: starting moves the row on (queued → downloading).
         let row = store::get_hf_model(&state.db, id)
@@ -125,7 +125,7 @@ async fn queue_and_say(
 /// file name on success.
 pub(crate) async fn redownload(state: &SharedState, id: i64) -> Result<String, String> {
     let Ok(Some(row)) = store::get_hf_model(&state.db, id).await else {
-        return Err("download entry not found".into());
+        return Err("Download entry not found".into());
     };
     hf::models_dir_to_write(state, &row.target)?;
     let settings = &state.snapshot().settings;
@@ -167,14 +167,14 @@ fn already_downloading(file: &str, job: i64) -> String {
 /// Untrack and delete the downloaded file (and any stray `.part`).
 pub(crate) async fn delete_tracked(state: &SharedState, id: i64) -> Result<(), String> {
     let Ok(Some(row)) = store::get_hf_model(&state.db, id).await else {
-        return Err("download entry not found".into());
+        return Err("Download entry not found".into());
     };
     if state
         .jobs
         .live_by_key(JobKind::HfDownload, &hf_download::job_key(id))
         .is_some()
     {
-        return Err("download is running — cancel it or wait for it to finish".into());
+        return Err("Download is running — cancel it or wait for it to finish".into());
     }
     // Asked before the row goes: a dev instance that may not delete the file
     // keeps the entry too, rather than untracking a file it leaves behind.

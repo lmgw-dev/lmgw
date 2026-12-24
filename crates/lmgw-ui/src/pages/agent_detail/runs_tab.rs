@@ -5,9 +5,10 @@ use lmgw_api_types::chat::{ThreadList, ThreadRow};
 use lmgw_api_types::AgentDetail;
 
 use super::*;
-use crate::pages::agents::short_ts;
+use crate::fmt::stored_time;
 use crate::pages::usage::money;
 use crate::widgets::ConfirmButton;
+use crate::widgets::Loading;
 
 // ---------------------------------------------------------------------------
 // Runs / Threads
@@ -69,19 +70,19 @@ pub(super) fn RunsTab(
                 <table class="data">
                     <thead>
                         <tr>
-                            <th>"Thread"</th>
+                            <th>"Conversation"</th>
                             <th>"Model"</th>
                             <th>"Last activity"</th>
                         </tr>
                     </thead>
                     <tbody>
                         {move || match threads.get() {
-                            None => view! { <tr><td class="dim" colspan="3">"Loading…"</td></tr> }.into_any(),
+                            None => view! { <tr><td colspan="3"><Loading what="the conversation list"/></td></tr> }.into_any(),
                             Some(Err(e)) => {
                                 view! {
                                     <tr>
                                         <td class="dim" colspan="3">
-                                            "Failed to load the threads: " {e} " "
+                                            "Could not load the conversations: " {e} " "
                                             <button class="link-btn" on:click=move |_| load_threads()>"Retry"</button>
                                         </td>
                                     </tr>
@@ -93,7 +94,7 @@ pub(super) fn RunsTab(
                                     <For each=move || list.clone() key=|t| (t.id, t.updated_at.clone()) let:t>
                                         {
                                             let title = if t.title.trim().is_empty() {
-                                                format!("thread {}", t.id)
+                                                format!("conversation {}", t.id)
                                             } else {
                                                 t.title.clone()
                                             };
@@ -116,7 +117,7 @@ pub(super) fn RunsTab(
                                                     </td>
                                                     <td class="dim mono-sm">{t.model_alias.clone()}</td>
                                                     <td class="dim mono-sm" title=t.updated_at.clone()>
-                                                        {short_ts(&t.updated_at)}
+                                                        {stored_time(&t.updated_at)}
                                                     </td>
                                                 </tr>
                                             }
@@ -129,7 +130,7 @@ pub(super) fn RunsTab(
                     </tbody>
                 </table>
                 <Show when=move || threads.with(|t| matches!(t, Some(Ok(l)) if l.is_empty()))>
-                    <div class="empty">"No threads yet — open one from the Run tab."</div>
+                    <div class="empty">"No conversations yet — open one from the Run tab."</div>
                 </Show>
             </div>
         </Show>
@@ -155,12 +156,12 @@ pub(super) fn RunsTab(
                     </thead>
                     <tbody>
                         {move || match runs.get() {
-                            None => view! { <tr><td class="dim" colspan="12">"Loading…"</td></tr> }.into_any(),
+                            None => view! { <tr><td colspan="12"><Loading what="the run list"/></td></tr> }.into_any(),
                             Some(Err(e)) => {
                                 view! {
                                     <tr>
                                         <td class="dim" colspan="12">
-                                            "Failed to load the runs: " {e} " "
+                                            "Could not load the runs: " {e} " "
                                             <button class="link-btn" on:click=move |_| reload_runs.run(())>"Retry"</button>
                                         </td>
                                     </tr>
@@ -212,7 +213,7 @@ pub(super) fn RunsTab(
                                                 class="num"
                                                 title=format!(
                                                     "finished {} · {} tokens · {}",
-                                                    r.finished_at.as_deref().map(short_ts).unwrap_or_else(|| "—".into()),
+                                                    r.finished_at.as_deref().map(stored_time).unwrap_or_else(|| "—".into()),
                                                     r.tokens.map(crate::fmt::grouped).unwrap_or_else(|| "no".into()),
                                                     match r.cost_micro {
                                                         Some(m) => money(m, &currency.get_value()),
@@ -227,10 +228,10 @@ pub(super) fn RunsTab(
                                                 class="dim mono-sm col-p3"
                                                 title=r.started_at.clone().unwrap_or_else(|| r.created_at.clone())
                                             >
-                                                {short_ts(r.started_at.as_deref().unwrap_or(&r.created_at))}
+                                                {stored_time(r.started_at.as_deref().unwrap_or(&r.created_at))}
                                             </td>
                                             <td class="dim mono-sm col-p2" title=r.finished_at.clone()>
-                                                {r.finished_at.as_deref().map(short_ts).unwrap_or_default()}
+                                                {r.finished_at.as_deref().map(stored_time).unwrap_or_default()}
                                             </td>
                                             <td class="clip status-err mono-sm" title=r.error.clone().unwrap_or_default()>
                                                 {r.error.clone().unwrap_or_default()}

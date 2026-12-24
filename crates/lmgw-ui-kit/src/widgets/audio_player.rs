@@ -24,6 +24,15 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// How much of the clip lies before `at`, in percent; none while the length
+/// is not known.
+fn played(at: f64, length: f64) -> f64 {
+    if !length.is_finite() || length <= 0.0 || !at.is_finite() {
+        return 0.0;
+    }
+    (at / length * 100.0).clamp(0.0, 100.0)
+}
+
 /// The clip at `src`: Play/Pause, a scrubber and "position / length". A new
 /// `src` resets the position. The arrow keys on the scrubber seek 5 s (or a
 /// twentieth of a shorter clip), PageUp/PageDown a tenth, Home/End go to the
@@ -183,6 +192,8 @@ pub fn AudioPlayer(
                 step="0.01"
                 max=move || if known() { length.get().to_string() } else { "0".to_string() }
                 prop:value=move || position.get().to_string()
+                // the played part of the track (kit.css draws it from --p)
+                style=move || format!("--p: {:.2}%", played(position.get(), length.get()))
                 aria-valuetext=move || {
                     format!("{} of {}", clock(position.get()), clock(length.get()))
                 }
@@ -207,7 +218,17 @@ pub fn AudioPlayer(
 
 #[cfg(test)]
 mod tests {
-    use super::clock;
+    use super::{clock, played};
+
+    #[test]
+    fn the_played_part_is_a_share_of_a_known_length() {
+        assert_eq!(played(0.0, 10.0), 0.0);
+        assert_eq!(played(2.5, 10.0), 25.0);
+        assert_eq!(played(12.0, 10.0), 100.0);
+        assert_eq!(played(3.0, f64::NAN), 0.0);
+        assert_eq!(played(3.0, f64::INFINITY), 0.0);
+        assert_eq!(played(3.0, 0.0), 0.0);
+    }
 
     #[test]
     fn the_time_reads_m_ss_and_h_mm_ss() {

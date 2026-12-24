@@ -143,6 +143,8 @@ pub fn problem_at_resolve(state: &SharedState, snap: &Snapshot, target: &Target)
 /// `runtime`'s container came up on the graphics card (module doc): when
 /// the last check said it could not, a fresh check, in the background.
 pub fn after_start(state: &SharedState, runtime: &ModelRuntime) {
+    // It started: a failure kept from its last start is over.
+    state.failed_starts.clear(runtime.class, &runtime.model_id);
     let m = &state.machine;
     if !m.stated() || !runtime.placement().is_gpu() {
         return;

@@ -233,7 +233,7 @@
   "label": "picking another row asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "until": "location.pathname === __there && __idle().classList.contains('dirty') && !document.querySelector('dialog[open]')",
@@ -318,7 +318,7 @@
   "label": "narrow: opening a row shows its detail alone, with a back button"
  },
  {
-  "expect": "document.querySelector('.mdetail-head h1').textContent.length > 0",
+  "expect": "document.querySelector('.mdetail-head h2').textContent.length > 0",
   "label": "narrow: the detail's header has the row's name"
  },
  {

@@ -81,7 +81,7 @@ pub fn sent_protocol(s: Option<&str>) -> Result<Option<Protocol>, String> {
         None => Ok(None),
         Some(v) => Protocol::parse(v)
             .map(Some)
-            .ok_or_else(|| format!("invalid protocol '{v}' ({PROTOCOLS})")),
+            .ok_or_else(|| format!("Unknown protocol '{v}' ({PROTOCOLS})")),
     }
 }
 
@@ -126,7 +126,8 @@ pub fn settle(
     kind: Option<UpstreamKind>,
     supports_responses: Option<bool>,
     current: UpstreamShape,
-) -> Result<Settled, String> {
+) -> Result<Settled, crate::principal::Refusal> {
+    use crate::principal::Refusal;
     use Protocol::{Anthropic, Gemini, LlamaCpp, Openai, OpenaiCompatible};
     use UpstreamKind::{AudioCpp, Generic, LlamaServer};
 
@@ -140,18 +141,21 @@ pub fn settle(
             Some(current.protocol)
         }
         (None, Some(AudioCpp)) if current.protocol == Openai => {
-            return Err(
-                "this upstream speaks protocol openai, the OpenAI platform, which is always \
+            return Err(Refusal::invalid(
+                "kind",
+                "This upstream speaks protocol openai, the OpenAI platform, which is always \
                  kind generic — an audio.cpp server is openai_compatible: send protocol \
-                 openai_compatible as well"
-                    .into(),
-            )
+                 openai_compatible as well",
+            ))
         }
         (None, Some(AudioCpp)) if matches!(current.protocol, Anthropic | Gemini) => {
-            return Err(format!(
-                "this upstream speaks protocol {}; kind audio_cpp goes with protocol \
-                 openai_compatible only — send protocol openai_compatible as well",
-                current.protocol.as_str()
+            return Err(Refusal::invalid(
+                "kind",
+                format!(
+                    "This upstream speaks protocol {}; kind audio_cpp goes with protocol \
+                     openai_compatible only — send protocol openai_compatible as well",
+                    current.protocol.as_str()
+                ),
             ))
         }
         _ => protocol,
@@ -166,25 +170,35 @@ pub fn settle(
             (LlamaCpp, LlamaServer)
         }
         (Some(LlamaCpp), Some(other)) => {
-            return Err(format!(
-                "protocol llama_cpp is always kind llama_server (llama.cpp's own server, official \
-                 or ik_llama.cpp), not '{}' — leave the kind out or send llama_server",
-                other.as_str()
+            return Err(Refusal::invalid(
+                "kind",
+                format!(
+                    "The protocol llama_cpp is always kind llama_server (llama.cpp's own server, \
+                     official or ik_llama.cpp), not '{}' — leave the kind out or send \
+                     llama_server",
+                    other.as_str()
+                ),
             ))
         }
         (Some(p @ (Openai | OpenaiCompatible)), Some(LlamaServer)) => {
-            return Err(format!(
-                "kind llama_server cannot go with protocol {}: a llama-server is reached over \
-                 protocol llama_cpp — use protocol llama_cpp (or anthropic, for llama-server's \
-                 /v1/messages)",
-                p.as_str()
+            return Err(Refusal::invalid(
+                "protocol",
+                format!(
+                    "The kind llama_server cannot go with protocol {}: a llama-server is reached \
+                     over protocol llama_cpp — use protocol llama_cpp (or anthropic, for \
+                     llama-server's /v1/messages)",
+                    p.as_str()
+                ),
             ))
         }
         (Some(p @ (Anthropic | Gemini)), Some(AudioCpp)) => {
-            return Err(format!(
-                "kind audio_cpp cannot go with protocol {}: an audio.cpp server is reached over \
-                 protocol openai_compatible",
-                p.as_str()
+            return Err(Refusal::invalid(
+                "protocol",
+                format!(
+                    "The kind audio_cpp cannot go with protocol {}: an audio.cpp server is \
+                     reached over protocol openai_compatible",
+                    p.as_str()
+                ),
             ))
         }
         (Some(p @ (Anthropic | Gemini)), None) if current.kind == AudioCpp => {
@@ -196,11 +210,11 @@ pub fn settle(
             (p, Generic)
         }
         (Some(Openai), Some(AudioCpp)) => {
-            return Err(
-                "protocol openai is the OpenAI platform; an audio.cpp server is \
-                 openai_compatible"
-                    .into(),
-            )
+            return Err(Refusal::invalid(
+                "protocol",
+                "The protocol openai is the OpenAI platform; an audio.cpp server is \
+                 openai_compatible",
+            ))
         }
         (Some(Openai), None) if current.kind != Generic => {
             notes.push(format!(
@@ -212,11 +226,12 @@ pub fn settle(
         }
         (Some(Anthropic), Some(LlamaServer)) => (Anthropic, LlamaServer),
         (Some(Gemini), Some(LlamaServer)) => {
-            return Err(
-                "kind llama_server cannot go with protocol gemini: llama-server does not serve \
-                 the Gemini API — use protocol llama_cpp (or anthropic, for its /v1/messages)"
-                    .into(),
-            )
+            return Err(Refusal::invalid(
+                "protocol",
+                "The kind llama_server cannot go with protocol gemini: llama-server does not \
+                 serve the Gemini API — use protocol llama_cpp (or anthropic, for its \
+                 /v1/messages)",
+            ))
         }
         (Some(p @ (OpenaiCompatible | Gemini)), None) if current.kind == LlamaServer => {
             notes.push(format!(
@@ -227,11 +242,14 @@ pub fn settle(
             (p, Generic)
         }
         (None, Some(k @ (Generic | AudioCpp))) if current.protocol == LlamaCpp => {
-            return Err(format!(
-                "this upstream speaks protocol llama_cpp, which is always kind llama_server — to \
-                 make it kind '{}', send its new protocol as well (openai_compatible, \
-                 anthropic or gemini)",
-                k.as_str()
+            return Err(Refusal::invalid(
+                "kind",
+                format!(
+                    "This upstream speaks protocol llama_cpp, which is always kind llama_server \
+                     — to make it kind '{}', send its new protocol as well (openai_compatible, \
+                     anthropic or gemini)",
+                    k.as_str()
+                ),
             ))
         }
         (p, k) => (p.unwrap_or(current.protocol), k.unwrap_or(current.kind)),
@@ -257,10 +275,13 @@ pub fn settle(
         };
         match supports_responses {
             Some(true) => {
-                return Err(format!(
-                    "supports_responses cannot be on for a {} upstream: {why} — leave it off \
-                     (it is a choice on openai_compatible upstreams only)",
-                    protocol.as_str()
+                return Err(Refusal::invalid(
+                    "supports_responses",
+                    format!(
+                        "Native /v1/responses cannot be on for a {} upstream: {why} — leave it \
+                         off (it is a choice on openai_compatible upstreams only)",
+                        protocol.as_str()
+                    ),
                 ))
             }
             None if current.supports_responses => {

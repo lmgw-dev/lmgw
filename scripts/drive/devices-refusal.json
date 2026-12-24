@@ -1,0 +1,66 @@
+[
+ {
+  "js": "'A device whose Disable or Delete is refused (a faked 500, nothing reaches the gateway): each question says the refusal inside itself, stays open with the focus in it, and no toast says it under the backdrop. Run: scripts/ui-drive.py scripts/drive/devices-refusal.json --dsf 1.25 --init-script scripts/drive/states-fake.js --token-file <dir>.token --base http://<addr> --var DEV=<an enabled device key id>'"
+ },
+ {"nav": "/usage/keys/@DEV@"},
+ {"until": "document.querySelector('.mdetail-pane .detail-hero h2')", "timeout": 10},
+ {"wait": 0.5},
+ {"js": "window.__failToasts = (re) => [...document.querySelectorAll('.toast')].filter(t => re.test(t.innerText)).length; window.__sf({rules: [{m: '/api/op/key_(set|delete)$', method: 'POST', a: '500'}]}), true"},
+ {"js": "[...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => /^Disable/.test(r.textContent)).click(); 'disable'"},
+ {"until": "document.querySelector('dialog[open] .btn.danger')", "timeout": 5},
+ {"click": "dialog[open] .btn.danger"},
+ {
+  "until": "/Disabling the device failed/.test(document.querySelector('dialog[open] .modal-errs')?.innerText || '')",
+  "timeout": 5,
+  "label": "the refused Disable is said inside its question"
+ },
+ {"wait": 0.4},
+ {
+  "expect": "document.querySelector('dialog[open]')?.innerText.includes('Disable device') && document.querySelector('dialog[open]').contains(document.activeElement) && document.activeElement !== document.querySelector('dialog[open]')",
+  "label": "the Disable question stays open with the focus on a control in it"
+ },
+ {
+  "expect": "window.__failToasts(/Disabling the device failed/) === 0",
+  "label": "no toast under the backdrop says the refused Disable"
+ },
+ {"shot": "device-disable-refused"},
+ {"key": "Escape"},
+ {"wait": 0.5},
+ {
+  "expect": "!document.querySelector('dialog[open]') && window.__failToasts(/Disabling the device failed/) === 0",
+  "label": "closing the question raises no toast of it either"
+ },
+ {"js": "[...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => /^Delete/.test(r.textContent)).click(); 'delete'"},
+ {"until": "document.querySelector('dialog[open] .btn.danger')", "timeout": 5},
+ {
+  "expect": "!document.querySelector('dialog[open] .modal-errs')",
+  "label": "the Delete question opens without the Disable's refusal"
+ },
+ {"click": "dialog[open] .btn.danger"},
+ {
+  "until": "/Deleting the device failed/.test(document.querySelector('dialog[open] .modal-errs')?.innerText || '')",
+  "timeout": 5,
+  "label": "the refused Delete is said inside its question"
+ },
+ {"wait": 0.4},
+ {
+  "expect": "document.querySelector('dialog[open]')?.innerText.includes('Delete device') && document.querySelector('dialog[open]').contains(document.activeElement) && document.activeElement !== document.querySelector('dialog[open]')",
+  "label": "the Delete question stays open with the focus on a control in it"
+ },
+ {
+  "expect": "window.__failToasts(/(Deleting|Disabling) the device failed/) === 0",
+  "label": "no toast under the backdrop says the refused Delete"
+ },
+ {
+  "expect": "location.pathname === '/usage/keys/@DEV@'",
+  "label": "a refused Delete moves nothing"
+ },
+ {"shot": "device-delete-refused"},
+ {"js": "window.__sf({}), true"},
+ {"key": "Escape"},
+ {"wait": 0.4},
+ {
+  "expect": "!document.querySelector('dialog[open]') && window.__failToasts(/(Deleting|Disabling) the device failed/) === 0",
+  "label": "closed, still no toast of either refusal"
+ }
+]

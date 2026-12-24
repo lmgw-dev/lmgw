@@ -23,6 +23,7 @@ where
             tracing::warn!("{what}: the task failed: {e}");
             Err(crate::principal::Refusal {
                 status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                field: None,
                 code: "internal",
                 message: format!("{what} failed; try again"),
             })

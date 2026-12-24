@@ -84,14 +84,14 @@ async fn from_form(
     variant: Variant,
 ) -> Result<CellBody, String> {
     let form: DecisionForm =
-        serde_json::from_str(&g.form).map_err(|e| format!("the stored form does not read: {e}"))?;
+        serde_json::from_str(&g.form).map_err(|e| format!("The stored form does not read: {e}"))?;
     let mut sent = Vec::new();
     let mut stored = Vec::new();
     for img in &form.images {
         match img {
             ImageInput::Artifact { id, name } => {
                 let a = inputs.get(id).ok_or_else(|| {
-                    format!("the image '{name}' (artifact {id}) is not the group's")
+                    format!("The image '{name}' (artifact {id}) is not the group's")
                 })?;
                 sent.push(data_url_of(state, a).await?);
                 stored.push(artifact_ref(*id));
@@ -118,7 +118,8 @@ async fn from_override(
     inputs: &Inputs,
     model: &str,
 ) -> Result<CellBody, String> {
-    let over = model_member::ensure_model(over, model).map_err(|e| format!("override: {e}"))?;
+    let over = model_member::ensure_model(over, model)
+        .map_err(|e| format!("The override does not read: {e}"))?;
     let over = over.as_ref();
     let elements = images::elements(over)?;
     let mut swaps = Vec::new();
@@ -131,7 +132,7 @@ async fn from_override(
     let with_model = |text: &str| {
         SystemOneBody::parse(text.as_bytes())
             .and_then(|b| b.with_model(model))
-            .map_err(|e| format!("override: {e}"))
+            .map_err(|e| format!("The override does not read: {e}"))
     };
     let stored = String::from_utf8(with_model(over)?).map_err(|e| e.to_string())?;
     Ok(CellBody {

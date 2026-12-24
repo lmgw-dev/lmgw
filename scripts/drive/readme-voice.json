@@ -1,12 +1,21 @@
 [
  {
-  "js": "'README shots of the Chat voice UI (scripts/readme-shots.sh): the composer voice menu, voice mode in the chat panel (ribbon, speaking) and in the focus view (orb, speaking), and the Voice group of Settings → Chat. Voice mode talks to the in-page mock session (scripts/realtime-mock.js) with a fake microphone (scripts/drive/fake-voice.js, no clip said, only its noise floor), so no model runs and no real microphone opens; run with --mute-audio. The mock names the thread’s own speech models, so the chips and the timing line agree.'"
+  "js": "'NEEDS scripts/readme-demo.sh\\'s demo copy, run by scripts/readme-shots.sh (which passes the fake microphone, realtime-mock.js and --mute-audio). README shots of the Chat voice UI (scripts/readme-shots.sh): the composer voice menu, voice mode in the chat panel (ribbon, speaking) and in the focus view (orb, speaking), and the Voice group of Settings → Chat. Voice mode talks to the in-page mock session (scripts/realtime-mock.js) with a fake microphone (scripts/drive/fake-voice.js, no clip said, only its noise floor), so no model runs and no real microphone opens; run with --mute-audio. The mock names the thread’s own speech models, so the chips and the timing line agree.'"
  },
  {
   "size": "1536x864"
  },
  {
   "nav": "/chat"
+ },
+ {
+  "js": "(() => { const first = q => { const x = new XMLHttpRequest(); x.open('GET', '/chat/api/threads' + q, false); x.send(); return (JSON.parse(x.responseText).threads || [])[0]; }; const t = first('') || first('?archived=1'); if (!t) return 'no conversation to open'; setTimeout(() => { location.href = '/chat?t=' + t.id; }, 0); return 'opening ' + t.id; })()",
+  "label": "open the newest demo thread, the first in the list (a bare /chat opens none in a browser that has viewed none; an archived one when none is active)"
+ },
+ {
+  "until": "/[?&]t=\\d+/.test(location.search) && document.querySelectorAll('.msg-user-text').length > 0",
+  "timeout": 30,
+  "label": "the newest demo thread is open"
  },
  {
   "js": "localStorage.removeItem('lmgw.voice.viz'); 'default visualisations: ribbon in the chat panel, orb in the focus view'"

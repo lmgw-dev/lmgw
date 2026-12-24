@@ -17,8 +17,10 @@ use lmgw_api_types::{LocalChain, OrphanGguf, UpstreamChain, WiringView};
 use crate::fmt::{age, hue_for, of};
 use crate::live::{use_live, LiveBus};
 use crate::url_state::use_query_signal;
+use crate::widgets::Loading;
 use crate::widgets::{
-    filter_words, CopyBtn, Facet, FacetSet, FilterBar, Ico, Icon, PageFrame, Popover, Section,
+    filter_words, CopyBtn, Facet, FacetSet, FilterBar, Ico, Icon, LoadError, PageFrame, Popover,
+    Section,
 };
 
 fn edit_href(id: i64) -> String {
@@ -35,6 +37,8 @@ fn q(value: &str) -> String {
 struct WiringData {
     view: RwSignal<Option<WiringView>>,
     error: RwSignal<Option<String>>,
+    /// When the view shown was read (unix seconds).
+    read_at: RwSignal<Option<f64>>,
 }
 
 impl WiringData {
@@ -42,8 +46,18 @@ impl WiringData {
         let d = Self {
             view: RwSignal::new(None),
             error: RwSignal::new(None),
+            read_at: RwSignal::new(None),
         };
         d.load();
+        // lmgw back after an outage: read again.
+        let reconnect = crate::live::use_reconnect();
+        Effect::new(move |prev: Option<u64>| {
+            let n = reconnect.get();
+            if prev.is_some() {
+                d.load();
+            }
+            n
+        });
         d
     }
 
@@ -53,6 +67,7 @@ impl WiringData {
                 Ok(v) => {
                     self.view.set(Some(v));
                     self.error.set(None);
+                    self.read_at.set(Some(js_sys::Date::now() / 1000.0));
                 }
                 Err(e) => self.error.set(Some(e.to_string())),
             }
@@ -142,6 +157,13 @@ fn role_label(role: &str) -> (&'static str, &'static str, &'static str) {
 /// A path whose directory gives way before its file name: "…/gemma-4-12B-
 /// it-qat-UD-Q4_K_XL.gguf" says more than "unsloth/gemma-4-12B-it-q…". The
 /// copy button leads, so no ellipsis can swallow it.
+/// Whether the GPU hold is on: no local chat model starts meanwhile (chat
+/// rows have no CPU placement).
+fn held_now(live: LiveBus) -> bool {
+    live.vram
+        .with(|v| v.as_ref().is_some_and(|v| v.hold_active))
+}
+
 #[component]
 fn PathCell(path: String) -> impl IntoView {
     let (dir, file) = match path.rsplit_once('/') {
@@ -270,6 +292,9 @@ pub fn Wiring() -> impl IntoView {
                 }
             }
             toolbar=move || {
+                // Until the first read the counts are not known: the bar says
+                // "—" rather than counting the empty list. One bar for both,
+                // so a search typed meanwhile keeps its focus.
                 view! {
                     <FilterBar
                         query=query
@@ -278,35 +303,27 @@ pub fn Wiring() -> impl IntoView {
                         total=Signal::derive(move || shown.with(|s| s.locals_total))
                         noun="models"
                         facets=FacetSet { items: facets, active: facet }
+                        counts_known=Signal::derive(move || data.view.with(Option::is_some))
                     />
                 }
             }
         >
-            {move || {
-                data.error
-                    .get()
-                    .map(|e| {
-                        let stale = data.view.with(Option::is_some);
-                        view! {
-                            <div class="notice err row">
-                                {if stale { "Refreshing the wiring failed: " } else { "Loading the wiring failed: " }}
-                                {e}
-                                <button class="btn ghost sm" on:click=move |_| data.load()>
-                                    "Retry"
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
+            <LoadError
+                what="the wiring"
+                error=data.error
+                retry=Callback::new(move |()| data.load())
+                stale_since=Signal::derive(move || data.read_at.get())
+                class="row"
+            />
             <Show when=move || data.view.with(Option::is_none) && data.error.with(Option::is_none)>
-                <div class="card dim">"Loading…"</div>
+                <Loading what="the wiring" retry=Callback::new(move |()| data.load())/>
             </Show>
             <Show when=move || data.view.with(|v| v.as_ref().is_some_and(|v| v.models_dir_missing))>
                 <div class="notice warn">
                     <b>"Models directory is not set"</b>
                     "Nothing can be scanned or served until it is — set it under "
                     <A href=super::settings::href("router.models_dir")>
-                        "Settings → Runtimes → Chat"
+                        "Settings → Model containers → Chat"
                     </A>
                     "."
                 </div>
@@ -367,6 +384,15 @@ fn LocalsSection(
                     </span>
                 }
                 .into_any(),
+                // Under the GPU hold nothing starts on demand: said as the
+                // Overview says it.
+                Some(_) if held_now(live) => view! {
+                    <span class="chip off" title="The GPU hold keeps every model's container from starting until you release it">
+                        <span class="dot"></span>
+                        "none running · paused (GPU hold)"
+                    </span>
+                }
+                .into_any(),
                 Some(_) => view! {
                     <span class="chip off" title="Each model's container starts with its first request">
                         <span class="dot"></span>
@@ -409,7 +435,7 @@ fn LocalsSection(
                                 <th>"GGUF"</th>
                                 <th class="col-p2">"Config"</th>
                                 <th>"Exposed as"</th>
-                                <th>"Runtime"</th>
+                                <th>"State"</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -575,6 +601,11 @@ fn LocalRow(c: LocalChain, live: LiveBus) -> impl IntoView {
                             ("chip ok", format!("running · {}", age(secs)), "Its container is up")
                         }
                         Some((s, _)) => ("chip info", s, "Its container is changing state"),
+                        None if held_now(live) => (
+                            "chip off",
+                            "paused · GPU hold".to_string(),
+                            "Not running: the GPU hold keeps it from starting until you release the hold",
+                        ),
                         None => (
                             "chip off",
                             "idle · on demand".to_string(),
@@ -915,11 +946,11 @@ fn UpstreamRow(u: UpstreamChain) -> impl IntoView {
     };
     view! {
         <tr class:muted=!u.enabled>
-            <td>
-                <a href="/upstreams" class="row-link" title="Open Upstreams">
+            <td class="wire-model">
+                <a href="/upstreams" class="row-link" title=format!("{} · open Upstreams", u.name)>
                     <span class="model-chip" style=format!("--hue:{hue}")>
                         <i></i>
-                        {u.name.clone()}
+                        <span class="wire-model-id">{u.name.clone()}</span>
                     </span>
                 </a>
             </td>

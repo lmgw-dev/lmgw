@@ -1,12 +1,15 @@
-# sccache for the GitLab Windows runner's jobs (`windows-check`, `windows-installer`): fetches the
-# pinned release into the per-user tool dir, starts the server, or prints its statistics.
+# sccache for the GitLab Windows runner's jobs (`windows-check`, `windows-installer`) and for
+# scripts/windows-remote-check.sh, which compiles through the same release so it fails where
+# `windows-check` fails: fetches the pinned release into the per-user tool dir, starts the server,
+# or prints its statistics.
 #
 # Usage, from the checkout, dot-sourced so the script's environment stays in the job's shell:
 #   . ci\windows-sccache.ps1            fetch if missing or another version, start the server
 #   . ci\windows-sccache.ps1 -Stats     print `sccache --show-stats` (after_script; also on failure)
 #
 # Runs in Windows PowerShell 5.1. The job sets RUSTC_WRAPPER (= <LMGW_TOOLS_DIR>\sccache\sccache.exe),
-# SCCACHE_DIR, SCCACHE_CACHE_SIZE and CARGO_INCREMENTAL (.windows-runner in .gitlab-ci.yml).
+# SCCACHE_DIR, SCCACHE_CACHE_SIZE and CARGO_INCREMENTAL (.windows-runner in .gitlab-ci.yml); the
+# remote check sets its own (with a server port of its own, SCCACHE_SERVER_PORT).
 # Nothing is installed system-wide. GitHub's hosted runner does not use this (not yet: its cache
 # would not outlive the job).
 param([switch]$Stats)
@@ -14,10 +17,14 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # The pinned release and the SHA-256 of its x86_64-pc-windows-msvc .zip (GitHub's `digest` of
-# the asset on mozilla/sccache's release page). Bump both together.
-$SccacheVersion = '0.19.0'
+# the asset on mozilla/sccache's release page, which its .zip.sha256 asset repeats). Bump both
+# together. At least 0.20.0: 0.17.0 to 0.19.0 expand cargo's @argfile and spawn rustc with the whole
+# line, which Windows refuses past 32,767 characters (os error 206; web-sys's line is about 49,000,
+# its --check-cfg of 1,707 features alone 40,851, measured 2026-11-26 with web-sys 0.3.100);
+# mozilla/sccache#2787, fixed by #3026 in 0.20.0.
+$SccacheVersion = '0.20.1'
 $SccacheWindowsSha256 = @{
-    '0.19.0' = '28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1'
+    '0.20.1' = 'ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa'
 }
 
 $toolsRoot = if ($env:LMGW_TOOLS_DIR) { $env:LMGW_TOOLS_DIR } else { Join-Path $env:LOCALAPPDATA 'lmgw-build-tools' }

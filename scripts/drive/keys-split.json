@@ -1,6 +1,6 @@
 [
  {
-  "js": "'Keys & budgets as a list beside the selected key (modern design WP11): the status page with nothing selected (the global budget, the New key form, pairing, the link strip, the transfers), the rows under their kind\\'s heading, a click selecting a key (its path, the hero, the Spend group and the policy groups), the arrows moving the selection, a deep link selecting its row, the search (/ focuses, Esc clears, a second Esc back to the list), the Usage views switch under the title, a device\\'s detail (its Connection group and its admin-tools dropdown), the policy as rows: a note typed (the accent dot, the save toast), the guard asking when another row is picked, Ctrl+S saving, the saved note read back after a reload, Ctrl+S with nothing changed sending nothing, a past expiry asking before it is saved and again for another past moment, then Revoke from its danger row (its question, done, back to the status page), a new key\\'s page showing its plaintext and Loading… while the list is read again, a row picked while a create is out (the plaintext still reaches the new key\\'s page), and the narrow window (one pane at a time, the back button). It CREATES and REVOKES client keys named wp11-drive, wp11-fresh and wp11-left and saves the first one\\'s note: a dev copy only, never production. Run: scripts/ui-drive.py scripts/drive/keys-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+  "js": "'Keys & budgets as a list beside the selected key (modern design WP11): the status page with nothing selected (the global budget, the New key form, the way to Apps & devices), the rows under their kind\\'s heading, a click selecting a key (its path, the hero, the Spend group and the policy groups), the arrows moving the selection, a deep link selecting its row, the search (/ focuses, Esc clears, a second Esc back to the list), the Usage views switch under the title, a device\\'s detail (its Connection group and its admin-tools dropdown), the policy as rows: a note typed (the accent dot, the save toast), the guard asking when another row is picked, Ctrl+S saving, the saved note read back after a reload, Ctrl+S with nothing changed sending nothing, a past expiry asking before it is saved and again for another past moment, then Revoke from its danger row (its question, done, the next row in the list selected and focused), a new key\\'s page showing its plaintext and Loading… while the list is read again, a row picked while a create is out (the plaintext still reaches the new key\\'s page), and the narrow window (one pane at a time, the back button). It CREATES and REVOKES client keys named wp11-drive, wp11-fresh and wp11-left and saves the first one\\'s note: a dev copy only, never production. Run: scripts/ui-drive.py scripts/drive/keys-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/api/usage/keys');for(const k of (r.keys||[]))if(k.name==='wp11-drive')await j('/api/op/key_delete',{id:k.id});const c=await j('/api/op/key_create',{name:'wp11-drive',kind:'client'});sessionStorage.setItem('wp11.id',String(c.id));localStorage.removeItem('lmgw.ui.keys.list.width');return 'created '+c.id})()"
@@ -24,11 +24,11 @@
   "label": "wide: nothing selected shows the status page beside the list"
  },
  {
-  "expect": "['Global budget', 'New key', 'Devices', 'Transfers'].every(t => [...document.querySelectorAll('.kstatus .pref-head h2')].some(h => h.textContent === t))",
-  "label": "the status page has the global budget, New key, Devices and Transfers"
+  "expect": "['Global budget', 'New key', 'Devices'].every(t => [...document.querySelectorAll('.kstatus .pref-head h2')].some(h => h.textContent === t)) && document.querySelector('.kstatus a.prow.action[href=\\'/apps\\']') !== null",
+  "label": "the status page has the global budget, New key, and Devices as the way to Apps & devices"
  },
  {
-  "expect": "[...document.querySelectorAll('.mlist .list-head')].map(h => h.firstChild.textContent).every(t => ['Owner keys', 'Client keys', 'Devices', 'Agent tokens', 'Internal identities', 'Other keys'].includes(t))",
+  "expect": "[...document.querySelectorAll('.mlist .list-head')].map(h => (h.classList.contains('list-fold') ? h.querySelector('.list-fold-btn').childNodes[1].textContent : h.firstChild.textContent)).every(t => ['Owner keys', 'Client keys', 'Devices', 'Agent keys', 'Internal', 'Other keys'].includes(t))",
   "label": "the rows sit under their kind's heading"
  },
  {
@@ -49,7 +49,7 @@
   "click": ".mlist .lrow[data-drive=k]"
  },
  {
-  "until": "location.pathname === '/usage/keys/' + __id && document.querySelector('.kdetail .detail-hero h1') && document.querySelector('.kdetail .detail-hero h1').textContent === 'wp11-drive'",
+  "until": "location.pathname === '/usage/keys/' + __id && document.querySelector('.kdetail .detail-hero h2') && document.querySelector('.kdetail .detail-hero h2').textContent === 'wp11-drive'",
   "timeout": 10,
   "label": "a click selects the row: its path, and the hero"
  },
@@ -132,7 +132,7 @@
   "js": "history.replaceState(null, '', '/usage/keys/' + sessionStorage.getItem('wp11.id')); location.reload(); 'reloading'"
  },
  {
-  "until": "document.querySelector('.kdetail .detail-hero h1') && document.querySelector('.kdetail .detail-hero h1').textContent === 'wp11-drive'",
+  "until": "document.querySelector('.kdetail .detail-hero h2') && document.querySelector('.kdetail .detail-hero h2').textContent === 'wp11-drive'",
   "timeout": 15,
   "label": "a deep link selects its key"
  },
@@ -170,7 +170,7 @@
   "label": "picking another row asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -216,7 +216,7 @@
   "js": "history.replaceState(null, '', '/usage/keys/' + sessionStorage.getItem('wp11.id')); location.reload(); 'reloading'"
  },
  {
-  "until": "document.querySelector('.kdetail .detail-hero h1') && [...document.querySelectorAll('.kdetail .prow')].some(r => r.querySelector('.prow-title') && r.querySelector('.prow-title').textContent === 'Note' && r.querySelector('input').value === 'wp11 note')",
+  "until": "document.querySelector('.kdetail .detail-hero h2') && [...document.querySelectorAll('.kdetail .prow')].some(r => r.querySelector('.prow-title') && r.querySelector('.prow-title').textContent === 'Note' && r.querySelector('input').value === 'wp11 note')",
   "timeout": 15,
   "label": "after a reload the saved note is read back"
  },
@@ -287,17 +287,26 @@
   "js": "[...document.querySelectorAll('.kdetail .prow.action')].find(r => r.textContent.startsWith('Revoke the key')).click(); 'revoke'"
  },
  {
-  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Revoke wp11-drive?'))",
+  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes(\"Revoke 'wp11-drive'?\"))",
   "timeout": 5,
   "label": "Revoke asks first, naming the key"
  },
  {
-  "js": "[...document.querySelectorAll('dialog[open] .btn.danger')].find(b => b.textContent === 'Revoke the key').click(); 'yes'"
+  "js": "window.__next = (() => { const rows = [...document.querySelectorAll('.mlist .lrow[data-key]')].filter(r => !r.closest('[hidden], details:not([open])')); const i = rows.findIndex(r => r.dataset.key === '/usage/keys/' + sessionStorage.getItem('wp11.id')); const n = rows[i + 1] || rows[i - 1]; return n ? n.dataset.key : '/usage/keys'; })(); [...document.querySelectorAll('dialog[open] .btn.danger')].find(b => b.textContent === 'Revoke key').click(); 'yes, then ' + window.__next"
  },
  {
-  "until": "location.pathname === '/usage/keys' && document.querySelector('.kstatus') && !document.querySelector('.mlist .lrow[data-key=\"/usage/keys/' + sessionStorage.getItem('wp11.id') + '\"]')",
+  "until": "location.pathname === window.__next && !document.querySelector('.mlist .lrow[data-key=\"/usage/keys/' + sessionStorage.getItem('wp11.id') + '\"]') && document.activeElement === document.querySelector('.mlist')",
   "timeout": 10,
-  "label": "revoked: back on the status page, its row gone"
+  "label": "revoked: its row gone, the next row as the list showed it selected, the focus in the list"
+ },
+ {
+  "go": "/usage/keys",
+  "via": "history"
+ },
+ {
+  "until": "document.querySelector('.kstatus .key-create input')",
+  "timeout": 5,
+  "label": "back on the status page"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/api/usage/keys');let n=0;for(const k of (r.keys||[]))if(k.name==='wp11-left'||k.name==='wp11-fresh'){await j('/api/op/key_delete',{id:k.id});n++}return 'deleted '+n})()"
@@ -315,16 +324,16 @@
   "js": "window.__slow['GET /api/usage/keys'] = Date.now() + 3000; document.querySelector('.key-create .btn.suggested').click(); 'create'"
  },
  {
-  "until": "/^\\/usage\\/keys\\/\\d+$/.test(location.pathname) && document.querySelector('.fresh-key') && document.querySelector('.fresh-key').textContent.includes(\"Key 'wp11-fresh' created\") && [...document.querySelectorAll('.mdetail-scroll .notice-row')].some(r => r.textContent === 'Loading…')",
+  "until": "/^\\/usage\\/keys\\/\\d+$/.test(location.pathname) && document.querySelector('.fresh-key') && document.querySelector('.fresh-key').textContent.includes(\"Key 'wp11-fresh' created\") && document.querySelector('.mdetail-scroll .loading')?.textContent.includes('Loading the key list')",
   "timeout": 3,
-  "label": "the new key's page shows its plaintext at once, and Loading… while the list is read again"
+  "label": "the new key's page shows its plaintext at once, and the loading line while the list is read again"
  },
  {
   "expect": "![...document.querySelectorAll('.mdetail-scroll .notice-row')].some(r => r.textContent.startsWith('No key'))",
   "label": "not 'revoked' before the list has it"
  },
  {
-  "until": "document.querySelector('.kdetail .detail-hero h1') && document.querySelector('.kdetail .detail-hero h1').textContent === 'wp11-fresh' && document.querySelector('.kdetail .fresh-key')",
+  "until": "document.querySelector('.kdetail .detail-hero h2') && document.querySelector('.kdetail .detail-hero h2').textContent === 'wp11-fresh' && document.querySelector('.kdetail .fresh-key')",
   "timeout": 10,
   "label": "once the list has it, the hero, with the plaintext still shown"
  },
@@ -354,7 +363,7 @@
   "label": "a row picked while the create is out ends the status page"
  },
  {
-  "until": "[...document.querySelectorAll('.toast-host .toast.warn')].some(t => t.textContent.includes(\"key 'wp11-left' was created: its page in the list shows it\"))",
+  "until": "[...document.querySelectorAll('.toast-host .toast.warn')].some(t => t.textContent.includes(\"Key 'wp11-left' was created: its page in the list shows it\"))",
   "timeout": 8,
   "label": "the create's answer says where its plaintext is"
  },
@@ -367,7 +376,7 @@
   "js": "[...document.querySelectorAll('.mlist .lrow')].find(r => r.textContent.includes('wp11-left')).click(); 'open it'"
  },
  {
-  "until": "document.querySelector('.kdetail .detail-hero h1') && document.querySelector('.kdetail .detail-hero h1').textContent === 'wp11-left' && document.querySelector('.kdetail .fresh-key') && document.querySelector('.kdetail .fresh-key').textContent.includes(\"Key 'wp11-left' created\") && /\\S{20,}/.test(document.querySelector('.kdetail .fresh-key-text').textContent)",
+  "until": "document.querySelector('.kdetail .detail-hero h2') && document.querySelector('.kdetail .detail-hero h2').textContent === 'wp11-left' && document.querySelector('.kdetail .fresh-key') && document.querySelector('.kdetail .fresh-key').textContent.includes(\"Key 'wp11-left' created\") && /\\S{20,}/.test(document.querySelector('.kdetail .fresh-key-text').textContent)",
   "timeout": 8,
   "label": "its page shows the plaintext the create returned"
  },

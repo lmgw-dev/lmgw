@@ -52,7 +52,7 @@ use crate::store::NewLocalModel;
 pub(super) fn validate_kv_unified(params: &crate::config::LlamaParams) -> Result<(), String> {
     if params.kv_unified == Some(false) && !matches!(params.parallel, Some(n) if n >= 1) {
         return Err(
-            "kv_unified=false has no effect while parallel is left on auto — llama-server \
+            "A split KV cache has no effect while parallel is left on auto — llama-server \
              always unifies the KV cache (and uses 4 slots) whenever parallel is unset or \
              non-positive (\"n_parallel is set to auto … kv_unified = true\"); set parallel to \
              a real slot count (1 or more) to actually split the pool"
@@ -62,14 +62,14 @@ pub(super) fn validate_kv_unified(params: &crate::config::LlamaParams) -> Result
     if params.kv_unified == Some(true) && params.effective_slots() > 1 {
         if params.n_predict.is_none_or(|n| n <= 0) {
             return Err(
-                "unified KV is on with more than one slot, so a shared pool has no bound to guard \
+                "Unified KV is on with more than one slot, so a shared pool has no bound to guard \
                  it — set Max output (n_predict), or turn unified KV off / leave it at default"
                     .to_string(),
             );
         }
         if params.ctx_size.is_none_or(|c| c <= 0) && params.kv_unified_per_slot.is_none() {
             return Err(
-                "unified KV is on with more than one slot, so the pool ledger needs to know how \
+                "Unified KV is on with more than one slot, so the pool ledger needs to know how \
                  big the shared pool is — llama-server's own --fit can shrink an unset ctx_size \
                  to whatever memory allows, so it is not a safe stand-in; set ctx_size (a \
                  positive value) or kv_unified_per_slot"
@@ -79,11 +79,13 @@ pub(super) fn validate_kv_unified(params: &crate::config::LlamaParams) -> Result
     }
     if let Some(n) = params.kv_unified_per_slot {
         if n <= 0 {
-            return Err("kv_unified_per_slot must be a positive token count".to_string());
+            return Err(
+                "The per-slot size of a unified KV pool must be a positive token count".to_string(),
+            );
         }
         if !params.effective_kv_unified() {
             return Err(
-                "kv_unified_per_slot only sizes/caps a shared (unified) KV pool — it does \
+                "The per-slot size only sizes or caps a shared (unified) KV pool — it does \
                  nothing on a split row; turn unified KV on, or clear kv_unified_per_slot"
                     .to_string(),
             );
@@ -162,7 +164,7 @@ pub(super) async fn validate_ladder(
     // Rule 1: max output is mandatory — nothing below can promise a rung
     // fits without a ceiling on the answer.
     let n_predict = params.n_predict.filter(|&n| n > 0).ok_or_else(|| {
-        "a ladder needs Max output (n_predict) set to a positive token count — without a \
+        "A ladder needs Max output (n_predict) set to a positive token count — without a \
          ceiling on the answer, no rung can promise a request fits"
             .to_string()
     })?;
@@ -173,7 +175,7 @@ pub(super) async fn validate_ladder(
     // `kv_unified` says — fact 4).
     if params.effective_kv_unified() {
         return Err(
-            "a ladder needs a split KV cache (one buffer per slot), so each rung's per-slot \
+            "A ladder needs a split KV cache (one buffer per slot), so each rung's per-slot \
              context is a real guarantee — this row's cache is unified (kv_unified is on, or \
              parallel is left on auto, which llama-server always unifies regardless); set \
              parallel to a real slot count (1 or more) and leave kv_unified off"
@@ -185,7 +187,7 @@ pub(super) async fn validate_ladder(
     // Rule 3 (base case): rung 1 needs a real ctx_size to derive anything
     // from.
     let base_ctx = params.ctx_size.filter(|&c| c > 0).ok_or_else(|| {
-        "a ladder needs the base row's ctx_size set to a positive token count — it is rung 1"
+        "A ladder needs the base row's ctx_size set to a positive token count — it is rung 1"
             .to_string()
     })?;
 
@@ -199,14 +201,14 @@ pub(super) async fn validate_ladder(
         let rung_no = i + 1;
         if ps <= n_predict {
             return Err(format!(
-                "rung {rung_no}'s per-slot context ({ps}) does not leave room for any prompt \
+                "Rung {rung_no}'s per-slot context ({ps}) does not leave room for any prompt \
                  once max output ({n_predict}) is reserved — raise its ctx_size, or lower \
                  n_predict"
             ));
         }
         if i > 0 && ps <= per_slot[i - 1] {
             return Err(format!(
-                "rung {rung_no}'s per-slot context ({ps}) does not exceed rung {}'s ({}) — \
+                "Rung {rung_no}'s per-slot context ({ps}) does not exceed rung {}'s ({}) — \
                  every rung's per-slot context must be strictly larger than the last, base \
                  included",
                 rung_no - 1,
@@ -227,30 +229,30 @@ pub(super) async fn validate_ladder(
         let rung_no = i + 2; // rung 1 is the base
         let summary = read_gguf_summary(models_dir, &rung.gguf_path)
             .await
-            .map_err(|e| format!("rung {rung_no}: {e}"))?;
+            .map_err(|e| format!("Rung {rung_no}: {e}"))?;
         within_trained_context(rung_no, &rung.gguf_path, per_slot[i + 1], slots, &summary)?;
         match crate::modelinfo::role_of(&summary) {
             "weights" => {}
             other => {
                 return Err(format!(
-                    "rung {rung_no}'s gguf '{}' is a {other}, not weights",
+                    "Rung {rung_no}'s gguf '{}' is a {other}, not weights",
                     rung.gguf_path
                 ))
             }
         }
         if summary.architecture != base_summary.architecture {
             return Err(format!(
-                "rung {rung_no}'s gguf '{}' is architecture {:?}, which does not match rung 1's \
+                "Rung {rung_no}'s gguf '{}' is architecture {:?}, which does not match rung 1's \
                  {:?} — every rung must tokenize identically",
                 rung.gguf_path, summary.architecture, base_summary.architecture
             ));
         }
         let tokenizer = read_tokenizer_signature(models_dir, &rung.gguf_path)
             .await
-            .map_err(|e| format!("rung {rung_no}: {e}"))?;
+            .map_err(|e| format!("Rung {rung_no}: {e}"))?;
         if !tokenizer.tokenizes_identically_to(&base_tokenizer) {
             return Err(format!(
-                "rung {rung_no}'s gguf '{}' does not tokenize identically to rung 1's — the fit \
+                "Rung {rung_no}'s gguf '{}' does not tokenize identically to rung 1's — the fit \
                  check counts with whichever rung is running, so every rung must share the same \
                  tokenizer (model, pretokenizer, vocabulary, merges, token types, BOS/EOS)",
                 rung.gguf_path
@@ -265,7 +267,7 @@ pub(super) async fn validate_ladder(
             // that agree on the default template but differ on a named one
             // still render differently for a tool-calling request.
             return Err(format!(
-                "rung {rung_no}'s gguf '{}' embeds a different chat template than rung 1's — \
+                "Rung {rung_no}'s gguf '{}' embeds a different chat template than rung 1's — \
                  llama-server renders with the GGUF's own template(s) when the row does not set \
                  chat_template_file, and the fit check counts with whichever rung is running, so \
                  every tokenizer.chat_template* key must be identical (or set chat_template_file \
@@ -287,7 +289,7 @@ pub(super) async fn validate_ladder(
             {
                 if base_dim != rung_dim {
                     return Err(format!(
-                        "rung {rung_no}'s gguf '{}' has embedding_length {rung_dim}, which does \
+                        "Rung {rung_no}'s gguf '{}' has embedding_length {rung_dim}, which does \
                          not match rung 1's {base_dim} — this row loads a projector, and \
                          llama.cpp refuses to pair one with a text model of another embedding \
                          width",
@@ -309,7 +311,7 @@ pub(super) async fn validate_ladder(
             && !summary.has_mtp_layers
         {
             return Err(format!(
-                "spec_type 'draft-mtp' needs MTP layers, but rung {rung_no}'s gguf '{}' has \
+                "Speculative decoding with draft-mtp needs MTP layers, but rung {rung_no}'s gguf '{}' has \
                  none — it would fail to load once the ladder climbed to it. Clear spec_type, \
                  or set draft_gguf_path to a real drafter GGUF",
                 rung.gguf_path
@@ -350,7 +352,7 @@ fn within_trained_context(
     };
     if trained > 0 && per_slot > trained {
         return Err(format!(
-            "rung {rung_no}'s per-slot context ({per_slot}) is above its gguf '{gguf_path}''s \
+            "Rung {rung_no}'s per-slot context ({per_slot}) is above its gguf '{gguf_path}''s \
              trained context ({trained}) — llama-server caps every slot at the trained context, \
              so the rung would hold {trained} tokens per slot, not {per_slot}. Lower its ctx_size \
              to at most {} (the trained context × {slots} slot(s))",
@@ -370,8 +372,8 @@ async fn read_gguf_summary(
     let path = std::path::Path::new(models_dir).join(gguf_path);
     tokio::task::spawn_blocking(move || crate::gguf::summarize(&path))
         .await
-        .map_err(|e| format!("reading '{gguf_path}' panicked: {e}"))?
-        .map_err(|e| format!("gguf '{gguf_path}' could not be read: {e}"))
+        .map_err(|e| format!("Reading '{gguf_path}' panicked: {e}"))?
+        .map_err(|e| format!("The GGUF file '{gguf_path}' could not be read: {e}"))
 }
 
 /// [`read_gguf_summary`], for the tokenizer-identity signature
@@ -384,8 +386,8 @@ async fn read_tokenizer_signature(
     let path = std::path::Path::new(models_dir).join(gguf_path);
     tokio::task::spawn_blocking(move || crate::gguf::read_tokenizer_signature(&path))
         .await
-        .map_err(|e| format!("reading '{gguf_path}' panicked: {e}"))?
-        .map_err(|e| format!("gguf '{gguf_path}' could not be read: {e}"))
+        .map_err(|e| format!("Reading '{gguf_path}' panicked: {e}"))?
+        .map_err(|e| format!("The GGUF file '{gguf_path}' could not be read: {e}"))
 }
 
 /// Advisory-only half of §4.3: a rung whose footprint (weights + KV + compute
@@ -437,7 +439,7 @@ pub(super) async fn ladder_footprint_advisories(
         let fp = plans.local(models_dir, &probe).await;
         if fp.total_bytes > budget {
             out.push(format!(
-                "rung {rung_no}'s estimated footprint ({}: {}) is over the card's \
+                "Rung {rung_no}'s estimated footprint ({}: {}) is over the card's \
                  capacity minus headroom ({}) — it may not fit when the ladder climbs to \
                  it; VRAM is measured for real at climb time, this is only an estimate",
                 crate::hf::fmt_bytes(fp.total_bytes),
@@ -487,7 +489,7 @@ pub async fn ladder_rung_plan(
     input: RungPlanInput<'_>,
 ) -> Result<lmgw_api_types::RungPlan, String> {
     if input.ctx_size <= 0 {
-        return Err("ctx_size must be a positive token count".into());
+        return Err("The context size must be a positive token count".into());
     }
     let models_dir = state.snapshot().settings.router.models_dir.clone();
     let (rel, full) = crate::modelinfo::resolve(&models_dir, input.gguf_path, Class::Chat)?;

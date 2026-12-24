@@ -1,6 +1,6 @@
 //! Model help for conversions (document-conversion design §3 tier 1, §7.5,
 //! §7.7, §8): which model read a file's pages ([`ModelCalls`], in a file's
-//! `stats.models`), and what Settings › Documents shows about the
+//! `stats.models`), and what Settings › Document conversion shows about the
 //! page-reading model ([`PageReader`], in `doc_tools`' answer; the same
 //! shape says what it shows about the picture-description model).
 
@@ -101,7 +101,7 @@ pub struct PageFallback {
     pub sees: Option<bool>,
 }
 
-/// Settings › Documents' "Read pages with a model" row.
+/// Settings › Document conversion' "Read pages with a model" row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PageReader {

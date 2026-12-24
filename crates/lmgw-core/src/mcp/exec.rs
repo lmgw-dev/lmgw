@@ -472,6 +472,14 @@ async fn resolve_as(
                 (Some(v), _) if v.detail.as_ref().is_some_and(|d| !d.is_empty()) => {
                     (LabelCode::Failed, v.detail.unwrap_or_default())
                 }
+                // A connect still in flight past the list's wait: nothing
+                // yet, as a server that is down, and why.
+                (Some(v), _) if v.status == super::McpStatus::Connecting.as_str() => (
+                    LabelCode::Failed,
+                    "the server is still connecting: its tools are listed once its handshake \
+                     ends"
+                        .to_string(),
+                ),
                 (_, Some(agent)) => (
                     LabelCode::Failed,
                     format!(
@@ -961,6 +969,20 @@ impl ToolExecutor for McpExecutor {
                 _ => None,
             };
             let snap = self.state.snapshot();
+            // The call's row, should its future be dropped first: its
+            // client gone, its run stopped (`ingress::Unwritten`).
+            let listed_on = self
+                .listed
+                .get(name)
+                .and_then(|id| snap.mcp_servers.get(id))
+                .map(|s| s.name.clone());
+            let mut unwritten = super::ingress::Unwritten::open(
+                &self.state,
+                &self.ctx,
+                self.proto,
+                (name, listed_on),
+                started,
+            );
             // A tool the owner switched off is refused inside `McpManager::call`,
             // by name — hiding it from `tools/list` is not enough, because a model
             // working from an earlier list still reaches here. It arrives as a tool
@@ -969,10 +991,14 @@ impl ToolExecutor for McpExecutor {
             // Only a name the run offered is called, on the server it was offered
             // from (`with_listed`); never routed by the aggregate as it stands.
             let routed = match self.listed.get(name) {
-                Some(&server) => Ok(self
-                    .state
-                    .mcp
-                    .call_listed(&snap, name, server, arguments, &self.call_from())
+                Some(&server) => Ok(unwritten
+                    .scope(self.state.mcp.call_listed(
+                        &snap,
+                        name,
+                        server,
+                        arguments,
+                        &self.call_from(),
+                    ))
                     .await),
                 None => Err(not_offered(name)),
             };
@@ -1001,6 +1027,7 @@ impl ToolExecutor for McpExecutor {
                     ),
                 },
             };
+            unwritten.disarm();
             super::ingress::record_tool_call(
                 &self.state,
                 &self.ctx,

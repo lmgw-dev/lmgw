@@ -32,7 +32,7 @@ fn old_thread_row_json(t: &ChatThread, purge: &PurgeDays) -> Value {
 fn plain() -> ChatThread {
     ChatThread {
         id: 1,
-        title: "New chat".into(),
+        title: "New conversation".into(),
         model_alias: "gemma".into(),
         system_prompt: "Be brief.".into(),
         kind: "chat".into(),
@@ -75,6 +75,7 @@ fn everything() -> ChatThread {
         reasoning_effort: Some("high".into()),
         reasoning_budget: Some(4096),
         agent_id: Some("folder-chat".into()),
+        title_source: "model".into(),
         pinned: false,
         archived_at: Some("2026-10-01 12:00:00".into()),
         folder_id: Some(3),
@@ -401,7 +402,7 @@ fn the_wire_is_pinned() {
     let folder_of = |name| bytes(&wire(&folder(&folders[name])));
     assert_eq!(
         row("plain", None),
-        r#"{"agent_id":null,"archived_at":null,"created_at":"2026-10-07 08:00:00","folder_id":null,"frequency_penalty":null,"id":1,"kb_budget_tokens":null,"kb_ids":[],"kb_mode":"auto","kind":"chat","last_message_at":null,"max_tokens":null,"mcp_tools":[],"media_defaults":{},"min_p":null,"model_alias":"gemma","pinned":false,"presence_penalty":null,"profile_id":null,"purge_at":null,"reasoning_budget":null,"reasoning_effort":null,"reasoning_enabled":null,"repeat_penalty":null,"seed":null,"stop":[],"system_prompt":"Be brief.","temperature":null,"temporary":false,"title":"New chat","top_k":null,"top_p":null,"updated_at":"2026-10-07 08:01:00","voice":{}}"#
+        r#"{"agent_id":null,"archived_at":null,"created_at":"2026-10-07 08:00:00","folder_id":null,"frequency_penalty":null,"id":1,"kb_budget_tokens":null,"kb_ids":[],"kb_mode":"auto","kind":"chat","last_message_at":null,"max_tokens":null,"mcp_tools":[],"media_defaults":{},"min_p":null,"model_alias":"gemma","pinned":false,"presence_penalty":null,"profile_id":null,"purge_at":null,"reasoning_budget":null,"reasoning_effort":null,"reasoning_enabled":null,"repeat_penalty":null,"seed":null,"stop":[],"system_prompt":"Be brief.","temperature":null,"temporary":false,"title":"New conversation","top_k":null,"top_p":null,"updated_at":"2026-10-07 08:01:00","voice":{}}"#
     );
     assert_eq!(
         row("everything", Some(1_758_438_000)),

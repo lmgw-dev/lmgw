@@ -441,7 +441,8 @@ fn own() -> Vec<DocRoute> {
                 local audio model is answered from lmgw's catalog (presets, the voices its \
                 package ships, its embeddings, the voice library) without starting it; \
                 ?probe=engine asks its own server instead, starting it if it is down. A remote \
-                model is asked.",
+                model is asked. A model outside the key's model scope is a 403 key_scope, as on \
+                /v1/audio/speech.",
             query: Some(|g| g.root_schema_for::<crate::server::VoicesQuery>()),
             response: Resp::Json(media::voices_response),
             dialect: Dialect::OpenAi,
@@ -527,7 +528,12 @@ fn own() -> Vec<DocRoute> {
                 Realtime name (gpt-realtime*, never taken as an alias), which \
                 realtime.default_model answers, or a chat alias; it may be left out and named \
                 in the first session.update instead. What a name resolved to is echoed in \
-                session.lmgw.resolved. Implemented: conversation sessions (session.type \
+                session.lmgw.resolved. For a key with a model scope, a name of the client's own \
+                (the chat model, audio.input.transcription.model, session.lmgw.tts_model) \
+                outside that scope is a 403 key_scope, an error event on a session.update, \
+                whether a model of that name exists or not. A model the gateway's settings \
+                chose that the scope does not admit is refused, or reported broken, without \
+                its name. Implemented: conversation sessions (session.type \
                 realtime) with audio or text output, PCM16 at 24 kHz in and out, server_vad, \
                 semantic_vad and manual turns, barge-in with a word check, session.update, \
                 input_audio_buffer.append/commit/clear, conversation.item.create/retrieve/\
@@ -578,7 +584,7 @@ fn own() -> Vec<DocRoute> {
                 device_key_unknown when it matches no device (pair it again), 401 \
                 device_disabled while the device is disabled, and 401 key_expired past its \
                 expiry date, as on every Chat route. A beta client (OpenAI-Beta: realtime=v1) is refused with 400 \
-                beta_protocol_unsupported, and with Require API key off an anonymous upgrade \
+                beta_protocol_unsupported, and with \"Require a client key on /v1\" off an anonymous upgrade \
                 from another page's Origin is refused with 403. Chat models list this route in \
                 their capabilities.endpoints on GET /v1/models once an ASR and a TTS alias are \
                 configured, and /v1/realtime/calls beside it while the WebRTC UDP socket of \
@@ -664,7 +670,8 @@ fn own() -> Vec<DocRoute> {
                 and MCP tools, which never become function_call items — written to the \
                 thread's history: the user turn with how it was spoken, the reply cut to \
                 what was heard (the unheard rest kept beside it, a reply nobody heard \
-                deleted unless it ran tools), never over a turn another window started \
+                deleted unless it ran tools or is one of several answers with turns under it, \
+                which stays with nothing heard), never over a turn another window started \
                 meanwhile. Code blocks and tables are announced rather than skipped \
                 silently (\"Code block, rust.\", \"Table.\"; in the thread's language for en, de, \
                 fr, es and it), and the dashboard's read-aloud of a reply speaks the same way. \
@@ -837,7 +844,8 @@ fn own() -> Vec<DocRoute> {
         // -- Models -----------------------------------------------------------------
         DocRoute {
             description: "Aggregates enabled aliases, public local models and expose-all \
-                upstream catalogs. Served OpenAI-shaped unless the caller sends \
+                upstream catalogs. A key with a model scope lists only the models it may use. \
+                Served OpenAI-shaped unless the caller sends \
                 anthropic-version, in which case the Anthropic SDK's own shape, paged as \
                 Anthropic's list is: limit (1 to 1000, default 20), after_id and before_id \
                 (not together; an id outside the list is a 400), the answer carrying \
@@ -854,7 +862,8 @@ fn own() -> Vec<DocRoute> {
         DocRoute {
             description: "The id may contain '/' (a passthrough id carries its upstream \
                 prefix and the provider's own slashes), hence the wildcard path parameter. \
-                Same dual-dialect note as GET /v1/models.",
+                A model outside the key's model scope is answered as a model that does not \
+                exist (404). Same dual-dialect note as GET /v1/models.",
             response: Resp::Json(models::model_by_id),
             dialect: Dialect::OpenAi,
             endpoints: &[endpoint_group::OPENAI, endpoint_group::ANTHROPIC],

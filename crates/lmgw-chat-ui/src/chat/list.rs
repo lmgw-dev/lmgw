@@ -1,8 +1,15 @@
 //! The thread list: dated groups, the filter, folders and pins, and the
 //! list's view.
 
+mod after_delete;
+mod hold;
+mod roving;
+mod row;
+
 use super::*;
-use lmgw_ui_kit::widgets::{Ico, Icon};
+use lmgw_ui_kit::widgets::{err_line, fig_or_dash, ConfirmDelete, Ico, Icon, LoadError, Loading};
+use roving::{Roving, RowKey};
+use row::{RowData, RowEnv, ThreadRow};
 
 // ---------------------------------------------------------------------------
 // Thread list
@@ -139,33 +146,46 @@ impl ListItem {
         self
     }
 
-    /// Identity plus everything it shows: a keyed list never updates an
-    /// entry in place — pin and archive state included, so toggling either
-    /// swaps the row instead of leaving its mark stale.
+    /// What makes it a different row: a conversation's title, model, date
+    /// and pin are read into its row as they change (`row`), a head's count
+    /// and a folder's name, count and fold into the head, so a row with its
+    /// menu open or a rename under way stays the same element.
     fn key(&self) -> String {
         match self {
-            ListItem::Head(label, n) => format!("h:{label}:{n}"),
+            ListItem::Head(label, _) => format!("h:{label}"),
             ListItem::Folder(f) => f.key(),
             ListItem::Row {
-                thread: t,
-                when,
-                nested,
+                thread: t, nested, ..
+            } => {
+                format!("t:{}:{}:{}", t.id, nested, t.archived_at.is_some())
+            }
+        }
+    }
+
+    /// Its place in the list's Tab order, for a conversation or a folder.
+    fn row_key(&self) -> Option<RowKey> {
+        match self {
+            ListItem::Head(..) => None,
+            ListItem::Folder(f) => Some(RowKey::Folder(f.info.id)),
+            ListItem::Row { thread, .. } => Some(RowKey::Thread(thread.id)),
+        }
+    }
+
+    fn row_data(&self) -> Option<RowData> {
+        match self {
+            ListItem::Row {
+                thread,
                 folder,
-                ..
-            } => format!(
-                "t:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
-                t.id,
-                t.title,
-                t.model_alias,
-                t.kind,
-                t.agent_id.as_deref().unwrap_or(""),
                 when,
-                t.pinned,
-                t.archived_at.as_deref().unwrap_or(""),
-                t.purge_at.as_deref().unwrap_or(""),
-                nested,
-                folder.as_deref().unwrap_or(""),
-            ),
+                when_title,
+                ..
+            } => Some(RowData {
+                thread: thread.clone(),
+                when: when.clone(),
+                when_title: when_title.clone(),
+                folder: folder.clone(),
+            }),
+            _ => None,
         }
     }
 }
@@ -319,7 +339,10 @@ pub(crate) fn ThreadList(
     query: RwSignal<String>,
     current: Memo<Option<i64>>,
     on_open: Callback<i64>,
-    on_delete: Callback<i64>,
+    /// Deletes: the conversation, the one to open after it when it was
+    /// the open one (`None`: none opens, the page says none is open), and
+    /// the callback the answer comes back through.
+    on_delete: super::DeleteThread,
     on_pin: Callback<(i64, bool)>,
     on_archive: Callback<(i64, bool)>,
     renaming: RwSignal<Option<i64>>,
@@ -332,17 +355,202 @@ pub(crate) fn ThreadList(
     on_pick: Callback<(i64, Option<i64>)>,
 ) -> impl IntoView {
     let saver = crate::chat_bytes::Saver::new();
+    let toasts = use_toasts();
     let filtering = move || !query.with(|q| q.trim().is_empty());
+    // Whether messages match the filter (the Messages section's search):
+    // with hits, or while it has not answered, a filter no title matches is
+    // a quiet line over them, not the list's "none match".
+    let messages_found = RwSignal::new(None::<bool>);
+    // The counts are figures once a read of the list answered, "—" before:
+    // a zero before the read would say there are none.
+    let counted = RwSignal::new(matches!(state.get_untracked(), Some(Ok(()))));
+    Effect::new(move |_| {
+        if matches!(state.get(), Some(Ok(()))) {
+            counted.set(true);
+        }
+    });
+    let count = move |n: usize| fig_or_dash(counted.get().then_some(n));
+    // The read's failure as the list shows it: not while the host says lmgw
+    // is not answering (its strip says it once), and one raised then stays
+    // hidden after the strip goes, until the next read of the list answers
+    // (the resync read follows the reconnect).
+    let down = crate::chat_sync::outage::HostDown::of_host();
+    let shown_err = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        let e = state.with(|s| s.clone().and_then(Result::err));
+        shown_err.set(e.filter(|_| !down.now()));
+    });
+    Effect::new(move |_| {
+        if down.get() {
+            shown_err.set(None);
+        }
+    });
     let q_box: NodeRef<leptos::html::Input> = NodeRef::new();
     use_slash_focus(q_box);
+    let clear = move || {
+        query.set(String::new());
+        lmgw_ui_kit::widgets::focus_later(q_box);
+    };
+    // The rows in the order on screen: the list's, held while a rename box
+    // or a row's menu is open (`hold`).
+    let menu_open = RwSignal::new(false);
+    let holding =
+        Memo::new(move |_| renaming.get().is_some() || folders.renaming_any() || menu_open.get());
+    let display = Memo::new(move |before: Option<&Vec<ListItem>>| {
+        let now = items.get();
+        match before {
+            Some(before) if holding.get() => {
+                let before: Vec<String> = before.iter().map(ListItem::key).collect();
+                let keyed: Vec<(String, ListItem)> =
+                    now.into_iter().map(|i| (i.key(), i)).collect();
+                hold::held(&before, &keyed)
+            }
+            _ => now,
+        }
+    });
+    // The rows' Tab stop, and what each row shows by its key.
+    let order =
+        Memo::new(move |_| display.with(|v| v.iter().filter_map(ListItem::row_key).collect()));
+    let roving = Roving::new(order, current);
+    let shown = Memo::new(move |_| {
+        items.with(|v| {
+            v.iter()
+                .filter_map(|i| i.row_data().map(|d| (i.key(), d)))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+    });
+    // A date heading's count and a folder's head, by key, as they change.
+    let heads = Memo::new(move |_| {
+        items.with(|v| {
+            v.iter()
+                .filter_map(|i| match i {
+                    ListItem::Head(_, n) => Some((i.key(), Ok(*n))),
+                    ListItem::Folder(f) => Some((i.key(), Err(f.clone()))),
+                    ListItem::Row { .. } => None,
+                })
+                .collect::<std::collections::HashMap<String, Result<usize, FolderRow>>>()
+        })
+    });
+    let list_el: NodeRef<leptos::html::Div> = NodeRef::new();
+    roving::menus_out_of_tab(list_el, order);
+    roving::keep_focus(list_el, order, roving);
+    let unread = crate::chat_live::unread::use_unread();
+    // A delete: asked once, the dialog busy until the answer, then the
+    // conversation that takes its place (`after_delete`) takes the focus.
+    let asking = RwSignal::new(false);
+    let del_of = RwSignal::new(None::<(i64, String, Option<String>)>);
+    let del_busy = RwSignal::new(false);
+    let del_err = RwSignal::new(None::<String>);
+    let delete_now = move |id: i64, after: Callback<Result<(), lmgw_ui_kit::http::Error>>| {
+        let taker = display.with_untracked(|v| after_delete::after_delete(v, id));
+        // With no conversation to take its place, the row beside it (a
+        // folder's head).
+        let next = taker
+            .map(RowKey::Thread)
+            .or_else(|| order.with_untracked(|o| roving::neighbour(o, RowKey::Thread(id))));
+        let opens = current.get_untracked() == Some(id);
+        // The conversation the page opens in place of the open one deleted
+        // (`None`: none, the page says none is open): the shown row that
+        // takes the focus, beside it in the list.
+        let opens_next = opens.then_some(taker).flatten();
+        on_delete.run((
+            id,
+            opens_next,
+            Callback::new(move |r: Result<(), lmgw_ui_kit::http::Error>| {
+                if r.is_ok() {
+                    if let Some(u) = unread {
+                        u.forget(id);
+                    }
+                    // That conversation, else the row beside it; with
+                    // none left (a filter showed only it), the search. A
+                    // narrow window's list drawer closes as the page opens
+                    // another conversation in place of the deleted open
+                    // one: that one's composer takes the keyboard.
+                    let drawer = opens_next.is_some()
+                        && matches!(
+                            document().query_selector(".chat-shell > .dock.left.peek .thread-list"),
+                            Ok(Some(_))
+                        );
+                    match next {
+                        _ if drawer => super::open::composer_on_open(),
+                        Some(n) => roving.focus_later(n),
+                        None => search_after_delete(q_box),
+                    }
+                }
+                after.run(r);
+            }),
+        ));
+    };
+    let ask_delete = Callback::new(move |id: i64| {
+        let title = items.with_untracked(|v| {
+            v.iter().find_map(|i| match i {
+                ListItem::Row { thread, .. } if thread.id == id => Some(thread.title.clone()),
+                _ => None,
+            })
+        });
+        let ongoing = folders
+            .folders
+            .with_untracked(|f| crate::chat_folders::current_of(f, id));
+        del_of.set(Some((id, title.unwrap_or_default(), ongoing)));
+        asking.set(true);
+    });
+    let confirm_delete = Callback::new(move |()| {
+        let Some((id, ..)) = del_of.get_untracked() else {
+            return;
+        };
+        if del_busy.get_untracked() {
+            return;
+        }
+        del_busy.set(true);
+        delete_now(
+            id,
+            Callback::new(move |r: Result<(), lmgw_ui_kit::http::Error>| {
+                del_busy.try_set(false);
+                match r {
+                    Ok(()) => {
+                        asking.try_set(false);
+                    }
+                    Err(e) => {
+                        del_err.try_set(Some(err_line("Deleting the conversation", e)));
+                    }
+                }
+            }),
+        );
+    });
+    // A temporary conversation's ✕: gone without a question.
+    let discard = Callback::new(move |id: i64| {
+        delete_now(
+            id,
+            Callback::new(move |r: Result<(), lmgw_ui_kit::http::Error>| {
+                if let Err(e) = r {
+                    toasts.err_for("Discarding the temporary conversation", e);
+                }
+            }),
+        )
+    });
+    let row_env = RowEnv {
+        current,
+        renaming,
+        on_open,
+        on_rename,
+        on_pin,
+        on_archive,
+        ask_delete,
+        discard,
+        folders,
+        saver,
+        roving,
+        unread,
+        rename_draft: crate::chat_rename::RenameDraft::new(),
+    };
     view! {
         // A column: the search and the view sticky at the top, the rows the
         // one scroller under them (chat.css), so the date headings stick
         // under the search.
         <div class="thread-pane density-dense">
             // The search and which conversations show, sticky over the
-            // rows; New chat and the other ways to start are in the panel's
-            // head (`list_head`).
+            // rows; New conversation and the other ways to start are in the
+            // panel's head (`list_head`).
             <div class="thread-tools">
                 <label class="thread-search">
                     <Icon ico=Ico::Search/>
@@ -371,7 +579,7 @@ pub(crate) fn ThreadList(
                             class="thread-q-clear"
                             title="Clear the filter"
                             aria-label="Clear the filter"
-                            on:click=move |_| query.set(String::new())
+                            on:click=move |_| clear()
                         >
                             <Icon ico=Ico::Close/>
                         </button>
@@ -387,263 +595,186 @@ pub(crate) fn ThreadList(
                         on:click=move |_| view_archived.set(false)
                     >
                         "Active"
-                        <span class="count">{move || view_counts.get().0}</span>
+                        <span class="count">{move || count(view_counts.get().0)}</span>
                     </button>
                     <button
                         type="button"
                         class="seg-btn thread-view-archived"
                         class:active=move || view_archived.get()
                         aria-pressed=move || view_archived.get().to_string()
-                        title="Threads the auto-archive sweep (or a manual Archive) filed away"
+                        title="Conversations the auto-archive sweep (or a manual Archive) filed away"
                         on:click=move |_| view_archived.set(true)
                     >
                         "Archived"
-                        <span class="count">{move || view_counts.get().1}</span>
+                        <span class="count">{move || count(view_counts.get().1)}</span>
                     </button>
                 </div>
             </div>
-            <div class="thread-list" on:keydown=|ev| super::list_keys::on_key(&ev)>
-                <Show when=move || filtering() && items.with(Vec::is_empty)>
-                    <div class="empty">
-                        {move || format!("None of {} conversations match.", total.get())}
-                        " "
-                        <button class="link-btn" on:click=move |_| query.set(String::new())>
-                            "Clear"
-                        </button>
-                    </div>
-                </Show>
-                {move || match state.get() {
-                    None => view! { <div class="empty">"Loading…"</div> }.into_any(),
-                    Some(Err(e)) => {
-                        view! {
-                            <div class="empty status-err">
-                                "Could not read the conversations: " {e} " "
-                                <button class="link-btn" on:click=move |_| retry.run(())>
-                                    "Retry"
-                                </button>
-                            </div>
-                        }
-                            .into_any()
+            <div
+                class="thread-list"
+                node_ref=list_el
+                on:keydown=move |ev| {
+                    if !roving::on_list_key(&ev) {
+                        super::list_keys::on_key(&ev);
                     }
-                    Some(Ok(())) => ().into_any(),
-                }}
+                }
+                on:focusin=move |ev| roving::on_list_focusin(&ev, roving)
+                on:focusout=move |ev| roving::on_list_focusout(&ev, list_el, roving)
+                on:toggle:capture=move |_| {
+                    menu_open
+                        .set(
+                            list_el
+                                .get_untracked()
+                                .and_then(|l| l.query_selector(".thread-row-menu :popover-open").ok().flatten())
+                                .is_some(),
+                        )
+                }
+            >
+                <Show when=move || filtering() && items.with(Vec::is_empty)>
+                    {move || {
+                        if messages_found.get() == Some(false) {
+                            view! {
+                                <div class="empty">
+                                    {move || format!("None of {} conversations match.", total.get())}
+                                    " "
+                                    <button class="link-btn" on:click=move |_| clear()>
+                                        "Clear"
+                                    </button>
+                                </div>
+                            }
+                                .into_any()
+                        } else {
+                            view! { <div class="thread-note">"No titles match"</div> }.into_any()
+                        }
+                    }}
+                </Show>
+                <Show when=move || state.with(Option::is_none)>
+                    <Loading what="the conversation list" retry=retry/>
+                </Show>
+                <LoadError
+                    what="the conversation list"
+                    error=shown_err
+                    retry=retry
+                    class="thread-load-error"
+                />
                 <Show when=move || {
                     !filtering() && total.get() == 0 && matches!(state.get(), Some(Ok(())))
                 }>
                     <div class="empty">"No conversations yet."</div>
                 </Show>
-                <For each=move || items.get() key=ListItem::key let:item>
-                    {match item {
+                <For each=move || display.get() key=ListItem::key let:item>
+                    {let key = item.key();
+                    match item {
                         ListItem::Head(label, n) => {
+                            let n = Memo::new(move |prev: Option<&usize>| {
+                                heads
+                                    .with(|m| match m.get(&key) {
+                                        Some(Ok(n)) => Some(*n),
+                                        _ => None,
+                                    })
+                                    .or(prev.copied())
+                                    .unwrap_or(n)
+                            });
                             view! {
                                 <div class="thread-group">
                                     {label}
-                                    <span class="count">{n}</span>
+                                    <span class="count">{move || n.get()}</span>
                                 </div>
                             }
                                 .into_any()
                         }
                         ListItem::Folder(row) => {
-                            view! { <FolderHeader row=row env=folders/> }.into_any()
-                        }
-                        ListItem::Row { thread: t, when, when_title, nested, folder } => {
-                            let id = t.id;
-                            let is_open = move || current.get() == Some(id);
-                            // The name, not the upstream's prefix: the row
-                            // is narrow, and the full id is in the tooltip.
-                            let name = t.model_alias.rsplit('/').next().unwrap_or_default();
-                            let model = if name.is_empty() {
-                                "no model".to_string()
-                            } else {
-                                name.to_string()
-                            };
-                            let model_title = t.model_alias.clone();
-                            let pinned = t.pinned;
-                            let archived = t.archived_at.is_some();
-                            let purge = t.purge_at.clone();
-                            let temp = t.temporary;
-                            // An ongoing folder's current thread: where its
-                            // clients continue, marked (chat-plane §9.10).
-                            let current_here = Memo::new(move |_| {
-                                folders.folders.with(|f| crate::chat_folders::is_current(f, id))
-                            });
-                            let menu = Signal::derive(move || {
-                                vec![
-                                    MenuItem::new(
-                                        if pinned { "Unpin" } else { "Pin" },
-                                        move || on_pin.run((id, !pinned)),
-                                    ),
-                                    MenuItem::new("Rename", move || renaming.set(Some(id))),
-                                    MenuItem::new("Move to…", move || folders.open_move(id)),
-                                    MenuItem::new(
-                                        if archived { "Restore" } else { "Archive" },
-                                        move || on_archive.run((id, !archived)),
-                                    ),
-                                ]
-                                    .into_iter()
-                                    .chain(crate::chat_export::thread_items(saver, id))
-                                    .chain([MenuItem::new("Delete", move || on_delete.run(id)).danger()])
-                                    .collect()
+                            let fid = row.info.id;
+                            let row = Memo::new(move |prev: Option<&FolderRow>| {
+                                heads
+                                    .with(|m| match m.get(&key) {
+                                        Some(Err(f)) => Some(f.clone()),
+                                        _ => None,
+                                    })
+                                    .or_else(|| prev.cloned())
+                                    .unwrap_or_else(|| row.clone())
                             });
                             view! {
-                                <div
-                                    class=move || {
-                                        let mut c = String::from("thread-row");
-                                        if is_open() {
-                                            c.push_str(" open");
-                                        }
-                                        if nested {
-                                            c.push_str(" nested");
-                                        }
-                                        if current_here.get() {
-                                            c.push_str(" ongoing-current");
-                                        }
-                                        c
-                                    }
-                                    draggable=(!temp).then_some("true")
-                                    on:dragstart=move |ev| {
-                                        if let Some(dt) = ev.data_transfer() {
-                                            let _ = dt.set_data("text/plain", &id.to_string());
-                                            dt.set_effect_allowed("move");
-                                        }
-                                        folders.dragged.set(Some(id));
-                                    }
-                                    on:dragend=move |_| folders.dragged.set(None)
-                                    role="button"
-                                    tabindex="0"
-                                    aria-current=move || is_open().then_some("true")
-                                    data-dock-pick
-                                    data-thread=id.to_string()
-                                    title=t.title.clone()
-                                    on:click=move |_| on_open.run(id)
-                                    on:keydown=move |ev| {
-                                        // Not an Enter meant for the row menu inside.
-                                        if ev.target() == ev.current_target() {
-                                            if ev.key() == "Enter" {
-                                                on_open.run(id);
-                                            } else if ev.key() == "F2" && !temp {
-                                                ev.prevent_default();
-                                                renaming.set(Some(id));
-                                            }
-                                        }
-                                    }
-                                >
-                                    <span class="thread-title">
-                                        {pinned
-                                            .then(|| {
-                                                view! {
-                                                    // Monochrome, `currentColor`, like every
-                                                    // other icon in the app — the pin emoji
-                                                    // rendered in its own colour, out of step
-                                                    // with the sidebar's line icons (review nit).
-                                                    <span class="pin-mark" title="Pinned">
-                                                        <svg viewBox="0 0 16 16">
-                                                            <path d="M8 1.6a3.4 3.4 0 0 0-3.4 3.4c0 2.6 3.4 8 3.4 8s3.4-5.4 3.4-8A3.4 3.4 0 0 0 8 1.6z"/>
-                                                            <circle cx="8" cy="5" r="1.3"/>
-                                                        </svg>
-                                                    </span>
-                                                }
-                                            })}
-                                        {
-                                            let title = t.title.clone();
-                                            move || {
-                                                if renaming.get() == Some(id) && !temp {
-                                                    view! {
-                                                        <crate::chat_rename::RenameBox
-                                                            id=id
-                                                            start=title.clone()
-                                                            renaming=renaming
-                                                            on_rename=on_rename
-                                                        />
-                                                    }
-                                                        .into_any()
-                                                } else {
-                                                    title.clone().into_any()
-                                                }
-                                            }
-                                        }
-                                    </span>
-                                    <span class="thread-row-menu" on:click=|ev| ev.stop_propagation()>
-                                        {if temp {
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class="thread-x"
-                                                    title="Discard this temporary chat"
-                                                    aria-label="Discard this temporary chat"
-                                                    on:click=move |_| on_delete.run(id)
-                                                >
-                                                    <Icon ico=Ico::Close/>
-                                                </button>
-                                            }
-                                                .into_any()
-                                        } else {
-                                            view! { <RowMenu items=menu title="Conversation actions"/> }
-                                                .into_any()
-                                        }}
-                                    </span>
-                                    <span class="thread-meta">
-                                        <span title=when_title>{when}</span>
-                                        {(t.kind == "admin")
-                                            .then(|| {
-                                                view! {
-                                                    <span
-                                                        class="thread-kind"
-                                                        title="Admin Chat — the lmgw self-admin tools are attached"
-                                                    >
-                                                        "admin"
-                                                    </span>
-                                                }
-                                            })}
-                                        <Show when=move || current_here.get()>
-                                            <span
-                                                class="thread-current"
-                                                title="The current thread of this ongoing conversation: every client continues here"
-                                            >
-                                                "current"
-                                            </span>
-                                        </Show>
-                                        <span class="thread-model" title=model_title>
-                                            {model}
-                                        </span>
-                                        {t
-                                            .agent_id
-                                            .clone()
-                                            .map(|a| {
-                                                view! {
-                                                    <span title="Opened from this agent">
-                                                        {format!("· {a}")}
-                                                    </span>
-                                                }
-                                            })}
-                                        {folder
-                                            .map(|f| {
-                                                view! {
-                                                    <span class="thread-folder-name" title="Folder">
-                                                        {f}
-                                                    </span>
-                                                }
-                                            })}
-                                        {archived
-                                            .then(|| {
-                                                let txt = purge
-                                                    .as_deref()
-                                                    .map(purge_text)
-                                                    .unwrap_or_else(|| "kept".to_string());
-                                                view! { <span class="thread-purge">{txt}</span> }
-                                            })}
-                                    </span>
-                                </div>
+                                <FolderHeader
+                                    row=row
+                                    env=folders
+                                    tabindex=Signal::derive(move || {
+                                        roving.tabindex(RowKey::Folder(fid))
+                                    })
+                                />
                             }
+                                .into_any()
+                        }
+                        ListItem::Row { .. } => {
+                            let first = item.row_data().unwrap_or_default();
+                            let (id, temp) = (first.thread.id, first.thread.temporary);
+                            let nested = matches!(item, ListItem::Row { nested: true, .. });
+                            let data = Memo::new(move |prev: Option<&RowData>| {
+                                shown
+                                    .with(|m| m.get(&key).cloned())
+                                    .or_else(|| prev.cloned())
+                                    .unwrap_or_else(|| first.clone())
+                            });
+                            view! { <ThreadRow id=id nested=nested temp=temp data=data env=row_env/> }
                                 .into_any()
                         }
                     }}
                 </For>
                 <NoFolderZone env=folders/>
-                <MessageHits query=query folders=folders.folders on_pick=on_pick/>
+                <MessageHits
+                    query=query
+                    folders=folders.folders
+                    on_pick=on_pick
+                    found=messages_found
+                    total=total
+                />
             </div>
+            <ConfirmDelete
+                open=asking
+                kind="conversation"
+                name=Signal::derive(move || {
+                    del_of.with(|d| d.as_ref().map(|d| d.1.clone()).unwrap_or_default())
+                })
+                consequence=Signal::derive(move || {
+                    let ongoing = del_of.with(|d| d.as_ref().and_then(|d| d.2.clone()));
+                    match ongoing {
+                        Some(f) => {
+                            format!(
+                                "Its messages and attachments go with it. It is the current conversation of the ongoing chat '{f}': the next client to continue that chat starts a new current conversation."
+                            )
+                        }
+                        None => "Its messages and attachments go with it.".to_string(),
+                    }
+                })
+                busy=del_busy
+                error=del_err
+                on_confirm=confirm_delete
+            />
         </div>
     }
+}
+
+/// The search box takes the focus after a delete left the list empty. In
+/// the first frame after the answer, once the dialog has closed and given
+/// the focus back to its opener (the row's menu, which goes with the row):
+/// before the dialog's hand-on of that opener, a frame after the row went,
+/// can take it to what follows the list (the message hits' "include
+/// archived"), and taking it from the opener ends that hand-on. Again a frame
+/// later should it have been lost meanwhile (the list drawn anew around it).
+fn search_after_delete(q_box: NodeRef<leptos::html::Input>) {
+    let focus = move || {
+        if let Some(el) = q_box.try_get_untracked().flatten() {
+            lmgw_ui_kit::widgets::focus_el(&el);
+        }
+    };
+    request_animation_frame(move || {
+        focus();
+        request_animation_frame(move || {
+            if lmgw_ui_kit::widgets::focus_lost() {
+                focus();
+            }
+        });
+    });
 }
 
 #[cfg(test)]

@@ -322,7 +322,6 @@ fn refused(e: SniffError) -> Failure {
         SniffError::Unrecognised | SniffError::UnknownZip | SniffError::ManifestTooLarge(_) => {
             ErrorCode::Unsupported
         }
-        SniffError::OutlookMessage => ErrorCode::NoReader,
         SniffError::Encrypted => ErrorCode::Unreadable,
     };
     fail(None, code, e.to_string())
@@ -436,7 +435,7 @@ async fn read_at(
         "xls.calamine" => more::xls(bytes, plan.output, facts).await?,
         "html.native" => more::html(bytes, plan, facts).await?,
         "epub.native" => more::epub(bytes, plan, facts).await?,
-        "email.native" => more::email(bytes, plan, facts, budget, depth).await?,
+        "email.native" => more::email(bytes, format, plan, facts, budget, depth).await?,
         "legacy.libreoffice" | "rtf.libreoffice" => {
             via::legacy(bytes, format, plan, facts, budget, depth).await?
         }

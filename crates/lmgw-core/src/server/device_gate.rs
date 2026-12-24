@@ -135,6 +135,7 @@ fn presented_credential(path: &str, headers: &HeaderMap) -> Option<&'static str>
 fn credential_on_device_listener() -> Refusal {
     Refusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code: code::CREDENTIAL_ON_DEVICE_LISTENER,
         message: "the device listener authenticates by client certificate; send no \
                   Authorization header, API key, cookie or key subprotocol"
@@ -146,6 +147,7 @@ fn credential_on_device_listener() -> Refusal {
 fn certificate_expired(peer: &DevicePeer) -> Refusal {
     Refusal {
         status: StatusCode::UNAUTHORIZED,
+        field: None,
         code: code::DEVICE_CERTIFICATE_EXPIRED,
         message: format!(
             "this device's certificate lapsed on {}; pair the device again",
@@ -159,6 +161,7 @@ fn certificate_expired(peer: &DevicePeer) -> Refusal {
 fn unconfirmed(peer: &DevicePeer) -> Refusal {
     Refusal {
         status: StatusCode::FORBIDDEN,
+        field: None,
         code: code::DEVICE_UNCONFIRMED,
         message: unconfirmed_message(&peer.confirm_code()),
     }
@@ -172,9 +175,10 @@ fn unconfirmed(peer: &DevicePeer) -> Refusal {
 pub(super) fn certificate_required(cap: Cap, headers: &HeaderMap) -> Response {
     let refusal = Refusal {
         status: StatusCode::UNAUTHORIZED,
+        field: None,
         code: code::CLIENT_CERTIFICATE_REQUIRED,
-        message: "this route needs the device's certificate; pair the device with Pair a \
-                  device… in lmgw under Usage → Keys & budgets"
+        message: "This route needs the device's certificate: pair the device with Pair a \
+                  device… in lmgw under Connect → Apps & devices"
             .into(),
     };
     if cap != Cap::Inference {

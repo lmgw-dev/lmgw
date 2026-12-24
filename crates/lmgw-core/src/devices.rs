@@ -484,7 +484,7 @@ pub fn who(principal: &Principal) -> String {
             kind: ApiKeyKind::Agent,
             agent_id,
             ..
-        } => format!("agent token '{}'", agent_id.as_deref().unwrap_or("?")),
+        } => format!("agent key '{}'", agent_id.as_deref().unwrap_or("?")),
         Principal::Key { name, .. } => format!("key '{name}'"),
         Principal::Anonymous => "no key".to_string(),
     }

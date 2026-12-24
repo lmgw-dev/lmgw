@@ -100,6 +100,7 @@ pub const MANAGED_FLAGS: &[&str] = &[
     "cache-type-k",
     "cache-type-v",
     "cache-ram",
+    "lazy-mode",
     "jinja",
     "temp",
     "temperature",
@@ -130,11 +131,13 @@ pub const MANAGED_FLAGS: &[&str] = &[
 ];
 
 /// Of [`MANAGED_FLAGS`], those newer than some llama-server build lmgw may
-/// run (`--moe-cache-mib` is not in llama.cpp 171e8846b nor in
-/// ik_llama.cpp). The field renders only when set, so an image without the
-/// flag still runs every row that leaves it unset; a row that sets it on
-/// such an image is warned about at save (`ops::local_model_checks`).
-pub const NEWER_MANAGED_FLAGS: &[&str] = &["moe-cache-mib"];
+/// run: `--moe-cache-mib` is not in llama.cpp 171e8846b nor in ik_llama.cpp;
+/// `--lazy-mode` is not in llama.cpp before bebc9350ec (2026-08-30; from
+/// fac889fb38 it was `--tensor-read-lazy`) nor in ik_llama.cpp. The field
+/// renders only when set, so an image without the flag still runs every row
+/// that leaves it unset; a row that sets it on such an image is warned about
+/// at save (`ops::local_model_checks`).
+pub const NEWER_MANAGED_FLAGS: &[&str] = &["moe-cache-mib", "lazy-mode"];
 
 /// True when `flag` is rendered from a dedicated field ([`MANAGED_FLAGS`]).
 /// Accepts the flag with or without leading dashes, under every spelling
@@ -1068,6 +1071,20 @@ mod tests {
         let vals = caps.values_for("load-mode").unwrap();
         assert!(vals.iter().any(|v| v == "mmap+mlock"), "{vals:?}");
         assert!(vals.iter().any(|v| v == "dio"));
+    }
+
+    /// `--lazy-mode` lists its values as bullets with no "one of" cue; the
+    /// row's `lazy_mode` is checked against them, under both spellings.
+    #[test]
+    fn lazy_mode_values_come_from_the_help() {
+        let caps = parse_help(include_str!(
+            "../tests/fixtures/llama/llama-server-help-4b1a27fa0.txt"
+        ));
+        assert!(caps.supports("lazy-mode") && caps.supports("lzm"));
+        assert_eq!(caps.values_for("lazy-mode").unwrap(), ["on", "auto", "off"]);
+        assert_eq!(caps.validate_pair("lazy-mode", Some("off")), None);
+        assert!(caps.validate_pair("lazy-mode", Some("ram")).is_some());
+        assert!(is_managed("-lzm") && is_managed("--lazy-mode"));
     }
 
     #[test]

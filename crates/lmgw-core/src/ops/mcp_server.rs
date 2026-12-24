@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::config::McpTransport;
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::runtime::argv;
 use crate::state::SharedState;
 use crate::store::{self, NewMcpServer};
@@ -65,14 +66,14 @@ pub(super) fn validate_tool_prefix(prefix: &str) -> Result<(), String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err("tool prefix may contain only letters, digits, '_' and '-'".into());
+        return Err("The tool prefix may contain only letters, digits, '_' and '-'".into());
     }
     if crate::mcp::RESERVED_NAMESPACES
         .iter()
         .any(|(p, _)| prefix == *p)
     {
         return Err(format!(
-            "tool prefix '{prefix}' is reserved for one of lmgw's own built-in toolsets"
+            "The tool prefix '{prefix}' is reserved for one of lmgw's own built-in toolsets"
         ));
     }
     Ok(())
@@ -123,9 +124,9 @@ fn reject_device_word(
         Some(k) => {
             let label = k.hosts_label.as_deref().unwrap_or_default();
             Err(format!(
-                "'{word}' clashes with device '{}''s hosting label '{label}' — its tools are \
-                 named '{label}__…', and no other server's name or tool names may fall among \
-                 them — pick another",
+                "'{word}' clashes with the hosting label '{label}' of device '{}': its tools \
+                 are named '{label}__…', and no other server's name or tool names may fall \
+                 among them. Pick another",
                 crate::devices::short_name(&k.name)
             ))
         }
@@ -142,15 +143,41 @@ pub(crate) fn saved_verb(action: &str) -> &'static str {
     }
 }
 
+/// Publish the snapshot a create or an update of a server wrote, then
+/// reconcile the connections against the snapshot published then (the newest:
+/// a reconcile of an older one, after a quicker second save's, would stop
+/// or restart what that one connected) on a task of its own that the answer
+/// does not wait for.
+///
+/// A bare stdio server's handshake has no bound ([`crate::mcp`]'s `connect`:
+/// `npx` installs its package inside the process it starts), so a save that
+/// waited for its reconcile answered only once the server did, for as long as
+/// that took. The row is stored and served once the snapshot is published;
+/// how its connect ends reaches the page as a later connect failure does, in
+/// the server's status (`/api/mcp-servers`, the `mcp` frame of
+/// `/api/events`). The reconcile starts and stops connections, and fires
+/// `tools/list_changed` for what it connects, as it did inside the save. It
+/// does not wait for a handshake itself, only for its stops (an edit's or a
+/// disable's, each within the server's `timeout_ms`).
+async fn publish_and_connect(st: &SharedState) -> Result<(), String> {
+    use tracing::Instrument;
+    st.publish_snapshot().await.map_err(|e| e.to_string())?;
+    let st = st.clone();
+    tokio::spawn(async move { st.reconcile_mcp().await }.in_current_span());
+    Ok(())
+}
+
 /// `writer` is who asks: a self-admin tool's move of a row with headers to
 /// another address must restate them ([`RowWriter`]).
 pub async fn mcp_server_set(
     state: &SharedState,
     p: McpServerPatch,
     writer: RowWriter,
-) -> Result<dto::McpServerSaved, String> {
+) -> Result<dto::McpServerSaved, Refusal> {
     let snap = state.snapshot();
-    let id_of = || p.id.ok_or_else(|| format!("'{}' requires id", p.action));
+    let id_of = || {
+        p.id.ok_or_else(|| format!("The action '{}' needs an id", p.action))
+    };
 
     match p.action.as_str() {
         "create" => {
@@ -158,15 +185,21 @@ pub async fn mcp_server_set(
                 ("name", p.name.is_some()),
                 ("transport (stdio|http|sse)", p.transport.is_some()),
             ])?;
-            let name = opt(&p.name).ok_or("name must not be empty")?;
-            reject_agent_name(&name)?;
+            let name =
+                opt(&p.name).ok_or_else(|| Refusal::invalid("name", super::needed("a name")))?;
+            reject_agent_name(&name).map_err(|m| Refusal::invalid("name", m))?;
             let transport = {
-                let t = opt(&p.transport).ok_or("transport must not be empty")?;
-                McpTransport::parse(&t)
-                    .ok_or_else(|| format!("invalid transport '{t}' (stdio|http|sse)"))?
+                let t = opt(&p.transport)
+                    .ok_or_else(|| Refusal::invalid("transport", "A transport is needed"))?;
+                McpTransport::parse(&t).ok_or_else(|| {
+                    Refusal::invalid(
+                        "transport",
+                        format!("Unknown transport '{t}' (stdio, http or sse)"),
+                    )
+                })?
             };
             if transport == McpTransport::Device {
-                return Err(device_row::create_refusal());
+                return Err(device_row::create_refusal().into());
             }
             let command = opt(&p.command);
             let container_image = opt(&p.container_image);
@@ -174,20 +207,25 @@ pub async fn mcp_server_set(
             match transport {
                 McpTransport::Stdio if command.is_none() && container_image.is_none() => {
                     return Err(
-                        "stdio servers need a container_image (isolated) or a command (bare)"
-                            .into(),
+                        "A stdio server needs an image (isolated) or a command (bare)".into(),
                     );
                 }
                 McpTransport::Http | McpTransport::Sse => {
-                    let u = url.as_deref().ok_or("http/sse servers need a url")?;
-                    reject_self_loop(&snap, u)?;
+                    let u = url
+                        .as_deref()
+                        .ok_or_else(|| Refusal::invalid("url", super::needed("a URL")))?;
+                    super::web_address("URL", u).map_err(|m| Refusal::invalid("url", m))?;
+                    reject_self_loop(&snap, u).map_err(|m| Refusal::invalid("url", m))?;
                 }
                 _ => {}
             }
             let tool_prefix = opt(&p.tool_prefix).unwrap_or_default();
-            validate_tool_prefix(&tool_prefix)?;
-            reject_device_namespace(&snap, &tool_prefix)?;
-            reject_device_label(&snap, &name)?;
+            validate_tool_prefix(&tool_prefix).map_err(|m| Refusal::invalid("tool_prefix", m))?;
+            reject_device_namespace(&snap, &tool_prefix)
+                .map_err(|m| Refusal::invalid("tool_prefix", m))?;
+            reject_device_label(&snap, &name).map_err(|m| Refusal::invalid("name", m))?;
+            super::mcp_server_name_taken(&snap, &name, None)
+                .map_err(|m| Refusal::taken("name", m))?;
 
             let new = NewMcpServer {
                 name: name.clone(),
@@ -217,16 +255,16 @@ pub async fn mcp_server_set(
                 // owner from creating one by hand (§3.3).
                 agent_id: None,
             };
-            // The write and the reload are a task of their own (*changed
+            // The write and the publish are a task of their own (*changed
             // 2026-10-24*, see [`crate::detached::detached`]): a dropped
-            // request would leave the snapshot without the new server and
-            // its connection unreconciled.
+            // request would leave the snapshot without the new server. Its
+            // connect is not waited for ([`publish_and_connect`]).
             let st = state.clone();
             detached("creating the MCP server", async move {
                 let id = store::insert_mcp_server(&st.db, &new)
                     .await
                     .map_err(|e| e.to_string())?;
-                st.reload_snapshot().await.map_err(|e| e.to_string())?;
+                publish_and_connect(&st).await?;
                 Ok(dto::McpServerSaved {
                     ok: true,
                     id,
@@ -242,9 +280,11 @@ pub async fn mcp_server_set(
             let cur = store::get_mcp_server(&state.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no MCP server with id {id}"))?;
+                .ok_or_else(|| format!("No MCP server with id {id}"))?;
             if cur.is_device() {
-                return device_row::update(state, &p, &cur).await;
+                return device_row::update(state, &p, &cur)
+                    .await
+                    .map_err(Into::into);
             }
             let enabled = match p.action.as_str() {
                 "enable" => true,
@@ -253,12 +293,26 @@ pub async fn mcp_server_set(
             };
             let transport = match opt(&p.transport) {
                 Some(t) => match McpTransport::parse(&t) {
-                    Some(McpTransport::Device) => return Err(device_row::create_refusal()),
+                    Some(McpTransport::Device) => return Err(device_row::create_refusal().into()),
                     Some(t) => t,
-                    None => return Err(format!("invalid transport '{t}'")),
+                    None => {
+                        return Err(Refusal::invalid(
+                            "transport",
+                            format!("Unknown transport '{t}' (stdio, http or sse)"),
+                        ))
+                    }
                 },
                 None => cur.transport,
             };
+            // A field the form sent emptied is refused rather than read as
+            // "keep": a name always, a URL where the transport dials one.
+            let emptied = |f: &Option<String>| f.as_deref().is_some_and(|v| v.trim().is_empty());
+            if emptied(&p.name) {
+                return Err(Refusal::invalid("name", super::needed("a name")));
+            }
+            if emptied(&p.url) && matches!(transport, McpTransport::Http | McpTransport::Sse) {
+                return Err(Refusal::invalid("url", super::needed("a URL")));
+            }
             let url = match opt(&p.url) {
                 Some(u) => {
                     // An agent's row is dialled with the `owner:dashboard`
@@ -277,9 +331,15 @@ pub async fn mcp_server_set(
                              gateway's bind address, and lmgw keeps it in step with both, so it \
                              cannot be set here.",
                             cur.name
-                        ));
+                        )
+                        .into());
                     }
-                    reject_self_loop(&snap, &u)?;
+                    // Only a new address is checked: a row stored before
+                    // the check stays editable.
+                    if cur.url.as_deref() != Some(u.as_str()) {
+                        super::web_address("URL", &u).map_err(|m| Refusal::invalid("url", m))?;
+                    }
+                    reject_self_loop(&snap, &u).map_err(|m| Refusal::invalid("url", m))?;
                     Some(u)
                 }
                 None => cur.url.clone(),
@@ -293,12 +353,13 @@ pub async fn mcp_server_set(
                 url.as_deref(),
                 p.headers.as_deref(),
             ) {
-                return Err(why);
+                return Err(why.into());
             }
             let tool_prefix = opt(&p.tool_prefix).unwrap_or(cur.tool_prefix.clone());
-            validate_tool_prefix(&tool_prefix)?;
+            validate_tool_prefix(&tool_prefix).map_err(|m| Refusal::invalid("tool_prefix", m))?;
             if tool_prefix != cur.tool_prefix {
-                reject_device_namespace(&snap, &tool_prefix)?;
+                reject_device_namespace(&snap, &tool_prefix)
+                    .map_err(|m| Refusal::invalid("tool_prefix", m))?;
             }
 
             // Redacted-on-read fields are only rewritten when supplied, so a
@@ -316,10 +377,12 @@ pub async fn mcp_server_set(
             // creating there; renaming an agent's own row *out* of it would
             // orphan the registration the agent lifecycle looks for by name.
             if let Some(n) = renamed.as_deref().filter(|n| *n != cur.name) {
-                reject_device_label(&snap, n)?;
+                reject_device_label(&snap, n).map_err(|m| Refusal::invalid("name", m))?;
             }
             if let Some(n) = renamed.as_deref() {
-                reject_agent_name(n)?;
+                reject_agent_name(n).map_err(|m| Refusal::invalid("name", m))?;
+                super::mcp_server_name_taken(&snap, n, Some(id))
+                    .map_err(|m| Refusal::taken("name", m))?;
             }
             if cur.agent_id.is_some() && renamed.is_some() {
                 return Err(format!(
@@ -328,7 +391,8 @@ pub async fn mcp_server_set(
                      agent's `run.provides.mcp` instead.",
                     cur.name,
                     cur.agent_id.as_deref().unwrap_or_default()
-                ));
+                )
+                .into());
             }
             let new = NewMcpServer {
                 name: renamed.unwrap_or(cur.name),
@@ -358,19 +422,17 @@ pub async fn mcp_server_set(
                 agent_id: cur.agent_id,
             };
             let message = format!("MCP server '{}' {}", new.name, saved_verb(&p.action));
-            // The write and the reload are a task of their own (*changed
+            // The write and the publish are a task of their own (*changed
             // 2026-10-24*, see [`crate::detached::detached`]): a dropped
-            // request would leave the snapshot serving the old row and its
-            // connection on the old configuration.
+            // request would leave the snapshot serving the old row. The
+            // connection's start, stop or restart is not waited for
+            // ([`publish_and_connect`]).
             let st = state.clone();
             detached("updating the MCP server", async move {
                 store::update_mcp_server(&st.db, id, &new)
                     .await
                     .map_err(|e| e.to_string())?;
-                // Reconciles the live connection (start/stop/restart) as a
-                // side effect, and fires tools/list_changed to every /mcp
-                // subscriber.
-                st.reload_snapshot().await.map_err(|e| e.to_string())?;
+                publish_and_connect(&st).await?;
                 Ok(dto::McpServerSaved {
                     ok: true,
                     id,
@@ -388,9 +450,9 @@ pub async fn mcp_server_set(
             let cur = store::get_mcp_server(&state.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no MCP server with id {id}"))?;
+                .ok_or_else(|| format!("No MCP server with id {id}"))?;
             if cur.is_device() {
-                return Err(device_row::delete_refusal(&cur));
+                return Err(device_row::delete_refusal(&cur).into());
             }
             // The delete and everything after it are a task of their own
             // (*changed 2026-10-24*, see [`crate::detached::detached`]): a
@@ -421,20 +483,25 @@ pub async fn mcp_server_set(
             let server = store::get_mcp_server(&state.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no MCP server with id {id}"))?;
+                .ok_or_else(|| format!("No MCP server with id {id}"))?;
             match state.mcp.test_connection(&server).await {
                 Ok(n) => Ok(dto::McpServerSaved {
                     ok: true,
                     id,
                     tool_count: Some(n as u64),
-                    message: format!("connected to '{}' — {n} tools", server.name),
+                    message: format!(
+                        "Connected to '{}': {}",
+                        server.name,
+                        super::counted(n, "tool", "tools")
+                    ),
                 }),
-                Err(e) => Err(format!("test failed for '{}': {e}", server.name)),
+                Err(e) => Err(format!("The test of '{}' failed: {e}", server.name).into()),
             }
         }
         other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable|test)"
-        )),
+            "Unknown action '{other}' (create|update|delete|enable|disable|test)"
+        )
+        .into()),
     }
 }
 

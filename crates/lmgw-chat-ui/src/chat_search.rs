@@ -11,7 +11,10 @@ use lmgw_api_types::chat_threads::{SearchHit, SearchPage};
 
 use super::chat::Msg;
 use super::chat_folders::FolderInfo;
+use lmgw_ui_kit::fmt::count_of;
+use lmgw_ui_kit::http::Error;
 use lmgw_ui_kit::scope::{Latest, Scope};
+use lmgw_ui_kit::widgets::{LoadError, Loading};
 
 /// Idle time before the server is asked.
 const IDLE_MS: u64 = 300;
@@ -54,6 +57,12 @@ pub(super) fn snippet_html(s: &str) -> String {
     out
 }
 
+/// "1 more match", "3 more matches": a conversation's hits beyond the ones
+/// shown.
+fn more_matches(extra: i64) -> String {
+    count_of(usize::try_from(extra).unwrap_or(0), "matches").replacen(' ', " more ", 1)
+}
+
 fn who(h: &SearchHit) -> &'static str {
     match (h.kind.as_str(), h.role.as_deref()) {
         ("t", _) => "title",
@@ -64,20 +73,65 @@ fn who(h: &SearchHit) -> &'static str {
     }
 }
 
-/// The **Messages** section. `on_pick(thread, message)` opens a hit.
+/// What the list says of messages for the filter as it reads now:
+/// `Some(Some(true))` with hits, `Some(Some(false))` with none (or a filter
+/// too short to search), `Some(None)` for a search that failed (not
+/// searched: the list's quiet line); `None` while the search for it has not
+/// answered, so the list keeps what it said for the text before rather than
+/// changing shape on every keystroke. `hits` is the answer: `None` none yet,
+/// `Some(None)` a failure.
+fn found_for(
+    query: &str,
+    answered: Option<&str>,
+    hits: Option<Option<bool>>,
+) -> Option<Option<bool>> {
+    if !searchable(query) {
+        return Some(Some(false));
+    }
+    if answered != Some(query.trim()) {
+        return None;
+    }
+    hits
+}
+
+/// The **Messages** section. `on_pick(thread, message)` opens a hit;
+/// `found` says whether messages match the filter as it reads now
+/// ([`found_for`]), for the list above to word its own empty result by.
+/// The search runs again when the list's count changes (`total`: a
+/// conversation deleted or archived takes its hits along), and when lmgw
+/// answers again after the host said it was not answering: a search that got
+/// no answer then is the host's strip's to say, not the section's.
 #[component]
 pub(super) fn MessageHits(
     query: RwSignal<String>,
     folders: RwSignal<Vec<FolderInfo>>,
     on_pick: Callback<(i64, Option<i64>)>,
+    found: RwSignal<Option<bool>>,
+    #[prop(into)] total: Signal<usize>,
 ) -> impl IntoView {
     let http = lmgw_ui_kit::http::use_http();
     let scope = Scope::new();
     let latest = Latest::new();
     let idle = RwSignal::new(String::new());
     let include_archived = RwSignal::new(false);
-    let resp = RwSignal::new(None::<Result<SearchPage, String>>);
+    let resp = RwSignal::new(None::<Result<SearchPage, Error>>);
+    let down = super::chat_sync::outage::HostDown::of_host();
+    // A search that got no answer while the host says lmgw is not
+    // answering: hidden, and asked again once it answers.
+    let unsaid = RwSignal::new(false);
+    // The filter text `resp` answers.
+    let answered = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    Effect::new(move |_| {
+        let hits = resp.with(|r| match r {
+            Some(Ok(p)) => Some(Some(!p.threads.is_empty())),
+            Some(Err(_)) => Some(None),
+            None => None,
+        });
+        if let Some(now) = query.with(|q| answered.with(|a| found_for(q, a.as_deref(), hits))) {
+            found.set(now);
+        }
+    });
 
     // The idle debounce: `idle` follows `query` a beat after it stops.
     let gen = StoredValue::new(0u64);
@@ -97,23 +151,48 @@ pub(super) fn MessageHits(
 
     // One read per (idle text, archived) — a later one wins over an earlier
     // answer that lands late.
+    // Retry's: the same search again.
+    let again = RwSignal::new(0u64);
+    let retry = Callback::new(move |()| again.update(|n| *n += 1));
+    Effect::new(move |was: Option<bool>| {
+        let now = down.get();
+        if now {
+            if resp.with_untracked(|r| matches!(r, Some(Err(Error::Transport(_))))) {
+                unsaid.set(true);
+            }
+        } else if was == Some(true) && unsaid.get_untracked() {
+            again.update(|n| *n += 1);
+        }
+        now
+    });
+    Effect::new(move |was: Option<usize>| {
+        let n = total.get();
+        if was.is_some_and(|w| w != n) {
+            again.update(|a| *a += 1);
+        }
+        n
+    });
     Effect::new(move |_| {
         let q = idle.get();
         let arch = include_archived.get();
+        again.track();
         if !searchable(&q) {
             latest.next();
             busy.set(false);
             resp.set(None);
+            answered.set(None);
             return;
         }
         let Some(ticket) = latest.next() else { return };
         busy.set(true);
         scope.spawn(async move {
-            let r = http
-                .get::<SearchPage>(search_url(&q, arch, 0))
-                .await
-                .map_err(|e| e.to_string());
+            let r = http.get::<SearchPage>(search_url(&q, arch, 0)).await;
             if latest.is(ticket) {
+                unsaid.set(
+                    r.as_ref()
+                        .is_err_and(|e| super::chat_sync::outage::said_by_host(e, down)),
+                );
+                answered.set(Some(q.trim().to_string()));
                 resp.set(Some(r));
                 busy.set(false);
             }
@@ -143,7 +222,10 @@ pub(super) fn MessageHits(
                         cur.next_offset = next.next_offset;
                     }
                 }),
-                Err(e) => resp.set(Some(Err(e.to_string()))),
+                Err(e) => {
+                    unsaid.set(super::chat_sync::outage::said_by_host(&e, down));
+                    resp.set(Some(Err(e)));
+                }
             }
         });
     };
@@ -157,9 +239,13 @@ pub(super) fn MessageHits(
                 <div class="thread-group">
                     "Messages"
                     <span class="count">
+                        // "Messages in 4 conversations"; with none, the
+                        // list's own line says so.
                         {move || match resp.get() {
-                            Some(Ok(r)) => format!("{} threads", r.total_threads),
-                            _ if busy.get() => "searching…".to_string(),
+                            Some(Ok(r)) if r.total_threads > 0 => format!(
+                                "in {}",
+                                count_of(usize::try_from(r.total_threads).unwrap_or(0), "conversations"),
+                            ),
                             _ => String::new(),
                         }}
                     </span>
@@ -173,8 +259,18 @@ pub(super) fn MessageHits(
                     " include archived"
                 </label>
                 {move || match resp.get() {
+                    None if busy.get() => {
+                        view! { <Loading what="the search" retry=retry/> }.into_any()
+                    }
+                    Some(Err(_)) if unsaid.get() => ().into_any(),
                     Some(Err(e)) => {
-                        view! { <div class="empty status-err">"Search failed: " {e}</div> }
+                        view! {
+                            <LoadError
+                                what="the search"
+                                error=Signal::stored(Some(e.to_string()))
+                                retry=retry
+                            />
+                        }
                             .into_any()
                     }
                     Some(Ok(r)) if r.threads.is_empty() => {
@@ -234,7 +330,7 @@ pub(super) fn MessageHits(
                                                     .then(|| {
                                                         view! {
                                                             <div class="msg-hit-more dim">
-                                                                {format!("+{extra} more matches")}
+                                                                {more_matches(extra)}
                                                             </div>
                                                         }
                                                     })}
@@ -251,7 +347,7 @@ pub(super) fn MessageHits(
                                                 disabled=move || busy.get()
                                                 on:click=move |_| more()
                                             >
-                                                {format!("Show more ({shown} of {total} threads)")}
+                                                {format!("Show more ({shown} of {})", count_of(usize::try_from(total).unwrap_or(0), "conversations"))}
                                             </button>
                                         }
                                     })}
@@ -325,6 +421,41 @@ mod tests {
         );
         // A literal "<mark>" in a message stays text.
         assert_eq!(snippet_html("<mark>"), "&lt;mark&gt;");
+    }
+
+    #[test]
+    fn the_list_knows_whether_messages_match_the_filter_on_screen() {
+        assert_eq!(
+            found_for("a", None, None),
+            Some(Some(false)),
+            "too short to search"
+        );
+        assert_eq!(found_for("ordinary", None, None), None, "not answered yet");
+        assert_eq!(
+            found_for("ordinary", Some("ordin"), Some(Some(true))),
+            None,
+            "an older answer"
+        );
+        assert_eq!(
+            found_for(" ordinary ", Some("ordinary"), Some(Some(true))),
+            Some(Some(true))
+        );
+        assert_eq!(
+            found_for("ordinary", Some("ordinary"), Some(Some(false))),
+            Some(Some(false))
+        );
+        assert_eq!(
+            found_for("ordinary", Some("ordinary"), Some(None)),
+            Some(None),
+            "a failed search searched nothing"
+        );
+    }
+
+    #[test]
+    fn the_counts_agree_with_their_nouns() {
+        assert_eq!(more_matches(1), "1 more match");
+        assert_eq!(more_matches(3), "3 more matches");
+        assert_eq!(count_of(1, "conversations"), "1 conversation");
     }
 
     #[test]

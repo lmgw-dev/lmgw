@@ -704,7 +704,7 @@ async fn the_models_tool_narrows_by_kind_and_search() {
     assert!(failed);
     assert_eq!(
         text,
-        "unknown kind 'nope' (expected all, alias, local, aux, audio or image)"
+        "Unknown kind 'nope' (expected all, alias, local, aux, audio or image)"
     );
 }
 
@@ -1076,6 +1076,7 @@ fn top_shapes(changed: &[(&str, &'static str)]) -> Vec<(&'static str, &'static s
         ("chat_stt_alias", "string"),
         ("chat_system_prompt", "string"),
         ("chat_system_prompt_is_builtin", "bool"),
+        ("chat_titles_from_cloud", "bool"),
         ("chat_tts_alias", "string"),
         ("chat_turn_detection", "string"),
         ("chat_voice", "string"),

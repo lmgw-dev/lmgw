@@ -331,8 +331,10 @@ pub(crate) fn PlanBlock(
                     <div class="mc-acts">
                         <button
                             class="btn primary"
-                            disabled=move || busy.get()
-                            on:click=move |_| on_set_up.run(hash.clone())
+                            aria-disabled=crate::widgets::Busy::new(busy).aria_disabled()
+                            aria-busy=crate::widgets::Busy::new(busy).aria_busy()
+                            on:click=crate::widgets::Busy::new(busy)
+                                .press(move |_| on_set_up.run(hash.clone()))
                         >
                             "Set it up"
                         </button>

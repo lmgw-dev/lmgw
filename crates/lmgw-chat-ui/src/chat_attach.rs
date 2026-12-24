@@ -464,7 +464,7 @@ fn DraftChipView(
                     att.try_update(|a| a.meta = v.meta);
                     on_refresh.run(());
                 }
-                Err(e) => toasts.err(format!("transcription failed: {e}")),
+                Err(e) => toasts.err_for("Transcribing the recording", e),
             }
         });
     };
@@ -492,7 +492,7 @@ fn DraftChipView(
                 Ok(_) => on_refresh.run(()),
                 Err(e) => {
                     att.try_update(|a| a.mode = prev);
-                    toasts.err(format!("setting the PDF mode failed: {e}"));
+                    toasts.err_for("Setting the PDF mode", e);
                 }
             }
         });
@@ -502,7 +502,7 @@ fn DraftChipView(
             <button
                 type="button"
                 class="seg-btn"
-                class:on=move || mode.get().as_deref() == Some(m)
+                aria-pressed=move || (mode.get().as_deref() == Some(m)).to_string()
                 title=hint
                 on:click=move |_| set_mode(m)
             >
@@ -565,7 +565,7 @@ fn DraftChipView(
                 }
             }}
             <Show when=move || text_pdf.get() && !uploading.get()>
-                <span class="seg-mini" role="group" title="How this PDF goes to the model">
+                <span class="seg sm" role="group" aria-label="How the PDF is sent" title="How this PDF goes to the model">
                     {seg("text", "Text", "Send the extracted text")}
                     {seg("images", "Pages", "Send every page as an image (needs a vision model)")}
                 </span>
@@ -575,7 +575,8 @@ fn DraftChipView(
                     type="button"
                     class="btn ghost sm"
                     title="Transcribe this file again"
-                    disabled=move || retrying.get()
+                    aria-disabled=move || retrying.get().then_some("true")
+                    aria-busy=move || retrying.get().then_some("true")
                     on:click=retry
                 >
                     {move || if retrying.get() { "Transcribing…" } else { "Retry transcription" }}

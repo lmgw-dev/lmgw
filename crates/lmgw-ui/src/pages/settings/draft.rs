@@ -37,8 +37,10 @@ pub(super) fn haystack(d: &Def) -> String {
         .iter()
         .find(|g| g.id == d.group)
         .map_or("", |g| g.title);
+    // The category's slug too: the words its older name had ("runtimes",
+    // "documents") still find its rows.
     format!(
-        "{} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {}",
         d.label,
         d.unit,
         d.hint,
@@ -46,6 +48,7 @@ pub(super) fn haystack(d: &Def) -> String {
         d.key.replace(['.', '_'], " "),
         group,
         cat_label(d.cat),
+        d.cat.replace('-', " "),
         d.terms
     )
     .to_lowercase()

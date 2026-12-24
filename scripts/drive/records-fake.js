@@ -202,7 +202,7 @@
       count(`chain:${id}`);
       await hold(`chain:${id}`);
       const d = chainDetail(id);
-      return d ? json(d) : json({ error: { message: "no such conversation" } }, 404);
+      return d ? json(d) : json({ error: { message: "No such conversation" } }, 404);
     }
     if (method === "POST" && p.startsWith("/api/op/bench_")) {
       const op = p.slice("/api/op/".length);

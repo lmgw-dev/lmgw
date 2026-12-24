@@ -395,7 +395,7 @@ async fn default_profile_exists(
         None => Err(crate::error::GatewayError::InvalidRequest {
             code: "unknown_profile",
             message: format!(
-                "profile_id: there is no profile with id {id} (it was deleted; GET \
+                "There is no profile with id {id} (it was deleted; GET \
                  /chat/api/profiles lists them)"
             ),
         }),
@@ -842,9 +842,10 @@ pub(super) async fn insert_chat_thread(
             reasoning_enabled, reasoning_effort, reasoning_budget, folder_id,
             top_p, top_k, min_p, repeat_penalty, presence_penalty, frequency_penalty,
             seed, stop, kb_ids, kb_mode, kb_budget_tokens, voice, profile_id, approval_floor,
-            media_defaults)
+            media_defaults, title_source, title)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19, ?20, ?21, ?22, (SELECT id FROM chat_profiles WHERE id = ?23), ?24, ?25)",
+                 ?19, ?20, ?21, ?22, (SELECT id FROM chat_profiles WHERE id = ?23), ?24, ?25,
+                 'derived', ?26)",
     )
     .bind(&t.model_alias)
     .bind(&t.system_prompt)
@@ -871,6 +872,7 @@ pub(super) async fn insert_chat_thread(
     .bind(t.profile_id)
     .bind(super::chat_approval_floor::to_column(&t.approval_floor))
     .bind(super::chat::media_defaults_column(&t.media_defaults))
+    .bind(super::chat::UNTITLED)
     .execute(&mut *conn)
     .await?;
     let id = res.last_insert_rowid();

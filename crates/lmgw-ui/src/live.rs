@@ -2,13 +2,26 @@
 //! surface (sidebar pulse, overview tiles, feeds, runtime badges); pages
 //! read the slices they care about instead of opening their own streams.
 //!
-//! The browser's EventSource reconnects on its own; frames that fail to
-//! decode are logged and skipped, the stream stays alive.
+//! The stream is kept open here, not by the browser: one that fails (the
+//! gateway gone, a refused reconnect, a stream closed from outside, an open
+//! stream silent too long, `stall`) is closed and opened again after 1, 2,
+//! 3 s, then every 3 s, and at once when the reader comes back to the page
+//! (`wake`); its state is the app's [`ConnState`] (`conn`), which a page's
+//! own read the gateway did not answer also lowers while the stream is
+//! overdue as well ([`note_reach`]). Frames
+//! that fail to decode are logged and skipped, the stream stays alive.
+
+mod conn;
+mod reach;
+mod stall;
+mod wake;
+
+pub use conn::{clock, use_connection, use_reconnect, ConnState};
+pub use reach::note_reach;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt;
-use gloo_net::eventsource::futures::EventSource;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use lmgw_api_types::builds::UpdatesSummary;
@@ -17,6 +30,9 @@ use lmgw_api_types::{
     ChatChanged, JobRow, KeysChanged, McpStatus, RequestRow, RuntimeStatus, StatsView,
     StreamRevoked, VramStatus,
 };
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+use web_sys::EventSource;
 
 /// The Chat's inbox of what its live updates named (lmgw-chat-ui's): the
 /// shell's `chat` frames are posted into it.
@@ -62,6 +78,10 @@ pub struct LiveBus {
     /// the merged frames and reads what they name again; one with `resync`
     /// comes on every (re)connect.
     pub chat: ChatInbox,
+    /// Whether the gateway answers: the stream's connection ([`ConnState`]).
+    pub connected: ReadSignal<ConnState>,
+    /// Bumps on every reopen after an outage ([`use_reconnect`]).
+    pub reconnect: ReadSignal<u64>,
 }
 
 pub fn use_live() -> LiveBus {
@@ -81,6 +101,14 @@ pub fn provide_live_bus() {
     let (keys, set_keys) = signal(None);
     let (machine, set_machine) = signal(None);
     let (chat, post_chat) = lmgw_chat_ui::live::inbox();
+    let link = conn::Link::new();
+    wake::install();
+    reach::install(link);
+    // Every `/api` read says whether lmgw answered: a read with no answer at
+    // all lowers the connection without waiting for the stream.
+    lmgw_ui_kit::http::on_reachability(|r| {
+        note_reach(matches!(r, lmgw_ui_kit::http::Reach::Answered))
+    });
 
     provide_context(LiveBus {
         stats,
@@ -93,6 +121,8 @@ pub fn provide_live_bus() {
         keys,
         machine,
         chat,
+        connected: link.state(),
+        reconnect: link.reconnect(),
     });
 
     // `/api/events` needs a principal (principals §3.5). While the gate is up
@@ -103,7 +133,15 @@ pub fn provide_live_bus() {
     let locked = crate::session::locked_signal();
     Effect::new(move |prev: Option<bool>| {
         let now = locked.get();
+        if now {
+            link.idle();
+        }
         if !now && prev != Some(false) {
+            // A sign-in that kept the page under it: its reads the missing
+            // session refused run again with the stream's opening.
+            if crate::session::take_kept_page() {
+                link.owe_reconnect();
+            }
             open_stream(Setters {
                 stats: set_stats,
                 request: set_request,
@@ -115,6 +153,7 @@ pub fn provide_live_bus() {
                 keys: set_keys,
                 machine: set_machine,
                 chat: post_chat,
+                link,
             });
         }
         now
@@ -142,90 +181,240 @@ struct Setters {
     keys: WriteSignal<Option<KeysChanged>>,
     machine: WriteSignal<Option<MachineSummary>>,
     chat: lmgw_chat_ui::live::ChatPost,
+    link: conn::Link,
 }
 
-/// One EventSource, alive until a newer one opens or the gate goes up.
+/// The frame names the bus subscribes to.
+const FRAMES: [&str; 11] = [
+    "stats", "request", "runtime", "mcp", "jobs", "vram", "updates", "keys", "machine", "chat",
+    "revoked",
+];
+
+/// How one stream ended.
+enum End {
+    /// A newer opener owns the bus.
+    Superseded,
+    /// The session is gone: no stream until a sign-in.
+    Locked,
+    /// The connection dropped (the gateway gone or restarting) or went
+    /// silent (`stall`); the browser would retry a drop on its own, the loop
+    /// does it on its schedule instead.
+    Dropped { opened: bool },
+    /// The stream is closed for good: a reconnect answered with something
+    /// other than the stream (a 401, a proxy's 502), or closed from outside.
+    Closed { opened: bool },
+    /// The stream's `revoked` frame (D58), with its message.
+    Revoked(String),
+}
+
+/// One stream for the bus, opened again whenever it ends, until a newer
+/// opener takes over or the gate goes up.
 fn open_stream(set: Setters) {
     let mine = STREAM_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let link = set.link;
     spawn_local(async move {
-        let mut es = match EventSource::new("/api/events") {
-            Ok(es) => es,
-            Err(err) => {
-                leptos::logging::error!("SSE connect /api/events: {err}");
+        let mut attempt = 0;
+        loop {
+            if STREAM_GEN.load(Ordering::Relaxed) != mine || crate::session::is_locked() {
                 return;
             }
-        };
-        let subs = [
-            "stats", "request", "runtime", "mcp", "jobs", "vram", "updates", "keys", "machine",
-            "chat", "revoked",
-        ]
-        .into_iter()
-        .filter_map(|name| es.subscribe(name).ok());
-        let mut all = futures::stream::select_all(subs);
-        while let Some(item) = all.next().await {
-            if STREAM_GEN.load(Ordering::Relaxed) != mine {
-                break;
-            }
-            let Ok((name, msg)) = item else {
-                // A transport hiccup reconnects itself. A locked session does
-                // not fix itself, so that one ends the stream instead.
-                if crate::session::is_locked() {
-                    break;
+            let opened = match run(set, mine).await {
+                End::Superseded => return,
+                End::Locked => {
+                    link.idle();
+                    return;
                 }
-                continue;
+                // The browser may hold a newer credential already (the Keys
+                // card's rotate signs in again at once), so it asks: still
+                // signed in, a fresh stream at once; else the gate goes up
+                // with the reason on the sign-in card.
+                End::Revoked(message) => {
+                    if crate::session::still_signed_in().await {
+                        attempt = 0;
+                        continue;
+                    }
+                    link.idle();
+                    crate::session::revoked(message);
+                    return;
+                }
+                End::Dropped { opened } => opened,
+                End::Closed { opened } => {
+                    link.down();
+                    // A closed stream does not say why. A 401 means the
+                    // cookie ended: that is the sign-in card, not a retry.
+                    if session_ended().await {
+                        link.idle();
+                        crate::session::lock();
+                        return;
+                    }
+                    opened
+                }
             };
-            let Some(text) = msg.data().as_string() else {
-                continue;
-            };
-            fn put<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
-                set: WriteSignal<Option<T>>,
-                text: &str,
-            ) {
-                match serde_json::from_str::<T>(text) {
-                    Ok(v) => set.set(Some(v)),
-                    Err(err) => leptos::logging::error!("SSE decode: {err}"),
-                }
+            link.down();
+            if opened {
+                attempt = 0;
             }
-            match name.as_str() {
-                "stats" => put(set.stats, &text),
-                "request" => put(set.request, &text),
-                "runtime" => put(set.runtime, &text),
-                "mcp" => put(set.mcp, &text),
-                "jobs" => put(set.jobs, &text),
-                "vram" => put(set.vram, &text),
-                "updates" => put(set.updates, &text),
-                "keys" => put(set.keys, &text),
-                "machine" => put(set.machine, &text),
-                "chat" => match serde_json::from_str::<ChatChanged>(&text) {
-                    Ok(c) => set.chat.post(c),
-                    Err(err) => leptos::logging::error!("SSE decode: {err}"),
-                },
-                // The stream's last frame (headless server design D58): the
-                // credential it was opened with ended. This stream ends here
-                // rather than letting the browser reconnect into a 401. The
-                // browser may hold a newer one already (the Keys card's
-                // rotate signs in again at once), so it asks: still signed
-                // in, a fresh stream; else the gate goes up with the reason
-                // on the sign-in card.
-                "revoked" => {
-                    let message = serde_json::from_str::<StreamRevoked>(&text)
-                        .map(|r| r.message)
-                        .unwrap_or_else(|err| {
-                            leptos::logging::error!("SSE decode: {err}");
-                            "this browser's sign-in ended; sign in again".to_string()
-                        });
-                    spawn_local(async move {
-                        if crate::session::still_signed_in().await {
-                            open_stream(set);
-                        } else {
-                            crate::session::revoked(message);
-                        }
-                    });
-                    break;
-                }
-                _ => {}
+            if wake::nap(conn::backoff_ms(attempt)).await {
+                attempt = 0;
+            } else {
+                attempt += 1;
             }
         }
-        drop(es);
     });
+}
+
+/// Whether `GET /api/session` says this browser is signed out. A failed
+/// read is not (a gateway that is down says nothing about the cookie).
+async fn session_ended() -> bool {
+    match crate::api::get::<lmgw_api_types::SessionView>("/api/session").await {
+        Ok(s) => !s.authenticated,
+        Err(crate::api::Error::Api(e)) => e.code == "session_required",
+        Err(_) => false,
+    }
+}
+
+/// What the stream's listeners post to the loop.
+enum Msg {
+    Open,
+    Error,
+    /// The once-a-second look at the stream: one closed from outside fires
+    /// no event, and one that hangs fires none either (`stall`).
+    Check,
+    Frame(&'static str, Option<String>),
+}
+
+/// An event name and its listener, held until the stream is let go.
+type Listener = (&'static str, Closure<dyn FnMut(web_sys::Event)>);
+
+/// One EventSource, until it ends; closed and let go on the way out.
+async fn run(set: Setters, mine: u64) -> End {
+    let link = set.link;
+    let Ok(es) = EventSource::new("/api/events") else {
+        leptos::logging::error!("SSE connect /api/events failed");
+        return End::Dropped { opened: false };
+    };
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
+    let mut held: Vec<Listener> = Vec::new();
+    let mut listen = |kind: &'static str, msg: fn(&web_sys::Event, &'static str) -> Msg| {
+        let tx = tx.clone();
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let _ = tx.unbounded_send(msg(&ev, kind));
+        });
+        let _ = es.add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref());
+        held.push((kind, cb));
+    };
+    listen("open", |_, _| Msg::Open);
+    listen("error", |_, _| Msg::Error);
+    for name in FRAMES {
+        listen(name, |ev, name| {
+            let data = ev
+                .dyn_ref::<web_sys::MessageEvent>()
+                .and_then(|m| m.data().as_string());
+            Msg::Frame(name, data)
+        });
+    }
+    let check = {
+        let tx = tx.clone();
+        set_interval_with_handle(
+            move || {
+                let _ = tx.unbounded_send(Msg::Check);
+            },
+            std::time::Duration::from_millis(stall::CHECK_MS),
+        )
+        .ok()
+    };
+    drop(tx);
+    let mut opened = false;
+    let mut silence = stall::Silence::new(js_sys::Date::now());
+    let end = loop {
+        let Some(msg) = rx.next().await else {
+            break End::Dropped { opened };
+        };
+        if STREAM_GEN.load(Ordering::Relaxed) != mine {
+            break End::Superseded;
+        }
+        let text = match msg {
+            Msg::Open => {
+                opened = true;
+                silence.heard(js_sys::Date::now());
+                link.up();
+                continue;
+            }
+            Msg::Error | Msg::Check => {
+                let state = es.ready_state();
+                if state == EventSource::OPEN && matches!(msg, Msg::Check) {
+                    if silence.stalled(js_sys::Date::now(), document().hidden()) {
+                        break End::Dropped { opened };
+                    }
+                    continue;
+                }
+                if state == EventSource::OPEN
+                    || (state == EventSource::CONNECTING && matches!(msg, Msg::Check))
+                {
+                    continue;
+                }
+                if crate::session::is_locked() {
+                    break End::Locked;
+                }
+                if state == EventSource::CONNECTING {
+                    break End::Dropped { opened };
+                }
+                break End::Closed { opened };
+            }
+            Msg::Frame(name, text) => {
+                link.frame();
+                opened = true;
+                silence.heard(js_sys::Date::now());
+                (name, text)
+            }
+        };
+        let (name, Some(text)) = text else {
+            continue;
+        };
+        fn put<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
+            set: WriteSignal<Option<T>>,
+            text: &str,
+        ) {
+            match serde_json::from_str::<T>(text) {
+                Ok(v) => set.set(Some(v)),
+                Err(err) => leptos::logging::error!("SSE decode: {err}"),
+            }
+        }
+        match name {
+            "stats" => put(set.stats, &text),
+            "request" => put(set.request, &text),
+            "runtime" => put(set.runtime, &text),
+            "mcp" => put(set.mcp, &text),
+            "jobs" => put(set.jobs, &text),
+            "vram" => put(set.vram, &text),
+            "updates" => put(set.updates, &text),
+            "keys" => put(set.keys, &text),
+            "machine" => put(set.machine, &text),
+            "chat" => match serde_json::from_str::<ChatChanged>(&text) {
+                Ok(c) => set.chat.post(c),
+                Err(err) => leptos::logging::error!("SSE decode: {err}"),
+            },
+            // The stream's last frame (headless server design D58): the
+            // credential it was opened with ended. This stream ends here
+            // rather than reconnecting into a 401.
+            "revoked" => {
+                let message = serde_json::from_str::<StreamRevoked>(&text)
+                    .map(|r| r.message)
+                    .unwrap_or_else(|err| {
+                        leptos::logging::error!("SSE decode: {err}");
+                        "this browser's sign-in ended; sign in again".to_string()
+                    });
+                break End::Revoked(message);
+            }
+            _ => {}
+        }
+    };
+    if let Some(check) = check {
+        check.clear();
+    }
+    es.close();
+    for (kind, cb) in held {
+        let _ = es.remove_event_listener_with_callback(kind, cb.as_ref().unchecked_ref());
+    }
+    end
 }

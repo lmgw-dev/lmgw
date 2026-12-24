@@ -174,6 +174,7 @@ pub const BUSY_CODE: &str = "login_busy";
 pub fn busy(count: usize) -> crate::principal::Refusal {
     crate::principal::Refusal {
         status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        field: None,
         code: BUSY_CODE,
         message: format!("{count} sign-ins are being checked right now; try again in a moment"),
     }

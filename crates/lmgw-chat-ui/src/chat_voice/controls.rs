@@ -25,17 +25,11 @@ use super::page::{use_page_voice, PageVoice};
 use super::read_aloud::{speaker_title, PlayState};
 use super::state::{blocker, problem_link, remote_note, under_block, Note, NoteKind};
 use super::{StageResolved, VoiceDraft};
+use lmgw_ui_kit::widgets::{Ico, Icon};
 
 /// A press held at least this long ends at its release; a shorter one is a
 /// click that toggles.
 const HOLD_MS: f64 = 350.0;
-
-const ICON_MIC: &str = "M8 1.8a2.2 2.2 0 0 1 2.2 2.2v4a2.2 2.2 0 0 1-4.4 0V4A2.2 2.2 0 0 1 8 1.8z M3.8 7.6a4.2 4.2 0 0 0 8.4 0 M8 11.8v2.4 M5.8 14.2h4.4";
-pub(super) const ICON_SPEAKER: &str =
-    "M2.5 6.2h2.4L8.3 3.4v9.2L4.9 9.8H2.5z M10.6 5.6a3.4 3.4 0 0 1 0 4.8 M12.4 3.8a6 6 0 0 1 0 8.4";
-const ICON_STOP: &str = "M4.5 4.5h7v7h-7z";
-const ICON_CLOUD: &str =
-    "M4.6 12.4h6.9a2.6 2.6 0 0 0 .3-5.2 3.6 3.6 0 0 0-6.9-1 2.9 2.9 0 0 0-.3 6.2z";
 
 /// The stage `stage` (`asr` or `tts`) of the open thread, with `f` (tracked).
 fn with_stage<T>(
@@ -66,25 +60,38 @@ pub(super) fn blocked(pv: PageVoice, stage: &'static str) -> Memo<bool> {
     })
 }
 
+/// Whether a model resolves for the open conversation's stage `stage`
+/// (`asr` or `tts`), tracked: false once its resolution says there is none,
+/// true while it is not known (no conversation open yet).
+pub(crate) fn speech_resolves(stage: &'static str) -> Signal<bool> {
+    let Some(pv) = use_page_voice().filter(|pv| pv.on) else {
+        return Signal::derive(|| false);
+    };
+    Signal::derive(move || with_stage(pv, stage, |s| s.alias.is_some()).unwrap_or(true))
+}
+
 /// The composer's voice group: the microphone, voice mode and the voice
-/// menu, one split control (review M3; voice mode joins it, §9.7.3).
+/// menu, one split control (review M3; voice mode joins it, §9.7.3). The
+/// microphone and voice mode wait until a speech-to-text model resolves for
+/// the conversation; the menu, where one is picked, is always there.
 #[component]
 pub(crate) fn VoiceControls(draft: VoiceDraft, on_saved: Callback<()>) -> impl IntoView {
     // A host without voice shows none of it.
     if !use_page_voice().is_some_and(|pv| pv.on) {
         return ().into_any();
     }
+    let hears = speech_resolves("asr");
     view! {
         <div class="voice-split" role="group" aria-label="Voice">
-            <MicButton/>
-            <VoiceModeButton/>
+            <Show when=move || hears.get()>
+                <MicButton/>
+                <VoiceModeButton/>
+            </Show>
             <menu::VoiceMenu draft=draft on_saved=on_saved/>
         </div>
     }
     .into_any()
 }
-
-const ICON_WAVE: &str = "M2 8h1.2 M4.6 5.6v4.8 M7 3.4v9.2 M9.4 5v6 M11.8 6.6v2.8 M14 8h-1";
 
 /// Voice mode (§9.1): the realtime panel in the composer's place. It says
 /// in one line why it cannot open now — a reply streams, the thread has no
@@ -100,7 +107,7 @@ fn VoiceModeButton() -> impl IntoView {
     let title = move || match reason.get() {
         Some(why) => format!("Voice mode — not available now: {why}"),
         None => "Voice mode: talk with this conversation. The panel takes the composer's place; \
-                 your replies and its answers are written into the thread as you speak."
+                 your replies and its answers are written into the conversation as you speak."
             .to_string(),
     };
     view! {
@@ -120,7 +127,7 @@ fn VoiceModeButton() -> impl IntoView {
             on:mousedown=|ev| ev.prevent_default()
             on:click=move |_| rt.enter()
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_WAVE></path></svg>
+            <Icon ico=Ico::Wave/>
         </button>
         <span class="sr-only" id="voice-mode-why">{move || reason.get().unwrap_or_default()}</span>
     }
@@ -263,12 +270,10 @@ fn MicButton() -> impl IntoView {
                 }
             }
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_MIC></path></svg>
+            <Icon ico=Ico::Mic/>
             // The speech-to-text is off this machine: recording sends the
             // audio there (review m6).
-            {move || remote.get().then(|| view! {
-                <svg class="mark-cloud" viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_CLOUD></path></svg>
-            })}
+            {move || remote.get().then(|| view! { <Icon ico=Ico::Cloud class="mark-cloud"/> })}
         </button>
         {(!secure).then(|| view! { <span class="sr-only" id="mic-why">{INSECURE}</span> })}
     }
@@ -375,8 +380,8 @@ pub(crate) fn SpeakerButton(
             on:click=click
         >
             {move || {
-                let path = if state.get() == Some(PlayState::Playing) { ICON_STOP } else { ICON_SPEAKER };
-                view! { <svg viewBox="0 0 16 16" aria-hidden="true"><path d=path></path></svg> }
+                let ico = if state.get() == Some(PlayState::Playing) { Ico::Stop } else { Ico::Speaker };
+                view! { <Icon ico=ico/> }
             }}
         </button>
         {move || resting.get().then(|| view! {

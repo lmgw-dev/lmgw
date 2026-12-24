@@ -8,6 +8,7 @@ use lmgw_api_types::decision_lab::QuestionSet;
 use lmgw_api_types::documents_lab::DocumentsLabSettings;
 use lmgw_api_types::image_lab::ImageGenForm;
 use lmgw_api_types::lab_store::{LabKind, LabPresetBody, LabPresetKind, LabPresetView};
+use lmgw_api_types::video_lab::VideoGenForm;
 
 use crate::store::LabPresetRow;
 
@@ -18,6 +19,7 @@ pub fn body_text(body: &LabPresetBody) -> Result<String, String> {
         LabPresetBody::ImagePrompt(f) => serde_json::to_string(f),
         LabPresetBody::AudioSettings(a) => serde_json::to_string(a),
         LabPresetBody::DocumentOptions(d) => serde_json::to_string(d),
+        LabPresetBody::VideoPrompt(f) => serde_json::to_string(f),
     }
     .map_err(|e| e.to_string())
 }
@@ -37,6 +39,9 @@ pub fn body_of(kind: &str, text: &str) -> Result<LabPresetBody, String> {
         Some(LabPresetKind::DocumentOptions) => serde_json::from_str::<DocumentsLabSettings>(text)
             .map(|d| LabPresetBody::DocumentOptions(Box::new(d)))
             .map_err(|e| format!("the stored document options do not read: {e}")),
+        Some(LabPresetKind::VideoPrompt) => serde_json::from_str::<VideoGenForm>(text)
+            .map(|f| LabPresetBody::VideoPrompt(Box::new(f)))
+            .map_err(|e| format!("the stored video prompt does not read: {e}")),
         None => Err(format!("'{kind}' is no preset kind this build knows")),
     }
 }

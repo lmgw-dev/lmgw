@@ -47,7 +47,7 @@ pub(super) async fn create(
         .unwrap_or(name)
         .trim();
     if bare.is_empty() {
-        return Err(bad_request("device name is required"));
+        return Err(Refusal::invalid("name", "A device name is needed"));
     }
     // It is said in close reasons, log lines and takeover messages (review
     // W2-23): printable text, and no `:`, which the name's own prefix uses.
@@ -55,28 +55,34 @@ pub(super) async fn create(
     // override or a zero-width joiner would make a close reason or a
     // takeover message read as something else.
     if bare.chars().any(|c| c == ':' || devices::is_invisible(c)) {
-        return Err(bad_request(
-            "a device name is printable text without ':' or invisible format characters — \
+        return Err(Refusal::invalid(
+            "name",
+            "A device name is printable text without ':' or invisible format characters — \
              e.g. 'desktop' or 'phone'",
         ));
     }
     let name = format!("{}{bare}", devices::NAME_PREFIX);
     let snap = st.snapshot();
     if let Some(k) = snap.api_keys.iter().find(|k| k.name == name) {
-        return Err(bad_request(if k.kind == ApiKeyKind::Device {
-            format!(
-                "a device named '{bare}' is already paired — pick another name, or give that \
+        return Err(Refusal::taken(
+            "name",
+            if k.kind == ApiKeyKind::Device {
+                format!(
+                    "A device named '{bare}' is already paired: pick another name, or give that \
                  one a new pairing token"
-            )
-        } else {
-            let holder = match k.kind {
-                ApiKeyKind::Owner => "an owner key",
-                ApiKeyKind::Agent => "an agent token",
-                ApiKeyKind::Internal => "an internal identity",
-                _ => "a client key",
-            };
-            format!("'{name}' is already the name of {holder} — pick another name for the device")
-        }));
+                )
+            } else {
+                let holder = match k.kind {
+                    ApiKeyKind::Owner => "an owner key",
+                    ApiKeyKind::Agent => "an agent key",
+                    ApiKeyKind::Internal => "an internal identity",
+                    _ => "a client key",
+                };
+                format!(
+                    "'{name}' is already the name of {holder} — pick another name for the device"
+                )
+            },
+        ));
     }
     let patch: KeyPatch = crate::ops::patch_from_args(Some(args.clone())).map_err(bad_request)?;
     let policy = crate::ops::policy_from_patch(&patch).map_err(bad_request)?;
@@ -161,7 +167,12 @@ pub(super) async fn token(
     let end_current = match args.get("end_current") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(bad_request("end_current is true or false")),
+        Some(_) => {
+            return Err(Refusal::invalid(
+                "end_current",
+                "Whether to end the current token is true or false",
+            ))
+        }
     };
     let patch: KeyPatch = crate::ops::patch_from_args(Some(args.clone())).map_err(bad_request)?;
     let local_only = local_only_arg(args)?;
@@ -191,7 +202,7 @@ pub(super) async fn token(
         .map_err(|e| bad_request(e.to_string()))?
         .ok_or_else(|| {
             bad_request(format!(
-                "device {} disappeared before it could get a new token — nothing was changed",
+                "Device {} disappeared before it could get a new token — nothing was changed",
                 key.id
             ))
         })?;
@@ -291,18 +302,26 @@ pub(super) async fn confirm(
     args: &Map<String, Value>,
 ) -> Result<dto::DeviceConfirmed, Refusal> {
     let bare = devices::short_name(&key.name).to_string();
-    let typed =
-        match args.get("confirm_code") {
-            Some(Value::String(c)) => c.as_str(),
-            None | Some(Value::Null) => return Err(bad_request(
-                "confirm_code is required: the code the device shows (e.g. 7F3A-91C2), compared \
-                 with the Keys list's pairing.confirm_code",
-            )),
-            Some(_) => return Err(bad_request("confirm_code is a string, e.g. \"7F3A-91C2\"")),
-        };
+    let typed = match args.get("confirm_code") {
+        Some(Value::String(c)) => c.as_str(),
+        None | Some(Value::Null) => {
+            return Err(Refusal::invalid(
+                "confirm_code",
+                "The confirmation code is needed: the code the device shows (e.g. 7F3A-91C2), \
+                 compared with the Keys list's pairing code",
+            ))
+        }
+        Some(_) => {
+            return Err(Refusal::invalid(
+                "confirm_code",
+                "The confirmation code is a string, e.g. \"7F3A-91C2\"",
+            ))
+        }
+    };
     let Some(code_) = lmgw_api_types::device_link::parse_confirm_code(typed) else {
-        return Err(bad_request(
-            "confirm_code is eight hex digits, as the device shows it (e.g. 7F3A-91C2)",
+        return Err(Refusal::invalid(
+            "confirm_code",
+            "The confirmation code is eight hex digits, as the device shows it (e.g. 7F3A-91C2)",
         ));
     };
     let (task_st, key_id, key_name, ask) = (st.clone(), key.id, key.name.clone(), code_.clone());
@@ -360,6 +379,7 @@ pub(super) async fn confirm(
         store::Confirmed::Mismatch => {
             return Err(Refusal {
                 status: axum::http::StatusCode::CONFLICT,
+                field: None,
                 code: code::CONFIRM_CODE_MISMATCH,
                 message: format!(
                     "{code_} is not the code of the key device '{bare}' enrolled: nothing was \
@@ -370,13 +390,13 @@ pub(super) async fn confirm(
         }
         store::Confirmed::NotEnrolled => {
             return Err(bad_request(format!(
-                "device '{bare}' has not enrolled a key yet: there is no code to confirm — open \
+                "Device '{bare}' has not enrolled a key yet: there is no code to confirm — open \
                  its pairing link on the device first"
             )))
         }
         store::Confirmed::Missing => {
             return Err(bad_request(format!(
-                "device {} disappeared before it could be confirmed — nothing was changed",
+                "Device {} disappeared before it could be confirmed — nothing was changed",
                 key.id
             )))
         }
@@ -422,6 +442,7 @@ pub(super) async fn ca_rotate(st: &SharedState) -> Result<dto::DeviceCaRotated, 
             .await
             .map_err(|e| Refusal {
                 status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                field: None,
                 code: code::DEVICES_CA_UNAVAILABLE,
                 message: format!("the device CA was not rotated: {e}"),
             })?;
@@ -429,7 +450,7 @@ pub(super) async fn ca_rotate(st: &SharedState) -> Result<dto::DeviceCaRotated, 
             .await
             .map_err(|e| {
                 bad_request(format!(
-                    "the device CA was rotated (fp {}), and the devices could not be reset: {e} \
+                    "The device CA was rotated (fp {}), and the devices could not be reset: {e} \
                      — they fail to verify lmgw already; rotate again or delete them",
                     new.fp()
                 ))
@@ -452,7 +473,7 @@ pub(super) async fn ca_rotate(st: &SharedState) -> Result<dto::DeviceCaRotated, 
         .map(|(_, n)| devices::short_name(n).to_string())
         .collect();
     tracing::warn!(
-        "the device CA was rotated by the owner: now {}; {} device(s) reset",
+        "The device CA was rotated by the owner: now {}; {} device(s) reset",
         new.facts().fp_short(),
         names.len()
     );
@@ -512,6 +533,7 @@ fn listening(st: &SharedState) -> Result<String, Refusal> {
     let status = st.devices.listener.status(st);
     let off = |message: String| Refusal {
         status: axum::http::StatusCode::CONFLICT,
+        field: None,
         code: code::DEVICE_LISTENER_OFF,
         message,
     };
@@ -544,7 +566,10 @@ fn local_only_arg(args: &Map<String, Value>) -> Result<Option<bool>, Refusal> {
     match args.get("local_only") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(_) => Err(bad_request("local_only is true or false")),
+        Some(_) => Err(Refusal::invalid(
+            "local_only",
+            "Whether the link is local only is true or false",
+        )),
     }
 }
 

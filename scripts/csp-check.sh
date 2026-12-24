@@ -72,7 +72,7 @@ TOKEN="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/gateway.log" | grep -o 'lmgw-owner-[0-
 
 ECHO=1 STREAM_DELAY=0.02 start mock python3 scripts/mock-openai.py "$MOCK_PORT"
 wait_http "http://127.0.0.1:$MOCK_PORT/v1/models"
-scripts/chat-actions-setup.sh "$TOKEN" "$GW" "$MOCK_PORT" >/dev/null
+scripts/chat-actions-setup.sh "$TOKEN" "$GW" "$MOCK_PORT" "$WORK/data" >/dev/null
 UP_ID="$(curl -sS "$GW/api/upstreams" -H "Authorization: Bearer $TOKEN" | python3 -c '
 import json,sys
 d=json.load(sys.stdin); d=d.get("upstreams",d) if isinstance(d,dict) else d

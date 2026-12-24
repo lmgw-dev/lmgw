@@ -65,9 +65,14 @@ pub(crate) struct Speech {
 /// with (`merge::DEFAULT_VOICE`). Never refuses: a built-in name is never
 /// `voice_not_found` — what the owner's settings name for it and the model
 /// lacks is `Missing`, said by an audio response (`voice_not_configured`,
-/// B2 review 4) — but kept fallible like the other resolutions.
-pub(crate) async fn initial(state: &SharedState) -> Result<Speech, GatewayError> {
-    let tts = tts::resolve_tts(state, None).await?;
+/// B2 review 4) — but kept fallible like the other resolutions. For the key
+/// named `key`, which a broken setting does not tell the name of a model
+/// outside its scope (`tts::resolve_tts`).
+pub(crate) async fn initial(
+    state: &SharedState,
+    key: Option<&str>,
+) -> Result<Speech, GatewayError> {
+    let tts = tts::resolve_tts(state, None, key).await?;
     let (facts, expressive) = match &tts.alias {
         // At the handshake: no session, and so no id, yet.
         Some(a) => gather(state, a, None).await,
@@ -257,7 +262,16 @@ async fn update(
     let mut next_speech = current.clone();
     if tts_changed {
         const PARAM: &str = "session.lmgw.tts_model";
-        let tts = tts::resolve_tts(state, tts_model(next))
+        // A name the client sent is the key's to use before it is resolved
+        // (`resolve::asked_alias`): outside the scope, one that exists, one
+        // of another task and an unknown one get the one refusal.
+        if let Some(name) = tts_model(next).map(str::trim).filter(|n| !n.is_empty()) {
+            policy::check(state, ctx, name, RequestClass::Audio)
+                .await
+                .map_err(|e| gateway(&e, PARAM))?;
+        }
+        let key = ctx.current_key_name(&state.snapshot());
+        let tts = tts::resolve_tts(state, tts_model(next), key.as_deref())
             .await
             .map_err(|e| gateway(&e, PARAM))?;
         if let Some(alias) = tts
@@ -267,7 +281,7 @@ async fn update(
         {
             policy::check(state, ctx, alias, RequestClass::Audio)
                 .await
-                .map_err(|e| gateway(&e, PARAM))?;
+                .map_err(|e| gateway(&policy::unnamed(e, policy::tts_chosen_by(&tts)), PARAM))?;
         }
         next_speech.tts = tts;
     }

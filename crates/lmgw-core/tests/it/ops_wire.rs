@@ -278,7 +278,7 @@ async fn the_server_list_and_the_status_read_back_for_every_kind_of_row() {
         .unwrap();
     }
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
     // Listing connects what can be connected, as the page's own reads do.
     let _ = state.mcp.list_tools(&state.snapshot()).await;
 

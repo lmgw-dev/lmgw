@@ -8,17 +8,17 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use lmgw_api_types::{RowSaved, UpstreamView};
+use lmgw_api_types::RowSaved;
 
 use super::form::{blank, UpForm};
+use super::groups::{catalog_href, prices_href, Groups, NewGroups};
 use super::hero::Hero;
 use super::llama_facts::LlamaGroup;
 use super::quota::QuotaGroup;
-use super::{Page, Sel, LLAMA_CPP, OPENAI, OPENAI_COMPATIBLE, PROTOCOLS};
+use super::tiles::Picks;
+use super::{Page, Sel, LLAMA_CPP};
 use crate::widgets::nav_split::{track_scroll, DetailHead, SaveKey};
-use crate::widgets::{
-    ActionRow, ComboRow, EntryRow, MenuItem, NumberRow, PrefGroup, SaveToast, SwitchRow, TextRow,
-};
+use crate::widgets::{ActionRow, Busy, LoadError, Loading, MenuItem, PrefGroup, SaveToast};
 
 #[component]
 pub(super) fn UpDetail(
@@ -31,9 +31,42 @@ pub(super) fn UpDetail(
     let toasts = page.toasts;
     let location = leptos_router::hooks::use_location();
     let row = Memo::new(move |_| id.and_then(|id| page.by_id(id)));
-    let form = UpForm::new(&row.get_untracked().unwrap_or_else(blank));
+    // What a create made: later saves update it, and the page moves to it.
+    let created = RwSignal::new(None::<i64>);
+    // The names the other upstreams have: a name is the gateway's key.
+    let taken = Signal::derive(move || {
+        let own = id.or(created.get());
+        page.list.with(|l| {
+            l.iter()
+                .flatten()
+                .filter(|u| Some(u.id) != own)
+                .map(|u| u.name.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    let form = UpForm::new(&row.get_untracked().unwrap_or_else(blank), taken);
+    // A new upstream starts from a provider tile.
+    let prefixes = Signal::derive(move || {
+        let own = id.or(created.get());
+        page.list.with(|l| {
+            l.iter()
+                .flatten()
+                .filter(|u| Some(u.id) != own && !u.expose_prefix.trim().is_empty())
+                .map(|u| u.expose_prefix.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    let picks = id.is_none().then(|| {
+        let read = Signal::derive(move || page.list.with(Option::is_some));
+        Picks::new(form, taken, prefixes, read)
+    });
     // A deep link reads the list first: the form shows once it has the row.
     let loaded = Memo::new(move |_| id.is_none() || row.with(Option::is_some));
+    // A deep link whose list read failed: the list's error stands in the
+    // detail, not a form.
+    let failed = Memo::new(move |_| {
+        id.is_some() && row.with(Option::is_none) && page.error.with(Option::is_some)
+    });
     // The row as the gateway has it now: unchanged values follow it.
     Effect::new(move |_| {
         if let Some(u) = row.get() {
@@ -43,19 +76,26 @@ pub(super) fn UpDetail(
     let dirty_count = form.dirty_count();
     let invalid = form.invalid();
     let here = id.map_or(Sel::New, Sel::Row);
+    // A new draft that holds only its tile's fill has nothing typed to lose.
+    let only_fill = picks.map(|p| p.only_fill());
     page.nav.guard().watch_in(
         "this upstream",
-        Signal::derive(move || dirty_count.get() > 0),
+        Signal::derive(move || dirty_count.get() > 0 && !only_fill.is_some_and(|f| f.get())),
         Signal::stored(here.path()),
     );
 
     let saving = RwSignal::new(false);
     let save_error = RwSignal::new(None::<String>);
-    // What a create made: later saves update it, and the page moves to it.
-    let created = RwSignal::new(None::<i64>);
+    // The field a refusal names: the pill's message goes to it.
+    let save_field = RwSignal::new(None::<String>);
     let on_save = Callback::new(move |()| {
         if saving.get_untracked() || invalid.get_untracked() > 0 || dirty_count.get_untracked() == 0
         {
+            return;
+        }
+        // A Base URL that does not read is said at the field, not sent.
+        if form.url_refused() {
+            crate::widgets::focus_selector_later(".mdetail-pane [data-field=\"base_url\"] input");
             return;
         }
         let target = id.or(created.get_untracked()).unwrap_or(0);
@@ -69,12 +109,13 @@ pub(super) fn UpDetail(
         };
         saving.set(true);
         save_error.set(None);
+        save_field.set(None);
         spawn_local(async move {
             let res = crate::api::post::<RowSaved, _>("/api/op/upstream_set_full", &body).await;
             let _ = saving.try_set(false);
             match res {
                 Ok(saved) => {
-                    toasts.ok(saved.message);
+                    toasts.ok_for("Saving the upstream", saved.message);
                     // The same note Test shows, as a warning of its own.
                     if let Some(note) = saved.note {
                         toasts.warn(note);
@@ -100,9 +141,8 @@ pub(super) fn UpDetail(
                     }
                 }
                 Err(e) => {
-                    let e = e.to_string();
-                    toasts.err(format!("Not saved: {e}"));
-                    let _ = save_error.try_set(Some(e));
+                    let _ = save_field.try_set(e.field().map(str::to_string));
+                    let _ = save_error.try_set(Some(e.to_string()));
                 }
             }
         });
@@ -118,11 +158,22 @@ pub(super) fn UpDetail(
             let q = super::list_query(&location.search.get_untracked());
             page.nav
                 .go_unasked(&format!("{}{q}", Sel::Row(new_id).path()), true);
+            crate::pages::collection::focus_first_field_after_move();
         }
     });
     let on_discard = Callback::new(move |()| {
         form.discard();
         save_error.set(None);
+        save_field.set(None);
+        if id.is_none() && created.get_untracked().is_none() {
+            // A new draft starts over: from the tiles, its required rows
+            // drawn afresh, not marked until they are left again.
+            if let Some(p) = picks {
+                p.reset();
+            }
+            page.new_form.update(|n| *n = n.wrapping_add(1));
+            crate::pages::collection::focus_first_field_after_move();
+        }
     });
     SaveKey::install(on_save);
 
@@ -138,7 +189,7 @@ pub(super) fn UpDetail(
                 page.set(if u.enabled { "disable" } else { "enable" }, id)
             })
             .title(if u.enabled {
-                "Stop routing to it; its aliases and catalog go quiet until it is enabled again"
+                "Stop routing to it; its aliases and catalog are not offered until it is enabled again"
             } else {
                 "Route to it again"
             }),
@@ -167,13 +218,20 @@ pub(super) fn UpDetail(
         v
     });
 
-    let title = Signal::derive(move || {
-        row.get()
-            .map(|u| u.name)
-            .or_else(|| Some(form.name.get()).filter(|n| !n.trim().is_empty()))
-            .unwrap_or_else(|| "New upstream".into())
+    // "New upstream" only on /upstreams/new: a deep link names its id while
+    // the list is read (the loading line under it says so), and after a
+    // failed read.
+    let title = Signal::derive(move || match (row.get(), id) {
+        (Some(u), _) => u.name,
+        (None, Some(id)) => format!("Upstream {id}"),
+        (None, None) => Some(form.name.get())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "New upstream".into()),
     });
     let sub = Signal::derive(move || {
+        if id.is_some() && row.with(Option::is_none) {
+            return String::new();
+        }
         let url = row
             .get()
             .map(|u| u.base_url)
@@ -184,6 +242,11 @@ pub(super) fn UpDetail(
             url
         }
     });
+    let test = Callback::new(move |()| {
+        if let Some(id) = id {
+            page.test(id, saved_name.get_untracked(), testing);
+        }
+    });
     let scrolled = RwSignal::new(false);
 
     view! {
@@ -192,13 +255,19 @@ pub(super) fn UpDetail(
             back=back
             title=title
             scrolled=scrolled
+            // Once there is something in it (not while the row is read,
+            // nor on a new one).
+            more=more
             actions=move || {
-                id.map(|id| {
+                // Shown once the row is read.
+                id.map(|_| {
                     view! {
+                        <Show when=move || row.with(Option::is_some)>
                         <button
                             type="button"
                             class="btn"
-                            disabled=move || testing.get()
+                            aria-disabled=Busy::new(testing).aria_disabled()
+                            aria-busy=Busy::new(testing).aria_busy()
                             title=move || {
                                 if dirty_count.get() > 0 {
                                     "Ask it for its model list with the saved settings (save first to test the edits): checks the URL, the key and the protocol"
@@ -206,14 +275,14 @@ pub(super) fn UpDetail(
                                     "Ask it for its model list: checks the URL, the key and the protocol"
                                 }
                             }
-                            on:click=move |_| page.test(id, saved_name.get_untracked(), testing)
+                            on:click=Busy::new(testing).press(move |_| test.run(()))
                         >
                             {move || if testing.get() { "Testing…" } else { "Test" }}
                         </button>
+                        </Show>
                     }
                 })
             }
-            more=more
         />
         <div
             class="detail-scroll mdetail-scroll"
@@ -221,8 +290,23 @@ pub(super) fn UpDetail(
             on:scroll=move |ev| track_scroll(&ev, scrolled)
         >
             <div class="detail-flow">
-                <Hero page=page name=title sub=sub row=row/>
-                <Show when=move || loaded.get() fallback=|| view! { <div class="mdetail-empty">"Loading…"</div> }>
+                <Hero page=page name=title sub=sub row=row testing=testing test=test/>
+                <LoadError
+                    what="the upstream list"
+                    error=Signal::derive(move || failed.get().then(|| page.error.get()).flatten())
+                    retry=Callback::new(move |()| page.retry())
+                    class="up-load"
+                />
+                <Show
+                    when=move || loaded.get()
+                    fallback=move || {
+                        view! {
+                            <Show when=move || !failed.get()>
+                                <Loading what="the upstream list" retry=Callback::new(move |()| page.retry())/>
+                            </Show>
+                        }
+                    }
+                >
                     // Remembered out of quota (openai egress design §14.6).
                     {move || {
                         row.get()
@@ -244,7 +328,10 @@ pub(super) fn UpDetail(
                             row.get().map(|u| u.llama_facts).unwrap_or_default()
                         })/>
                     </Show>
-                    <Groups page=page form=form row=row/>
+                    {match picks {
+                        Some(picks) => view! { <NewGroups page=page form=form row=row picks=picks/> }.into_any(),
+                        None => view! { <Groups page=page form=form row=row/> }.into_any(),
+                    }}
                     {id.map(|_| {
                         view! {
                             <PrefGroup>
@@ -269,225 +356,17 @@ pub(super) fn UpDetail(
             invalid=invalid
             saving=saving
             error=save_error
+            error_field=Signal::derive(move || save_field.get())
             on_save=on_save
             on_discard=on_discard
             save_label=move || if id.is_none() && created.get().is_none() { "Add upstream" } else { "Save" }
-        />
-    }
-}
-
-fn catalog_href(name: &str) -> String {
-    format!(
-        "/models/catalog?upstream={}",
-        String::from(js_sys::encode_uri_component(name))
-    )
-}
-
-fn prices_href(name: &str) -> String {
-    format!(
-        "/usage/prices?q={}",
-        String::from(js_sys::encode_uri_component(name))
-    )
-}
-
-/// The form's groups.
-#[component]
-fn Groups(page: Page, form: UpForm, row: Memo<Option<UpstreamView>>) -> impl IntoView {
-    let protocol_opts = Signal::derive(|| {
-        PROTOCOLS
-            .iter()
-            .map(|(v, l)| (v.to_string(), l.to_string()))
-            .collect::<Vec<_>>()
-    });
-    let protocol = form.protocol;
-    // llama-server is a kind of the Anthropic protocol only: llama.cpp's own
-    // server is the llama_cpp protocol (llama egress design §5). An external
-    // audio.cpp server is OpenAI-compatible (openai egress design §1.5).
-    let kind_opts = Signal::derive(move || {
-        let anthropic = protocol.with(|p| p == "anthropic");
-        let compatible = protocol.with(|p| p == OPENAI_COMPATIBLE);
-        [
-            ("generic", "Generic"),
-            ("llama_server", "llama-server"),
-            ("audio_cpp", "audio.cpp"),
-        ]
-        .into_iter()
-        .filter(|(v, _)| anthropic || *v != "llama_server")
-        .filter(|(v, _)| compatible || *v != "audio_cpp")
-        .map(|(v, l)| (v.to_string(), l.to_string()))
-        .collect::<Vec<_>>()
-    });
-    let llama_cpp = move || protocol.with(|p| p == LLAMA_CPP);
-    let platform = move || protocol.with(|p| p == OPENAI);
-    let compatible = move || protocol.with(|p| p == OPENAI_COMPATIBLE);
-    let has_key = move || row.with(|r| r.as_ref().is_some_and(|u| u.has_api_key));
-    let key_dirty = form.is_dirty("api_key");
-    let saved_catalog = move || {
-        row.with(|r| {
-            r.as_ref()
-                .filter(|u| u.expose_all)
-                .map(|u| catalog_href(&u.name))
-        })
-    };
-    view! {
-        <PrefGroup title="Connection">
-            <SwitchRow
-                title="Enabled"
-                sub="Requests are routed to it; off, its aliases and catalog go quiet"
-                value=form.enabled
-                dirty=form.is_dirty("enabled")
-            />
-            <EntryRow title="Name" value=form.name dirty=form.is_dirty("name")/>
-            <ComboRow
-                title="Protocol"
-                sub=move || {
-                    match protocol.get().as_str() {
-                        LLAMA_CPP => "llama.cpp's own server: llama-server or ik_llama.cpp",
-                        OPENAI => "The OpenAI platform, api.openai.com",
-                        OPENAI_COMPATIBLE => "Any other provider with OpenAI's API shape",
-                        _ => "",
-                    }
-                }
-                value=form.protocol
-                options=protocol_opts
-                dirty=form.is_dirty("protocol")
-            />
-            // llama_cpp is always a llama-server and openai always generic: no
-            // kind to pick.
-            <Show when=move || !llama_cpp() && !platform()>
-                <ComboRow
-                    title="Kind"
-                    sub="What answers at the URL, when it is a server lmgw knows"
-                    value=form.kind
-                    options=kind_opts
-                    dirty=form.is_dirty("kind")
-                />
-            </Show>
-            <EntryRow
-                title="Base URL"
-                value=form.base_url
-                mono=true
-                wide=true
-                placeholder="https://api.example/v1"
-                dirty=form.is_dirty("base_url")
-            />
-        </PrefGroup>
-        <PrefGroup title="Authentication">
-            <div class="prow entry" class:dirty=move || key_dirty.get()>
-                <div class="prow-text">
-                    <span class="prow-title">"API key"</span>
-                    <span class="prow-sub">
-                        {move || {
-                            if has_key() {
-                                "Stored: empty keeps it, a key typed here replaces it"
-                            } else {
-                                "None stored"
-                            }
-                        }}
-                    </span>
-                </div>
-                <div class="prow-end">
-                    <input
-                        class="prow-entry mono"
-                        type="password"
-                        autocomplete="off"
-                        spellcheck="false"
-                        aria-label="API key"
-                        placeholder=move || if has_key() { "(unchanged)" } else { "" }
-                        prop:value=move || form.api_key.get()
-                        on:input=move |ev| form.api_key.set(event_target_value(&ev))
-                    />
-                </div>
-            </div>
-            <TextRow
-                mono=true
-                title="Extra headers"
-                sub="Name: Value per line; stored values show as <set>"
-                value=form.headers
-                dirty=form.is_dirty("headers")
-                error=Signal::derive(move || form.headers_error.get())
-            />
-        </PrefGroup>
-        <PrefGroup title="Limits">
-            <NumberRow
-                title="Timeout"
-                sub="How long lmgw waits for an answer to start, and, once a streamed answer has begun, how long it may go silent before lmgw ends it with an error. 0 = no limit."
-                value=form.timeout
-                unit="ms"
-                dirty=form.is_dirty("timeout")
-                error=Signal::derive(move || form.timeout_error.get())
-            />
-        </PrefGroup>
-        <PrefGroup title="Catalog">
-            <SwitchRow
-                title="Expose the whole catalog"
-                sub="Passthrough: every model it lists can be requested as prefix/model, without an alias"
-                value=form.expose_all
-                dirty=form.is_dirty("expose_all")
-            />
-            <EntryRow
-                title="Passthrough prefix"
-                sub="Empty requests its models by their own ids"
-                value=form.expose_prefix
-                mono=true
-                dirty=form.is_dirty("expose_prefix")
-            />
-            // OpenRouter lists its non-text models (decisions, embeddings,
-            // speech, images…) only when asked; Gemini's OpenAI-compatible
-            // endpoint refuses the question (decision-models design §6.2).
-            <Show when=compatible>
-                <SwitchRow
-                    title="List every output modality"
-                    sub="Asks GET …/models?output_modalities=all; off for an endpoint that refuses it, such as Gemini's OpenAI-compatible one"
-                    value=form.catalog_all_modalities
-                    dirty=form.is_dirty("catalog_all_modalities")
-                />
-                <SwitchRow
-                    title="Native /v1/responses"
-                    sub="Forwards /v1/responses to it as it is, instead of answering it from /v1/chat/completions"
-                    value=form.supports_responses
-                    dirty=form.is_dirty("supports_responses")
-                />
-            </Show>
-            <Show when=platform>
-                <ActionRow
-                    title="Native /v1/responses"
-                    sub="Always on the OpenAI platform. Requests with MCP tools lmgw serves, or continuing a response lmgw stored, stay in lmgw's own loop."
-                />
-            </Show>
-            {move || {
-                saved_catalog()
-                    .map(|href| {
-                        view! {
-                            <ActionRow
-                                title="Open its catalog"
-                                sub="Every model it exposes, in Models → Upstream catalogs"
-                                chevron=true
-                                on_click=Callback::new(move |()| {
-                                    page.nav.go(&href, false);
-                                })
-                            />
-                        }
-                    })
-            }}
-        </PrefGroup>
-        {move || {
-            row.get()
-                .map(|u| {
-                    let href = prices_href(&u.name);
-                    view! {
-                        <PrefGroup title="Pricing">
-                            <ActionRow
-                                title="Prices"
-                                sub="What each unit of its models costs: the prices its catalog advertises, and the rows set by hand (Usage → Prices)"
-                                chevron=true
-                                on_click=Callback::new(move |()| {
-                                    page.nav.go(&href, false);
-                                })
-                            />
-                        </PrefGroup>
-                    }
+            reason={
+                let missing = form.missing();
+                Signal::derive(move || match picks {
+                    Some(p) if p.picked.with(Option::is_none) => "Pick a provider".to_string(),
+                    _ => missing.get(),
                 })
-        }}
+            }
+        />
     }
 }

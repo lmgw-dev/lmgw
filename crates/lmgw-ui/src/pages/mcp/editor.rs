@@ -18,8 +18,8 @@ use super::{Page, Sel};
 use crate::fmt::count_of;
 use crate::widgets::nav_split::{track_scroll, DetailHead, SaveKey};
 use crate::widgets::{
-    ActionRow, ComboRow, EntryRow, Ico, Icon, MenuItem, ModelPicker, NumberRow, PrefGroup,
-    SaveToast, StateChip, SwitchRow, TextRow,
+    ActionRow, Busy, ComboRow, EntryRow, Ico, Icon, LoadError, Loading, MenuItem, ModelPicker,
+    NumberRow, PrefGroup, SaveToast, Spin, StateChip, SwitchRow, TextRow,
 };
 
 #[component]
@@ -35,6 +35,11 @@ pub(super) fn ServerDetail(
     let row = Memo::new(move |_| id.and_then(|id| page.servers.by_id(id)));
     let form = McpForm::new(&row.get_untracked().unwrap_or_else(blank));
     let loaded = Memo::new(move |_| id.is_none() || row.with(Option::is_some));
+    // A deep link whose list read failed: the list's error stands in the
+    // detail, not a form.
+    let failed = Memo::new(move |_| {
+        id.is_some() && row.with(Option::is_none) && page.servers.error.with(Option::is_some)
+    });
     Effect::new(move |_| {
         if let Some(s) = row.get() {
             form.merge(&s);
@@ -51,10 +56,17 @@ pub(super) fn ServerDetail(
 
     let saving = RwSignal::new(false);
     let save_error = RwSignal::new(None::<String>);
+    // The field a refusal names: the pill's message goes to it.
+    let save_field = RwSignal::new(None::<String>);
     let created = RwSignal::new(None::<i64>);
     let on_save = Callback::new(move |()| {
         if saving.get_untracked() || invalid.get_untracked() > 0 || dirty_count.get_untracked() == 0
         {
+            return;
+        }
+        // A URL that does not read is said at the field, not sent.
+        if form.url_refused() {
+            crate::widgets::focus_selector_later(".mdetail-pane [data-field=\"url\"] input");
             return;
         }
         let target = id.or(created.get_untracked()).unwrap_or(0);
@@ -68,12 +80,13 @@ pub(super) fn ServerDetail(
         };
         saving.set(true);
         save_error.set(None);
+        save_field.set(None);
         spawn_local(async move {
             let res = crate::api::post::<McpServerSaved, _>("/api/op/mcp_server_set", &body).await;
             let _ = saving.try_set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Saving the server", v.message);
                     page.reload();
                     if form.dirty.try_get_untracked().is_none() {
                         return;
@@ -84,9 +97,8 @@ pub(super) fn ServerDetail(
                     }
                 }
                 Err(e) => {
-                    let e = e.to_string();
-                    toasts.err(format!("Not saved: {e}"));
-                    let _ = save_error.try_set(Some(e));
+                    let _ = save_field.try_set(e.field().map(str::to_string));
+                    let _ = save_error.try_set(Some(e.to_string()));
                 }
             }
         });
@@ -101,11 +113,19 @@ pub(super) fn ServerDetail(
             let q = super::kept_query(&location.search.get_untracked());
             page.nav
                 .go_unasked(&format!("{}{q}", Sel::Server(new_id).path()), true);
+            crate::pages::collection::focus_first_field_after_move();
         }
     });
     let on_discard = Callback::new(move |()| {
         form.discard();
         save_error.set(None);
+        save_field.set(None);
+        if id.is_none() && created.get_untracked().is_none() {
+            // A new draft starts over: its required rows are drawn afresh,
+            // not marked until they are left again.
+            page.new_form.update(|n| *n = n.wrapping_add(1));
+            crate::pages::collection::focus_first_field_after_move();
+        }
     });
     SaveKey::install(on_save);
 
@@ -118,7 +138,7 @@ pub(super) fn ServerDetail(
         let whole = StoredValue::new(s);
         vec![
             MenuItem::new(if enabled { "Disable" } else { "Enable" }, move || {
-                page.op(if enabled { "disable" } else { "enable" }, id, None, None)
+                page.op(if enabled { "disable" } else { "enable" }, id, None)
             })
             .title(if enabled {
                 "Disconnect it and stop offering its tools; the configuration stays"
@@ -132,13 +152,20 @@ pub(super) fn ServerDetail(
             .title("Remove it from the gateway; its tools leave /mcp"),
         ]
     });
-    let title = Signal::derive(move || {
-        row.get()
-            .map(|s| s.name)
-            .or_else(|| Some(form.text("name").get()).filter(|n| !n.trim().is_empty()))
-            .unwrap_or_else(|| "New MCP server".into())
+    // "New MCP server" only on /mcp-servers/new: a deep link names its id
+    // while the list is read (the loading line under it says so), and after
+    // a failed read.
+    let title = Signal::derive(move || match (row.get(), id) {
+        (Some(s), _) => s.name,
+        (None, Some(id)) => format!("MCP server {id}"),
+        (None, None) => Some(form.text("name").get())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "New MCP server".into()),
     });
     let sub = Signal::derive(move || {
+        if id.is_some() && row.with(Option::is_none) {
+            return String::new();
+        }
         row.get()
             .map(|s| endpoint(&s))
             .filter(|e| !e.is_empty())
@@ -152,13 +179,19 @@ pub(super) fn ServerDetail(
             back=back
             title=title
             scrolled=scrolled
+            // Once there is something in it (not while the row is read,
+            // nor on a new one).
+            more=more
             actions=move || {
+                // Shown once the row is read.
                 id.map(|id| {
                     view! {
+                        <Show when=move || row.with(Option::is_some)>
                         <button
                             type="button"
                             class="btn"
-                            disabled=move || testing.get()
+                            aria-disabled=Busy::new(testing).aria_disabled()
+                            aria-busy=Busy::new(testing).aria_busy()
                             title=move || {
                                 if dirty_count.get() > 0 {
                                     "Connect now with the saved settings (save first to test the edits) and list its tools"
@@ -166,14 +199,14 @@ pub(super) fn ServerDetail(
                                     "Connect now and list its tools"
                                 }
                             }
-                            on:click=move |_| page.op("test", id, Some(testing), None)
+                            on:click=Busy::new(testing).press(move |_| page.op("test", id, Some(testing)))
                         >
                             {move || if testing.get() { "Testing…" } else { "Test" }}
                         </button>
+                        </Show>
                     }
                 })
             }
-            more=more
         />
         <div
             class="detail-scroll mdetail-scroll"
@@ -182,7 +215,22 @@ pub(super) fn ServerDetail(
         >
             <div class="detail-flow mcp-flow">
                 <Hero page=page title=title sub=sub row=row/>
-                <Show when=move || loaded.get() fallback=|| view! { <div class="mdetail-empty">"Loading…"</div> }>
+                <LoadError
+                    what="the MCP server list"
+                    error=Signal::derive(move || failed.get().then(|| page.servers.error.get()).flatten())
+                    retry=Callback::new(move |()| page.reload())
+                    class="mcp-load"
+                />
+                <Show
+                    when=move || loaded.get()
+                    fallback=move || {
+                        view! {
+                            <Show when=move || !failed.get()>
+                                <Loading what="the MCP server list" retry=Callback::new(move |()| page.reload())/>
+                            </Show>
+                        }
+                    }
+                >
                     {move || {
                         row.get()
                             .and_then(|s| {
@@ -210,7 +258,11 @@ pub(super) fn ServerDetail(
                                 }
                             })
                     }}
-                    <Groups form=form device=row.get_untracked().is_some_and(|s| s.transport == "device")/>
+                    <Groups
+                        form=form
+                        device=row.get_untracked().is_some_and(|s| s.transport == "device")
+                        fresh=page.new_form
+                    />
                     {id.map(|id| {
                         view! {
                             <Inventory inv=page.inv filter=page.filter only=Band::Source(String::new(), Some(id))/>
@@ -240,6 +292,7 @@ pub(super) fn ServerDetail(
             invalid=invalid
             saving=saving
             error=save_error
+            error_field=Signal::derive(move || save_field.get())
             on_save=on_save
             on_discard=on_discard
             save_label=move || if id.is_none() && created.get().is_none() { "Add server" } else { "Save" }
@@ -274,7 +327,7 @@ fn Hero(
                 {(s.open_tasks > 0).then(|| view! {
                     <span
                         class="chip info open-tasks"
-                        title="MCP tasks this server runs for Chat threads now (no cap): each thread lists \
+                        title="MCP tasks this server runs for Chat conversations now (no cap): each conversation lists \
                                its own above the composer, with Cancel. A server with open tasks is never \
                                stopped for being idle. Counted when the list is read; a job that starts or \
                                ends reads it again."
@@ -298,7 +351,7 @@ fn Hero(
                 <Icon ico=Ico::Wrench/>
             </div>
             <div class="hero-text">
-                <h1>{move || title.get()}</h1>
+                <h2>{move || title.get()}</h2>
                 <div
                     class=move || {
                         if sub.with(|s| s == "Not saved yet" || s.starts_with("device '")) { "sub" } else { "sub mono-sub" }
@@ -314,7 +367,13 @@ fn Hero(
 /// The form's groups. A device row's transport is its host link, and only
 /// shown.
 #[component]
-fn Groups(form: McpForm, device: bool) -> impl IntoView {
+fn Groups(
+    form: McpForm,
+    device: bool,
+    /// Bumped when a new draft is discarded: its required rows are drawn
+    /// afresh.
+    fresh: RwSignal<u32>,
+) -> impl IntoView {
     let transport = form.text("transport");
     let transport_opts = Signal::derive(move || {
         let all: &[(&str, &str)] = if device {
@@ -341,8 +400,17 @@ fn Groups(form: McpForm, device: bool) -> impl IntoView {
                 value=form.enabled
                 dirty=d("enabled")
             />
-            <EntryRow title="Name" value=t("name") dirty=d("name")/>
-            <ComboRow title="Transport" value=transport options=transport_opts dirty=d("transport")/>
+            {move || {
+                fresh.track();
+                view! { <EntryRow title="Name" value=t("name") dirty=d("name") required=true field="name"/> }
+            }}
+            <ComboRow
+                title="Transport"
+                value=transport
+                options=transport_opts
+                dirty=d("transport")
+                field="transport"
+            />
         </PrefGroup>
         <Show when=stdio>
             <PrefGroup
@@ -388,16 +456,27 @@ fn Groups(form: McpForm, device: bool) -> impl IntoView {
                 />
             </PrefGroup>
         </Show>
-        <Show when=move || !stdio()>
+        // A device's own host link has no URL or headers to type.
+        <Show when=move || !stdio() && !device>
             <PrefGroup title="Connection">
-                <EntryRow
-                    title="URL"
-                    value=t("url")
-                    mono=true
-                    wide=true
-                    placeholder="https://mcp.example/mcp"
-                    dirty=d("url")
-                />
+                <div class="prow-wrap" on:focusout=move |_| form.url_left()>
+                    {move || {
+                        fresh.track();
+                        view! {
+                            <EntryRow
+                                title="URL"
+                                value=t("url")
+                                mono=true
+                                wide=true
+                                placeholder="https://mcp.example/mcp"
+                                dirty=d("url")
+                                required=true
+                                field="url"
+                                error=Signal::derive(move || form.url_error.get())
+                            />
+                        }
+                    }}
+                </div>
                 <TextRow
                     mono=true
                     title="Headers"
@@ -414,12 +493,14 @@ fn Groups(form: McpForm, device: bool) -> impl IntoView {
                 value=t("prefix")
                 mono=true
                 dirty=d("prefix")
+                field="tool_prefix"
             />
             <NumberRow
                 title="Timeout"
                 sub="How long one call may take"
                 value=t("timeout")
-                unit="ms"
+                spin=Spin { min: Some(0.0), ..Spin::default() }
+                unit="s"
                 dirty=d("timeout")
                 error=Signal::derive(move || form.timeout_error.get())
             />
@@ -427,6 +508,7 @@ fn Groups(form: McpForm, device: bool) -> impl IntoView {
                 title="Stop when idle"
                 sub="After this long without a call; 0 = never"
                 value=t("idle")
+                spin=Spin { min: Some(0.0), ..Spin::default() }
                 unit="s"
                 dirty=d("idle")
                 error=Signal::derive(move || form.idle_error.get())

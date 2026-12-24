@@ -107,16 +107,23 @@ pub enum RouteCheck {
     /// cloud route only when its catalog does not rule it out
     /// ([`crate::proxy::image_route_guard`]).
     Image(&'static str),
+    /// A video generation (video-generation design §3): a local image row
+    /// whose `modes` name `vid_gen`, and nothing else — no lmgw route posts
+    /// a video request to a cloud upstream
+    /// ([`crate::proxy::video_route_guard`]).
+    Video,
 }
 
 impl RouteCheck {
     /// Whether an exhausted upstream quota hands this request to the
-    /// fallback (openai egress design §14.4): chat and Responses requests —
-    /// the generation endpoints and the in-process chat callers — only yet.
-    /// Embeddings, audio, images and legacy completions keep the quota
-    /// error.
+    /// fallback (openai egress design §14.4): every request that runs the
+    /// model — chat, Responses, legacy completions, embeddings, rerank,
+    /// System One, audio and images. A token count and a voice list run
+    /// nothing a quota stops, so they stay on the model asked for (an
+    /// unreachable upstream still hands them on where their site sends
+    /// through [`crate::proxy::hand_on`]).
     pub fn quota_falls_back(self) -> bool {
-        matches!(self, Self::None | Self::Text(_))
+        !matches!(self, Self::Count(_) | Self::AudioVoices)
     }
 }
 
@@ -225,6 +232,7 @@ impl RouteCheck {
             Self::Image(endpoint) => {
                 Ok(crate::proxy::image_route_guard(state, snap, route, alias, endpoint).await?)
             }
+            Self::Video => Ok(crate::proxy::video_route_guard(snap, route, alias)?),
             // A refusal about a local aux row names it, as the aux section
             // guards' do; one about any other route does not.
             Self::Decision => crate::proxy::decision_route_guard(state, snap, route, alias)
@@ -1052,10 +1060,7 @@ pub(super) async fn admit_route(
             .await;
             match admission {
                 Ok(crate::vram::Admission::External(_)) => {
-                    let walk = Walk {
-                        check,
-                        origin: Origin::Owner,
-                    };
+                    let walk = Walk::new(check, Origin::Owner);
                     let mut chain = headers.chain().clone();
                     chain.leave(&alias, fb.from.clone());
                     let mut reason = FallbackReason::ExternalVram;
@@ -1209,7 +1214,7 @@ pub(super) async fn held(
     let key = HopKey::Local(target.class, target.model_id.clone());
     let mut tried = chain.clone();
     tried.leave(alias, key.clone());
-    let walk = Walk { check, origin };
+    let walk = Walk::new(check, origin);
     match chain::fall_back(
         state,
         walk,

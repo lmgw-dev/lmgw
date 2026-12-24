@@ -14,7 +14,7 @@ use super::tokens_short;
 use crate::fmt::grouped;
 use crate::widgets::CopyBtn;
 
-/// "512 · 2k · 8k · 32k · 128k · 256k".
+/// "512 · 2K · 8K · 32K · 128K · 256K".
 fn lengths(v: &[u64]) -> String {
     v.iter()
         .map(|x| tokens_short(*x))
@@ -265,9 +265,7 @@ pub fn Confirmation(plan: BenchPlan) -> impl IntoView {
             </div>
             <div class="notice warn">
                 <b>"While it runs, the GPU is the benchmark's"</b>
-                "Local models of every class are unavailable until the run ends or is canceled: a request for one is answered by its fallback where one is set, and refused with 503 "
-                <code>"gpu_benchmark"</code>
-                " otherwise. The stopped models are not started again afterwards; each loads on its next request."
+                "Local models of every class are unavailable until the run ends or is cancelled: a request for one is answered by its fallback where one is set, and otherwise refused while the benchmark runs. The stopped models are not started again afterwards; each loads on its next request."
             </div>
         </div>
     }
@@ -314,7 +312,7 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(
             l[0],
-            ("prefill", "512 · 2k · 256k tokens of prompt".to_string())
+            ("prefill", "512 · 2K · 256K tokens of prompt".to_string())
         );
         assert!(l[1].1.contains("two slots"));
         let mut two = plan.clone();
@@ -326,7 +324,7 @@ mod tests {
         let l = point_lines(&two, &[Phase::Mixed]);
         assert_eq!(
             l[0].1,
-            "3 decoding streams, then a prompt of 8k tokens arrives"
+            "3 decoding streams, then a prompt of 8K tokens arrives"
         );
     }
 

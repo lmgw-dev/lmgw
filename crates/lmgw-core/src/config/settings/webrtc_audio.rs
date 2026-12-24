@@ -87,7 +87,7 @@ impl WebRtcAudioSettings {
     pub fn set_reorder_ms(&mut self, v: u32) -> Result<(), String> {
         if v > WEBRTC_REORDER_MAX_MS {
             return Err(format!(
-                "realtime.webrtc_reorder_ms is from 0 (no wait) to {WEBRTC_REORDER_MAX_MS}: \
+                "The reorder wait is from 0 (no wait) to {WEBRTC_REORDER_MAX_MS} ms: \
                  {REORDER_WHY}; got {v}"
             ));
         }
@@ -100,8 +100,8 @@ impl WebRtcAudioSettings {
     pub fn set_output_kbps(&mut self, v: u32) -> Result<(), String> {
         if !(WEBRTC_OUTPUT_KBPS_MIN..=WEBRTC_OUTPUT_KBPS_MAX).contains(&v) {
             return Err(format!(
-                "realtime.webrtc_output_kbps is from {WEBRTC_OUTPUT_KBPS_MIN} to \
-                 {WEBRTC_OUTPUT_KBPS_MAX}: {KBPS_WHY}; got {v}"
+                "The output bitrate is from {WEBRTC_OUTPUT_KBPS_MIN} to \
+                 {WEBRTC_OUTPUT_KBPS_MAX} kbps: {KBPS_WHY}; got {v}"
             ));
         }
         self.webrtc_output_kbps = v;
@@ -153,17 +153,14 @@ mod tests {
         w.set_reorder_ms(0).unwrap();
         w.set_reorder_ms(WEBRTC_REORDER_MAX_MS).unwrap();
         let e = w.set_reorder_ms(WEBRTC_REORDER_MAX_MS + 1).unwrap_err();
-        assert!(
-            e.contains("realtime.webrtc_reorder_ms") && e.contains("40951"),
-            "{e}"
-        );
+        assert!(e.contains("The reorder wait") && e.contains("40951"), "{e}");
         assert_eq!(w.webrtc_reorder_ms, WEBRTC_REORDER_MAX_MS, "kept");
         for ok in [6, 32, 510] {
             w.set_output_kbps(ok).unwrap();
         }
         for bad in [0, 5, 511] {
             let e = w.set_output_kbps(bad).unwrap_err();
-            assert!(e.contains("realtime.webrtc_output_kbps"), "{e}");
+            assert!(e.contains("The output bitrate"), "{e}");
         }
     }
 

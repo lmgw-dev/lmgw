@@ -321,6 +321,7 @@ pub fn throttled(wait: Duration, held: Held) -> crate::principal::Refusal {
     };
     crate::principal::Refusal {
         status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+        field: None,
         code: "login_throttled",
         message: format!(
             "too many failed sign-ins for {what}; try again in {secs} s (the wait doubles after \

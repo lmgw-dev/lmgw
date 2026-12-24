@@ -597,14 +597,19 @@ async fn a_hub_plan_for_chat_of_an_embedder_is_the_disk_plan_in_the_chat_dir() {
     assert_eq!(from_hub["class"], "aux", "{from_hub}");
     assert_eq!(from_hub["target"], "chat", "{from_hub}");
     assert_eq!(from_hub["apply_ready"], false, "{from_hub}");
+    // Where it is, for a person; the call that moves it, for an agent.
     let warnings = from_hub["warnings"].to_string();
     assert!(
-        warnings.contains("found in the chat models dir")
-            && warnings.contains(&format!(
-                "lmgw__hf_add repo={REPO} file={} target=aux",
-                plan_pin::EMBED
-            )),
+        warnings.contains("it is in the chat models dir"),
         "{warnings}"
+    );
+    let next = from_hub["next_step"].as_str().unwrap();
+    assert!(
+        next.contains(&format!(
+            "lmgw__hf_add repo={REPO} file={} target=aux",
+            plan_pin::EMBED
+        )),
+        "{next}"
     );
     // Without a target it is the header's class, the aux dir, ready.
     let own = modelinfo::local_model_plan_of(&state, None, Some(REPO), Some(plan_pin::EMBED), None)

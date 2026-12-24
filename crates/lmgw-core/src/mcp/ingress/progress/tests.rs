@@ -5,6 +5,7 @@ fn step(pass: u32, step: u32, total: u32) -> MediaProgress {
     MediaProgress::Generating {
         model: "image/z".into(),
         steps: Some(Steps { pass, step, total }),
+        stage: None,
         preview: None,
         cancel: CancelKind::Restart,
     }

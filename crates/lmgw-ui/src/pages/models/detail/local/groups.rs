@@ -33,11 +33,13 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
                 min: None,
                 max: None,
                 digits: if s.kind == Kind::Float { 2 } else { 0 },
+                money: false,
             };
             match wire {
                 Some(w) => view! {
                     <NumberRow
                         title=s.label
+                        field=key
                         sub=s.hint
                         wire=w
                         value=value
@@ -52,6 +54,7 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
                 None => view! {
                     <NumberRow
                         title=s.label
+                        field=key
                         sub=s.hint
                         value=value
                         spin=spin
@@ -66,11 +69,11 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
         }
         Kind::Sel(_) => match wire {
             Some(w) => view! {
-                <ComboRow title=s.label sub=s.hint wire=w value=value options=options(s.kind) dirty=dirty/>
+                <ComboRow title=s.label field=key sub=s.hint wire=w value=value options=options(s.kind) dirty=dirty/>
             }
             .into_any(),
             None => view! {
-                <ComboRow title=s.label sub=s.hint value=value options=options(s.kind) dirty=dirty/>
+                <ComboRow title=s.label field=key sub=s.hint value=value options=options(s.kind) dirty=dirty/>
             }
             .into_any(),
         },
@@ -78,6 +81,7 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
             Some(w) => view! {
                 <EntryRow
                     title=s.label
+                        field=key
                     sub=s.hint
                     wire=w
                     value=value
@@ -91,6 +95,7 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
             None => view! {
                 <EntryRow
                     title=s.label
+                        field=key
                     sub=s.hint
                     value=value
                     placeholder="default"
@@ -104,24 +109,63 @@ fn param(form: LocalForm, key: &'static str, step: Option<f64>) -> AnyView {
     }
 }
 
+/// Context size, with what the weights were trained at as its line, once
+/// their header was read, and an amber line while the value is above it
+/// (llama-server caps it there; Save stays open).
+fn context_row(form: LocalForm) -> AnyView {
+    let s = spec("ctx_size");
+    let value = form.field("ctx_size");
+    let trained = super::ladder::trained_context(form.gguf_path);
+    let sub = move || match trained.get() {
+        Some(t) => format!("Trained at {}", crate::fmt::grouped(t)),
+        None => s.hint.to_string(),
+    };
+    let above = move || {
+        let t = trained.get()?;
+        let v: u64 = value.with(|v| v.trim().parse().ok())?;
+        (v > t).then(|| {
+            format!(
+                "Above the {} it was trained at: llama-server caps it there",
+                crate::fmt::grouped(t)
+            )
+        })
+    };
+    view! {
+        <NumberRow
+            title=s.label
+            sub=sub
+            field="ctx_size"
+            value=value
+            spin=Spin { step: 4096.0, min: None, max: None, digits: 0, money: false }
+            placeholder="default"
+            buttons=true
+            dirty=form.is_dirty("ctx_size")
+            error=form.error_of("ctx_size")
+        />
+        {move || above().map(|w| view! { <div class="prow notice-row warn">{w}</div> })}
+    }
+    .into_any()
+}
+
 /// A file field across its row, with Browse.
 fn file_row(
     title: &'static str,
     sub: &'static str,
     value: RwSignal<String>,
     role: &'static str,
+    field: &'static str,
     dirty: Signal<bool>,
     error: Option<Signal<Option<String>>>,
 ) -> AnyView {
     match error {
         Some(error) => view! {
-            <EntryRow title=title sub=sub value=value mono=true wide=true dirty=dirty error=error>
+            <EntryRow title=title sub=sub value=value mono=true wide=true dirty=dirty error=error field=field>
                 <GgufBrowse value=value role=role/>
             </EntryRow>
         }
         .into_any(),
         None => view! {
-            <EntryRow title=title sub=sub value=value mono=true wide=true dirty=dirty>
+            <EntryRow title=title sub=sub value=value mono=true wide=true dirty=dirty field=field>
                 <GgufBrowse value=value role=role/>
             </EntryRow>
         }
@@ -147,7 +191,8 @@ pub(super) fn MainGroups(
         <PrefGroup title="General">
             <EntryRow
                 title="Model id"
-                sub="What it is served as, after the router's prefix"
+                sub="The name apps ask for (after Settings' public prefix, if one is set)"
+                field="model_id"
                 value=f.model_id
                 mono=true
                 dirty=f.is_dirty("model_id")
@@ -155,19 +200,21 @@ pub(super) fn MainGroups(
             <SwitchRow title="Enabled" sub="Serves requests for this model" value=f.enabled dirty=f.is_dirty("enabled")/>
             <SwitchRow
                 title="Listed"
-                sub="Routable without an alias and in /v1/models; off, it is reached only through an alias"
+                sub="Shown to apps in the model list; off, only an alias reaches it"
                 value=f.public
                 dirty=f.is_dirty("public")
             />
             <SwitchRow
-                title="Warm start"
-                sub="Starts its container when lmgw starts"
+                title="Start with lmgw"
+                sub="Loads the model when lmgw starts, so the first request does not wait"
                 value=f.warm_start
                 dirty=f.is_dirty("warm_start")
             />
             <NumberRow
                 title="Unload when idle"
-                sub="Seconds without a request before its container sleeps; 0 = never"
+                sub="Seconds without a request before the model is unloaded; 0 = never"
+                field="idle_seconds"
+                unit="s"
                 value=f.idle_seconds
                 spin=Spin { step: 60.0, ..Spin::default() }
                 buttons=true
@@ -184,10 +231,10 @@ pub(super) fn MainGroups(
                 summary="Unified KV lets every parallel slot share one KV pool, so one conversation can use the whole context."
                 persist="models.local.unified-kv"
             >
-                "Without it a conversation is capped to ctx_size / parallel slots. llama-server aborts every running request when a shared pool overflows, which is why lmgw guards an explicitly unified row with a token ledger and needs Max output (n_predict) to bound it. Server default: unified exactly when Parallel slots is left blank."
+                "Without it a conversation is capped to its context size divided by the parallel slots. llama-server aborts every running request when a shared pool overflows, which is why lmgw guards an explicitly unified row with a token ledger and needs Max output (n_predict) to bound it. Server default: unified exactly when Parallel slots is left blank."
             </Explain>
             <div class="boxed">
-            {param(f, "ctx_size", Some(4096.0))}
+            {context_row(f)}
             {move || {
                 // While the field is empty: lmgw keeps the model on one card
                 // of several (device-ledger design §8.2).
@@ -228,6 +275,7 @@ pub(super) fn MainGroups(
             {param(f, "n_gpu_layers", Some(1.0))}
             {param(f, "n_cpu_moe", Some(1.0))}
             {param(f, "moe_cache_mib", Some(512.0))}
+            {param(f, "lazy_mode", None)}
             {param(f, "flash_attn", None)}
             {param(f, "cache_type_k", None)}
             {param(f, "cache_type_v", None)}
@@ -236,7 +284,7 @@ pub(super) fn MainGroups(
             {param(f, "fit_ctx", Some(4096.0))}
             {param(f, "threads", Some(1.0))}
         </PrefGroup>
-        <PrefGroup title="Sampling" desc="The defaults a request's own fields override.">
+        <PrefGroup title="Sampling" desc="The defaults a request's own fields override">
             {param(f, "temp", Some(0.05))}
             {param(f, "top_p", Some(0.05))}
             {param(f, "top_k", Some(1.0))}
@@ -245,7 +293,7 @@ pub(super) fn MainGroups(
             {param(f, "presence_penalty", Some(0.1))}
             {param(f, "seed", Some(1.0))}
         </PrefGroup>
-        <PrefGroup title="Reasoning" desc="And the chat template it is asked through.">
+        <PrefGroup title="Reasoning and template">
             {param(f, "reasoning", None)}
             {param(f, "reasoning_format", None)}
             {param(f, "reasoning_budget", Some(256.0))}
@@ -260,7 +308,8 @@ pub(super) fn MainGroups(
             <TextRow
                 mono=true
                 title="Template variables"
-                sub="chat_template_kwargs, a JSON object; blank clears"
+                sub="Variables for the chat template, as a JSON object; blank clears"
+                wire="chat_template_kwargs"
                 value=f.kwargs
                 dirty=f.is_dirty("chat_template_kwargs")
             />
@@ -277,11 +326,11 @@ pub(super) fn MainGroups(
 fn FilesGroup(form: LocalForm) -> impl IntoView {
     let f = form;
     view! {
-        <PrefGroup title="Files" desc="Paths relative to the models dir.">
+        <PrefGroup title="Files" desc="Paths are relative to the models directory.">
             // Rung 1 of the ladder table once Ladder is on (design §6): the
             // same field, shown in the other place.
             <Show when=move || !f.ladder_on.get()>
-                {file_row("Weights", "The GGUF it serves", f.gguf_path, "weights", f.is_dirty("gguf_path"), None)}
+                {file_row("Weights", "The GGUF it serves", f.gguf_path, "weights", "gguf_path", f.is_dirty("gguf_path"), None)}
             </Show>
             <SwitchRow
                 title="Ladder"
@@ -294,6 +343,7 @@ fn FilesGroup(form: LocalForm) -> impl IntoView {
                 "The vision projector",
                 f.field("mmproj_path"),
                 "mmproj",
+                "mmproj_path",
                 f.is_dirty("mmproj_path"),
                 Some(f.error_of("mmproj_path")),
             )}
@@ -308,6 +358,7 @@ fn FilesGroup(form: LocalForm) -> impl IntoView {
                 "Speculative decoding weights",
                 f.field("draft_gguf_path"),
                 "draft",
+                "draft_gguf_path",
                 f.is_dirty("draft_gguf_path"),
                 Some(f.error_of("draft_gguf_path")),
             )}
@@ -377,7 +428,7 @@ fn LadderGroup(form: LocalForm) -> impl IntoView {
                 {move || f.ladder_table_error.get().map(|m| view! { <div class="prow-err" role="alert">{m}</div> })}
             </div>
             <NumberRow
-                title="Max output"
+                title="Max output tokens"
                 sub="Required on a ladder: every request is clamped to it"
                 wire="--n-predict"
                 value=f.field("n_predict")
@@ -453,7 +504,7 @@ pub(super) fn AdvancedGroups(
             </PrefGroup>
             <PrefGroup
                 title="Container"
-                desc="Blank fields inherit the chat class settings. An override replaces the class args whole: to run without some of them, list the ones to keep."
+                desc="Blank fields inherit the chat class settings. An override replaces the class arguments whole: to run without some of them, list the ones to keep."
             >
                 <div class="prow stack field-row" class:dirty=move || f.is_dirty("image").get()>
                     <div class="prow-text">
@@ -473,7 +524,7 @@ pub(super) fn AdvancedGroups(
                 </div>
                 <TextRow
                     mono=true
-                    title="Extra podman run args"
+                    title="Extra podman run arguments"
                     sub="One argument per line"
                     value=f.extra_run_args
                     placeholder=move || {
@@ -484,7 +535,7 @@ pub(super) fn AdvancedGroups(
                         view! {
                             "The class's own: "
                             <a href=crate::pages::settings::href("router.extra_run_args")>
-                                "Settings → Runtimes → Chat"
+                                "Settings → Model containers → Chat"
                             </a>
                         }
                     }
@@ -504,6 +555,7 @@ pub(super) fn AdvancedGroups(
                     mono=true
                     title="Capability override"
                     sub="A JSON object merged over what lmgw derives for /v1/models — optional keys capabilities (deep-merged), max_output_tokens, notes (appended). Only for facts the GGUF does not state; published with source \"owner\". Blank clears."
+                    field="capabilities_override"
                     value=f.capabilities_override
                     dirty=f.is_dirty("capabilities_override")
                 />
@@ -535,7 +587,7 @@ pub(super) fn AdvancedGroups(
                             .into_any()
                     }
                     None if create_mode => view! { <div class="prow dim">"Not saved yet"</div> }.into_any(),
-                    None => view! { <div class="prow dim">"Loading…"</div> }.into_any(),
+                    None => view! { <div class="prow"><crate::widgets::Loading what="the command line"/></div> }.into_any(),
                 }}
             </PrefGroup>
         </Show>

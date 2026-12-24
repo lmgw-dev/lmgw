@@ -34,4 +34,5 @@ pub(crate) mod labs_store;
 pub(crate) mod session;
 pub(crate) mod transfers;
 pub(crate) mod usage;
+pub(crate) mod video_lab;
 pub(crate) mod voice_lab;

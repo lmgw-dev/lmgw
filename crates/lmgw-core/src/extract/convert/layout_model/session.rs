@@ -134,7 +134,7 @@ struct Loaded<S> {
     last_used: Instant,
 }
 
-/// What Settings › Documents says of the session now.
+/// What Settings › Document conversion says of the session now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Now {
     /// Not in memory (a load going on, or one that failed, included).

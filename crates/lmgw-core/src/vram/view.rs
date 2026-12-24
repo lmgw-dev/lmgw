@@ -381,7 +381,7 @@ impl VramScheduler {
             l.inactive_reason.clone()
         } else {
             Some(format!(
-                "GPU memory arbitration is off ({}) — the ledger is reporting only",
+                "Check that models fit is off ({}): lmgw only reports what is on the cards",
                 crate::config::ADMISSION_LABEL
             ))
         };

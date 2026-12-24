@@ -77,6 +77,7 @@ async fn settings_view(st: &SharedState) -> dto::SettingsFull {
         chat_turn_detection: s.chat_turn_detection.clone(),
         chat_voice_audio_input: s.chat_voice_audio_input.clone(),
         chat_kb_budget_tokens: s.chat_kb_budget_tokens,
+        chat_titles_from_cloud: s.chat_titles_from_cloud,
         // The profile new threads start with (personality-profiles §3.3).
         chat_profile: s.chat_profile,
         chat_archive_days: s.chat_archive_days,

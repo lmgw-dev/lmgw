@@ -428,7 +428,7 @@ impl McpManager {
                 });
             }
         }
-        self.start_one(server).await;
+        self.start_one(server).await?;
         let conns = self.conns.read().await;
         let detail = match conns.get(&server.id).map(|c| &c.status) {
             Some(McpStatus::Ready) => return Ok(()),
@@ -489,7 +489,7 @@ impl McpManager {
             Ok(Err(ServiceError::McpError(e))) => Ok(Err(e)),
             Ok(Err(e)) => Err(CallError::Upstream {
                 server: server.name.clone(),
-                detail: e.to_string(),
+                detail: crate::mcp::connect::describe(&e),
             }),
             Ok(Ok(result)) => Ok(Ok(result)),
         }
@@ -547,7 +547,11 @@ async fn listed(
     match got {
         Ok(Ok(items)) => items,
         Ok(Err(e)) => {
-            tracing::warn!("MCP server '{}': {what} failed: {e}", server.name);
+            tracing::warn!(
+                "MCP server '{}': {what} failed: {}",
+                server.name,
+                crate::mcp::connect::describe(&e)
+            );
             Vec::new()
         }
         Err(_) => {

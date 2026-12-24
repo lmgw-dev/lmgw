@@ -6,7 +6,8 @@
 //! Documented in the admin API document (`openapi/planes/knowledge.rs`),
 //! `Cap::Admin`; every shape is `lmgw_api_types::knowledge`'s. Every handler is a thin call into
 //! [`crate::knowledge::ops`] (or `retrieve` / `read`), answering through
-//! [`ops_result`] so failures have `/api`'s one shape.
+//! [`ops_result`] (or [`refused`], for an op whose refusal names its key) so
+//! failures have `/api`'s one shape.
 
 use axum::body::Body;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
@@ -23,7 +24,7 @@ use crate::error::GatewayError;
 use crate::knowledge::{self, ops, read, retrieve, wire};
 use crate::state::SharedState;
 
-use super::api::ops_result;
+use super::api::{ops_result, refused};
 
 /// A typed answer as the JSON value `ops_result` wraps.
 fn typed<T: serde::Serialize>(v: &T) -> Value {
@@ -67,7 +68,7 @@ async fn create(
     State(st): State<SharedState>,
     Json(req): Json<dto::knowledge::CreateKnowledgeBase>,
 ) -> Response {
-    ops_result(ops::create(&st, req).await.map(|v| typed(&wire::base(v))))
+    refused(ops::create(&st, req).await.map(wire::base))
 }
 
 async fn detail(State(st): State<SharedState>, Path(id): Path<i64>) -> Response {
@@ -89,11 +90,7 @@ async fn edit(
     Path(id): Path<i64>,
     Json(req): Json<dto::knowledge::EditKnowledgeBase>,
 ) -> Response {
-    ops_result(
-        ops::edit(&st, id, req)
-            .await
-            .map(|v| typed(&wire::edited(v))),
-    )
+    refused(ops::edit(&st, id, req).await.map(wire::edited))
 }
 
 async fn delete(State(st): State<SharedState>, Path(id): Path<i64>) -> Response {

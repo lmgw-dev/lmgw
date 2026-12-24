@@ -216,11 +216,11 @@ impl Saves {
         close
     }
 
-    /// A save was refused with `e`: a refusal of the fallback (the save
-    /// checks' words start "fallback") shows under the field and is taken
-    /// here (`true`); any other is the caller's to show.
-    pub(super) fn refused(&self, e: &str) -> bool {
-        let of_fallback = e.starts_with("fallback '") || e.starts_with("fallback:");
+    /// A save was refused with `e`: a refusal of the fallback (the one whose
+    /// `field` is `fallback`) shows under the field and is taken here
+    /// (`true`); any other is the caller's to show.
+    pub(super) fn refused(&self, e: &crate::api::Error) -> bool {
+        let of_fallback = e.field() == Some("fallback");
         if of_fallback {
             self.error.set(Some(e.to_string()));
         }
@@ -255,6 +255,93 @@ fn fallbacks_of(full: &ModelsFull) -> HashMap<String, String> {
     for m in &full.image {
         put(&m.public_name, &m.model.fallback);
     }
+    out
+}
+
+/// Whether `name` still names something a request can reach: a configured
+/// model or alias by its public name (or a local row's own id), or a model
+/// under an expose-all upstream's prefix. Looked up case-blind, as the
+/// gateway looks a fallback up. A deleted row's name is none of these.
+pub(crate) fn target_known(full: &ModelsFull, name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() {
+        return true;
+    }
+    let is = |s: &str| s.to_lowercase() == n;
+    full.aliases.iter().any(|a| is(&a.alias))
+        || full.candidate_aliases.iter().any(|c| is(&c.alias))
+        || full
+            .local
+            .iter()
+            .any(|m| is(&m.public_name) || is(&m.model.model_id))
+        || full
+            .aux
+            .iter()
+            .any(|m| is(&m.public_name) || is(&m.model.model_id))
+        || full
+            .audio
+            .iter()
+            .any(|m| is(&m.public_name) || is(&m.model.model_id))
+        || full
+            .image
+            .iter()
+            .any(|m| is(&m.public_name) || is(&m.model.model_id))
+        || full.passthrough.iter().any(|p| {
+            let pfx = p.prefix.to_lowercase();
+            !pfx.is_empty() && n.starts_with(&pfx) && n.len() > pfx.len()
+        })
+}
+
+/// The rows whose own fallback is `name` (case-blind), by the names a
+/// client reaches them by: what a delete of `name` leaves without one.
+pub(crate) fn falling_back_to(full: &ModelsFull, name: &str) -> Vec<String> {
+    let n = name.trim().to_lowercase();
+    let mut out: Vec<String> = fallbacks_of(full)
+        .into_iter()
+        .filter(|(_, f)| f.trim().to_lowercase() == n)
+        .map(|(who, _)| who)
+        .collect();
+    out.sort();
+    out
+}
+
+/// The rows [`falling_back_to`] names, by every name a note about them may
+/// quote: the one a client reaches them by and the row's own id (the
+/// gateway's delete notes quote the id).
+pub(crate) fn falling_back_names(full: &ModelsFull, name: &str) -> Vec<String> {
+    let n = name.trim().to_lowercase();
+    let falls = |f: &Option<String>| f.as_ref().is_some_and(|f| f.trim().to_lowercase() == n);
+    let mut out: Vec<String> = Vec::new();
+    for a in &full.aliases {
+        if falls(&a.fallback) {
+            out.push(a.alias.clone());
+        }
+    }
+    for c in &full.candidate_aliases {
+        if falls(&c.fallback) {
+            out.push(c.alias.clone());
+        }
+    }
+    let mut both = |public: &str, id: &str, f: &Option<String>| {
+        if falls(f) {
+            out.push(public.to_string());
+            out.push(id.to_string());
+        }
+    };
+    for m in &full.local {
+        both(&m.public_name, &m.model.model_id, &m.model.fallback);
+    }
+    for m in &full.aux {
+        both(&m.public_name, &m.model.model_id, &m.model.fallback);
+    }
+    for m in &full.audio {
+        both(&m.public_name, &m.model.model_id, &m.model.fallback);
+    }
+    for m in &full.image {
+        both(&m.public_name, &m.model.model_id, &m.model.fallback);
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -293,6 +380,12 @@ fn chain_line(map: &HashMap<String, String>, own: &str, first: &str) -> String {
     }
 }
 
+/// `/api/models/full` as a page already holds it (Models): the Fallback
+/// field reads that instead of a request of its own, and follows the page's
+/// reloads.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldModelsFull(pub RwSignal<Option<ModelsFull>>);
+
 /// The Fallback field. `tasks` is the owner's type ([`same_type_tasks`]);
 /// `own_name` is the owner's public name, which is not offered; `saves` the
 /// editor's save state ([`Saves`]), whose notes and refusal show here;
@@ -308,13 +401,25 @@ pub(super) fn FallbackField(
     hint: &'static str,
     #[prop(optional, into)] dirty: Option<Signal<bool>>,
 ) -> impl IntoView {
-    let full = LocalResource::new(|| crate::api::get::<ModelsFull>("/api/models/full"));
-    let candidates = Memo::new(move |_| {
-        full.get()
-            .and_then(|r| r.ok())
-            .map(|f| candidates_of(&f))
-            .unwrap_or_default()
+    // The page's copy where one holds it; else a read of its own.
+    let full: Signal<Option<ModelsFull>> = match use_context::<HeldModelsFull>() {
+        Some(held) => held.0.into(),
+        None => {
+            let read = LocalResource::new(|| crate::api::get::<ModelsFull>("/api/models/full"));
+            Signal::derive(move || read.get().and_then(|r| r.ok()))
+        }
+    };
+    let candidates =
+        Memo::new(move |_| full.with(|f| f.as_ref().map(candidates_of).unwrap_or_default()));
+    // The picked fallback names nothing a request can reach any more (its
+    // row was deleted): said in the warn tone.
+    let gone = Memo::new(move |_| {
+        let v = value.get();
+        full.with(|f| f.as_ref().is_some_and(|f| !target_known(f, &v)))
     });
+    // The value the field opened with: one that names nothing now was a
+    // model or alias that went away; another one was typed and never was.
+    let opened_with = StoredValue::new(value.get_untracked().trim().to_string());
     saves.field.set_value(Some(value));
     // A refusal spoke of the fallback that was there; the notes are kept
     // with the fallback they speak of, and show again when it is picked
@@ -330,13 +435,19 @@ pub(super) fn FallbackField(
         let v = value.get();
         let v = v.trim();
         if v.is_empty() {
-            return "No fallback: this model answers, or the request gets the error it gives."
-                .to_string();
+            return "This model answers, or the request gets the error it gives.".to_string();
         }
-        match full.get().and_then(|r| r.ok()) {
-            Some(full) => chain_line(&fallbacks_of(&full), &own_name.get(), v),
+        if gone.get() {
+            return if opened_with.with_value(|o| o == v) {
+                format!("→ {v} (gone): no model or alias has this name any more, so nothing answers in its place")
+            } else {
+                format!("→ {v}: no model or alias has this name, so nothing answers in its place")
+            };
+        }
+        full.with(|f| match f {
+            Some(full) => chain_line(&fallbacks_of(full), &own_name.get(), v),
             None => format!("→ {v}"),
-        }
+        })
     };
     let is_dirty = move || dirty.is_some_and(|d| d.get());
     view! {
@@ -350,7 +461,8 @@ pub(super) fn FallbackField(
                     <ModelPicker
                         value=value
                         tasks=tasks
-                        empty_label="None"
+                        empty_label="No fallback"
+                        label="Fallback"
                         allow_custom=true
                         recent_key="fallback"
                         disallow=(
@@ -376,6 +488,7 @@ pub(super) fn FallbackField(
                 class="fallback-chain"
                 class:mono-sm=move || !value.get().trim().is_empty()
                 class:dim=move || value.get().trim().is_empty()
+                class:warn-text=move || gone.get()
             >
                 {chain}
             </div>
@@ -480,8 +593,27 @@ mod tests {
             assert!(!s.answered(7, vec!["shares the upstream".into()]));
             assert!(!s.answered(7, Vec::new()), "the note still holds");
             assert_eq!(untrack(|| s.notes_for("cloud")), ["shares the upstream"]);
-            assert!(s.refused("fallback 'x' does not resolve: …"));
-            assert!(!s.refused("upstream_model must not be empty"));
+            let refusal = |field: Option<&str>, message: &str| {
+                crate::api::Error::Api(lmgw_api_types::ApiError {
+                    code: "invalid_input".into(),
+                    message: message.into(),
+                    field: field.map(str::to_string),
+                    ..Default::default()
+                })
+            };
+            assert!(s.refused(&refusal(
+                Some("fallback"),
+                "The fallback 'x' does not resolve: …"
+            )));
+            assert_eq!(
+                untrack(|| s.error.get()).as_deref(),
+                Some("The fallback 'x' does not resolve: …")
+            );
+            assert!(!s.refused(&refusal(
+                Some("upstream_model"),
+                "An upstream model is needed"
+            )));
+            assert!(!s.refused(&refusal(None, "An empty fallback names no model")));
         });
     }
 

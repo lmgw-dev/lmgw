@@ -97,7 +97,7 @@ const SYNC: &str = "Converts the files now with lmgw's own conversion (the same 
     goes away stops its tools. Bounded by max_body_mb (a 413 in docling's shape). The \
     options and their outcomes: see the tag; x-lmgw-option-notes lists what was not \
     honoured. Each request writes one usage row (documents, docling/<route>) with a record \
-    of its route, target and options (Settings › Documents, Who calls the docling route).";
+    of its route, target and options (Settings › Document conversion, Who calls the conversion route).";
 
 const ASYNC: &str = "Starts the conversion as a task and answers TaskStatusResponse \
     (task_status pending, task_position null: lmgw's tool runs share one pool, which has no \

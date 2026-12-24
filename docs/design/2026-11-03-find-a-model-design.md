@@ -233,6 +233,58 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   smallest file in the band, or its size at 4 bits when it was passed over), the first of
   equals, not the first in the walk's order: "deepseek v4 flash" now names
   `deepseek-ai/DeepSeek-V4-Flash`, smaller than the `-0731` §4.4's table names.
+  *(Revised 2026-12-11.)* A size is an upper bound
+  on what a file puts on the card, never a floor: the listing's bytes, and the count at 4 bits,
+  hold the input embeddings llama.cpp keeps off the card, and a per-layer embedding table can be a
+  third of the file or more. So size may say "fits", and it may no longer say "doesn't fit", pass
+  an original over or end the walk on its own: where it would (the count at 4 bits plus the
+  headroom over the card, or the smallest file of at least 4 bits plus the headroom over it), the
+  upload's headers decide, through §3.3's marks (`hub_fit::marks::repo_marks`, the same reads
+  `hf_repo` with `fit` makes; `find::headers`). A file that fits by its header makes that original
+  the card, with the pick (or an address's file, D77) and the header's marks; when none does, it
+  is passed over after the read, and the step and `NothingFits`' card say what the header says
+  the file needs on the card, that the header was read, and how much of the file stays off the
+  card when it holds a per-layer table. When a header can't be read (a gated file, the hub's
+  limit, no connection, a file of its own that fails, or a later part of a split file, whose
+  share of the host-kept tables isn't known then), D8 stands: the mark is by size, the step says
+  the header couldn't be read and why, and no sentence calls the size what the model needs: it
+  says what the size comes to if all of it went on the card, that lmgw couldn't check, and why.
+  Whatever stops the file list's reads of an upload partway (the hub's limit, a gated repo, a
+  5xx, a stall, no connection: a refusal every later read would meet), a file that fits by a
+  header read before the stop makes the card, its line saying a file not read could be better.
+  The hub's limit met on those reads stops the walk at that original when the original needed
+  the read for its own files in the band, as D76 has it, keeping what was found. Met on an upload
+  all of whose files are outside the band, it is remembered instead: that upload stays outside
+  with the reason, the walk reads no more headers and goes on past originals that need none, and
+  stops at the next original that would need a read. The hub's own trouble on those reads (a
+  5xx, a stall, no connection; not its limit and not a repo's access) is remembered for the rest
+  of the walk too, so later originals take the no-header path below with that reason instead of
+  each waiting for it.
+  On a metered connection the walk reads no header, as the page's own ask doesn't (D68): an
+  original over the card by its count is passed over with no call as before, and the step says
+  why. An original's uploads are looked at by their sizes first, in D16's order: an upload none
+  of whose files is in D71's band by its size waits, and is passed without a header read when a
+  later upload of the same original has a file in the band. Only when none has are the waiting
+  uploads' headers read, in order (with a card and a size to read against), since a host-kept
+  table counts in the band's width too; one stays outside the band when they recommend no file. Where the headers recommend no file
+  while a file fits by its header (its width by the header outside the pick's), the answer is
+  `NoFileInBand` with the pick's line, not `NothingFits`. Of the originals too big, one a header
+  measured stands for `NothingFits` before one measured by size or count. *Why:*
+  `Qwen/Qwen4-35B-A3B` was refused because its n-gram table was counted against the card. Measured
+  2026-12-11 on a 24 GiB test GPU (22.5 GiB usable, 20.4 GiB free): `model_find "qwen4 35b"`
+  answered `nothing_fits` ("56.8 billion parameters need at least 27.8 GiB at 4 bits per weight,
+  with the headroom; passed over without asking for its files"), while `UD-IQ4_XS` (2 parts,
+  29.8 GiB) holds `per_layer_token_embd.weight`, (128, 160 003 584) = 20.48 G elements, 10.73 GiB
+  (10 986.6 MiB) at IQ4_NL alone in part 2, which llama.cpp (master e6d624b, `src/models/qwen4exp.cpp:216`)
+  creates with `TENSOR_READ_LAZY` on the CPU buffer type, as gemma4 and deepseek41 do; the
+  header's plan puts 18.78 GiB of weights on the card. *The cost:* header reads happen for an
+  original size alone rules out (its count at 4 bits, or its band's smallest file, over the card)
+  and for an original whose uploads are all outside the band by their size, not otherwise: such
+  an original costs its uploads' and trees' calls and the header reads its file list makes (one
+  header at least, the band's and the pick's besides, every part of a split file), where it cost
+  nothing; a later `hf_repo` with `fit` on the card's upload finds them read (D4). An original
+  with an upload that fits by its size reads no header, whatever uploads come before it. lmgw
+  adds no bound of its own.
 - **D18 — Number words. Ruled by the owner 2026-11-04: the first draft.** No table of number
   words, no aliases (ruling 2) and no retry, so "gemma four" finds no runnable model and the
   answer says names are usually written as on the model's page, with numbers as digits. The
@@ -418,6 +470,11 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   a metered connection the page doesn't read headers by itself: the marks stay by size, with
   "Check exactly (reads 1 to 16 MB)". *(WP2:)* `source.header_bytes_read` counts the bytes this
   answer fetched; a header the process had read before (cached by its hash, D4) adds nothing.
+  *(Revised 2026-12-11, with D17:)* `model_find` reads no header while a file fits by its size;
+  where size alone says no file of an original fits, it reads that upload's headers as the file
+  list does (§3.3), and the card is then the header's marks (`ModelCard.fit` a header mark, its
+  "Why this file" the pick's line and how much was read). The page's own `hf_repo` ask after it
+  reads nothing new for that upload.
 - **D124 — A private repo shows, but has no share link; an address that isn't Hugging Face's is
   refused locally** (review M4). With a token set, the hub's search returns the account's private
   repos too. The listings ask for `private`, and a private model's card has no "Send to a friend":
@@ -720,7 +777,8 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   Q4_K_M reference's are about half a Q8_0's, so a Q8_0 that fits by its own header could stay
   "doesn't fit" by the estimate and never be read. The bound taken off instead is the same
   tensors' elements (`ModelSummary::host_input_elements`, the same in every quant) at 32 bits, F32
-  being the widest type a converter writes a weight in, and never more than the file. That bound
+  being the widest type a host-kept input embedding can have in a file that loads, and never more
+  than the file. That bound
   is a true floor of the file's footprint, so a file is read exactly when its estimate's mark and
   the floor's differ by either measure, and only then: the marks are every header's marks. A model
   whose head is tied keeps only its per-layer input embeddings on the host
@@ -730,11 +788,34 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   (`gguf::InputTensors::host_elements` over the parts `Whole::of` read, D54), so a split
   reference whose untied head sits in a later part bounds its siblings by its input embeddings,
   not by none; with the later parts unread they are `token_embd.weight`'s whatever the head, and
-  a count that isn't known (a dimension that overflows) bounds by the file's bytes.
+  a count that isn't known (a dimension that overflows) bounds by the file's bytes. *(Corrected
+  2026-12-11:)* with the later parts unread and no `per_layer_token_embd.weight` in the parts
+  read, the count isn't known either (Qwen4's table sits alone in the second part), so the bound
+  is the file's bytes. The 4 bytes per element hold because llama.cpp looks the host-kept tables
+  up with `ggml_get_rows` (`src/llama-graph.cpp:2782`, `src/models/qwen4exp.cpp:1411` at master
+  e6d624b), whose CPU kernel reads the quant types, F16, BF16, F32 and I32 and aborts on any
+  other type (`ggml/src/ggml-cpu/ops.cpp:5443` to `5495`): a file whose table is F64 or I64 can't
+  run, so no file that runs keeps more than 4 bytes an element on the host.
   The band is wider than §3.3's (by the 32 bits): for a 5120-wide model with a 152k vocabulary,
   about 3 GB of file size around the card's edge. A shorter conversation's number from an
   estimate is a floor and reads "fits · at least 65 536 of 262 144 tokens"; a file is not read
   for its number alone.
+  *(Revised 2026-12-11, with D17:)* a model with a hashed n-gram table (Qwen4 in every size,
+  DeepSeek 4.1) keeps that table on the host as `per_layer_token_embd.weight`, so its band is
+  wider than every file: `Qwen/Qwen4-35B-A3B`'s table is 20.48 G elements, 76.3 GiB at 32 bits, and
+  `hf_repo fit=true` on `unsloth/Qwen4-35B-A3B-GGUF` read all 21 weights files' headers,
+  242 765 797 bytes (measured 2026-12-11 on a 22.5 GiB card with 20.4 GiB
+  free). No tighter floor that is provably one is found yet. The table's width in an unread file isn't
+  known (`UD-IQ4_XS` keeps it at IQ4_NL, `UD-Q5_K_*` and `UD-Q6_K*` wider, by their second parts'
+  14.31 and 20.27 GiB), and a quant label is no proof. The only other true bound is the rest of
+  the file at the narrowest type a weight comes in: every other element at ggml's narrowest type
+  lmgw's size table knows (`Q1_0`, 1.125 bits) leaves at most the file less 4.7 GiB on the host
+  for that model (35.9 G elements), so a file's floor on the card is still about 4.7 GiB, well
+  under the 20.4 GiB the reads were measured on, and no read is saved there; and ggml adds types,
+  so a narrower one would break even that. So with the table at 32 bits the bound is the whole
+  file, and such a repo's file list reads every file whose estimate isn't a fit with the whole
+  conversation by both measures, however far its size is from the card (Not yet). The walk's
+  reads for such a model are the file list's, read once (D4).
 - **D62 — The pick's reads go on until no estimate could change it.** An estimated file has no
   width and can't be the pick (D56). So while an estimated file's floor fits under a rule the pick
   doesn't meet (the whole context over a shorter one), or under the same rule while the file is
@@ -875,10 +956,10 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   ever changes, and the hub's documented maximum hasn't been read live. The hub's answers now
   come compressed (D141).
 - **D71 — Without a header, a file's width is its bytes over the listing's count, and the Q8
-  class ends halfway to 16 bits.** `model_find` reads no header (D123), so the walk's file pick
-  is by size: the largest file of 4 bits per weight or more, whose whole-file width is below
-  12.25 bits (`WHOLE_FILE_CAP_BITS`, halfway between Q8_0's 8.5 and the 16 of F16 and BF16),
-  that fits with the headroom. A whole file carries its tokenizer, norms and embeddings too, so
+  class ends halfway to 16 bits.** `model_find` reads no header while a file fits by its size
+  (D123, D17 as revised 2026-12-11), so the walk's file pick is by size: the largest file of 4
+  bits per weight or more, whose whole-file width is below 12.25 bits (`WHOLE_FILE_CAP_BITS`,
+  halfway between Q8_0's 8.5 and the 16 of F16 and BF16), that fits with the headroom. A whole file carries its tokenizer, norms and embeddings too, so
   a real Q8_0 reads a little over 8.5 (a 0.6B embedder's about 8.6), and no GGUF weight type lies
   between the two. Without a listing count every file is in the band and the header's count caps
   it later (§4.4's bge m3). The header pick of D7 replaces this pick when the page reads it.
@@ -947,7 +1028,10 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
   hub's limit runs out during the walk (an answer said none are left, or a 429), the walk stops
   there: the closest original found too big is the `nothing_fits` card, else the answer is
   `rate_limited`; either way the lists stay, and a note names the limit, how many of the walk's
-  originals were checked, and when it resets.
+  originals were checked, and when it resets. *(Revised 2026-12-11, with D17:)* the header reads
+  the walk makes for an original size rules out count too: a 429 on them stops the walk after
+  that original, which is marked by its size and counted checked, and the note says the limit
+  ran out while lmgw read file headers.
 - **D77, revised in the review round — what an address names.** A file of an original's own repo
   that isn't a GGUF (its `config.json`, a safetensors file) leaves a note and walks the
   original's uploads as its name would, never passed over by its count. A named file not on
@@ -1181,9 +1265,15 @@ owner on 2026-11-03 and ruled on 2026-11-04 (each below says how). D175 to D179 
     download it all the same", naming the button.
 - **D96 — A file that doesn't fit keeps Get it, not as the primary button.** Confirm, then do:
   the card doesn't refuse, but Get it on a file whose shown mark is `does_not_fit` or
-  `does_not_fit_by_size` is a plain button with "It doesn't fit your graphics card: it would be
-  refused when it loads"; `NothingFits` adds "The file list shows every file of the upload with
-  its fit" above "Choose the file myself".
+  `does_not_fit_by_size` is a plain button, with "It doesn't fit your graphics card: it would be
+  refused when it loads" for `does_not_fit`; `NothingFits` adds "The file list shows every file
+  of the upload with its fit" above "Choose the file myself". *(Revised 2026-12-12, D17 as
+  revised 2026-12-11:)* a size only bounds from above what a file puts on the card, so
+  `does_not_fit_by_size` has words of its own: the chip "over <card> by its size · not checked"
+  (the file list's "over the card by size · not checked"), the line "N if all of it went on
+  <card>, more than the M it has; only its header says how much of it stays off the card", and
+  the button's tooltip "By its size it is over your graphics card if all of it went on the card;
+  lmgw hasn't checked its header, which says how much of it stays off the card".
 - **D97 — "Show more" is the next window of one list; the hub's next page follows it.** "Show
   more (N not shown)" asks `model_find` again with that list's offset and the default count and
   the other list's count 0, and appends; once a list's window is whole and the answer had a
@@ -1764,18 +1854,25 @@ download (D29).
 ### 4.3 Finding the file
 
 For the top author's originals in turn (D17):
-1. passed over with no call when the listing's parameter total at 4 bits per weight plus the
-   headroom is larger than the card;
+1. when the listing's parameter total at 4 bits per weight plus the headroom is larger than the
+   card, size alone says no, and the upload's headers decide at step 4 (D17 as revised
+   2026-12-11); passed over with no call only when the walk reads no header (a metered
+   connection, D68), and the step says so;
 2. `/api/models?filter=base_model:quantized:<origin>&filter=gguf&sort=likes`: its uploads. The
    maker's own GGUF repo (D14) comes first;
 3. plain uploads (D16), the maker's first. A gated one goes behind one that isn't (D20);
 4. the upload's tree (`list_repo_files`, as `hf_repo` does), its weights files with their sizes
    and hashes. If the smallest file of at least 4 bits per weight plus the headroom is larger than
-   the card, the next original is tried;
-5. the card, with size marks (D123). The page then asks `hf_repo` with `fit=true`, which reads
-   the candidate's header and its projector's: when the candidate doesn't fit after all, the next
-   file down is estimated from that header (§3.3), then the next upload, then the next original
-   of the same author; past the last one the answer is `NothingFits`.
+   the card (or step 1 said no), the upload's headers are read as §3.3 reads them (D17 as revised
+   2026-12-11): a file that fits by its header makes the card, with the pick and the header's
+   marks; when none does, the step says what the header says it needs, and the next original is
+   tried. A header that can't be read leaves the size mark (D8), and the step says why;
+5. the card, with size marks (D123) when its file fits by its size. The page then asks `hf_repo`
+   with `fit=true`, which reads the candidate's header and its projector's: when the candidate
+   doesn't fit after all, the next file down is estimated from that header (§3.3), then the next
+   upload, then the next original of the same author; past the last one the answer is
+   `NothingFits`. A card the walk made from the headers is theirs already, and the page's ask
+   reads nothing new.
 
 ### 4.4 Measured (2026-11-03, a spike script not committed, the revised rules, no names)
 
@@ -1861,7 +1958,7 @@ What the runs showed, and what the rules took from it:
 | Many originals | One card for the first of the top author that fits, then "Other models with this name": every original found, by rank, each line opening its own card |
 | An original with no GGUF anywhere | Left out of the card, listed under the others with "not available as a file lmgw can run yet" |
 | Every upload gated | D20's sentence and links |
-| Nothing fits (`NothingFits`) | The card of the original closest to fitting with "doesn't fit your graphics card" and its size against the card's ("None of the 7 models by … with this name fits your graphics card. The one closest to fitting is …"), "Other models with this name" open, and the file list one click away |
+| Nothing fits (`NothingFits`) | The card of the original closest to fitting with "doesn't fit your graphics card" (a header's mark; one by size says "over your graphics card by its size · not checked", D96) and its size against the card's ("None of the 7 models by … with this name fits your graphics card. The one closest to fitting is …"), "Other models with this name" open, and the file list one click away |
 | GGUF files, none of 4 to 8 bits per weight (`NoFileInBand`) | "lmgw found <name> on Hugging Face, but none of its files is one lmgw picks by itself: every file is narrower than 4 bits per weight, … or the full 16- or 32-bit weights, …", the band in plain words, and the upload's address (D71) |
 | A Hugging Face page that isn't a model's (`NotAModel`) | An account's: "huggingface.co/<name> is the page of <name> on Hugging Face, which lists its models, not one model. …"; a dataset's and a Space's say what those are; nothing sent (§4.1) |
 | The search answered, the uploads' files not | "Hugging Face answered, but not when lmgw asked for the files of <name>. …" (`unreachable`), the statuses in the fold; one upload the hub can't answer for is passed for the next (D73) |
@@ -2028,8 +2125,10 @@ file list are on at both depths.
 | `hf_repo` | read (existing) | `lmgw__hf_repo` | adds `fit` (default false, D36; the route also takes `unless_metered`, D68) | `RepoFiles` + marks |
 | `local_model_plan` | read (existing) | `lmgw__local_model_plan` | `path` becomes optional; adds `repo` + `file`, the other way to name the file | the plan, plus `source: "hub"` and `fit` |
 
-- `model_find` reads only, and no header (D123). It runs §4 to the card with size marks, and
-  answers in about a second.
+- `model_find` reads only. It runs §4 to the card with size marks, and answers in about a second,
+  when a file fits by its size (D123); where size alone says an original's files don't fit, it
+  reads that upload's headers first (D17 as revised 2026-12-11), which takes as long as
+  `hf_repo` with `fit` on it.
 - `model_get` checks the file is in the repo and loadable by the class, as `hf_add` does, then
   queues through `hf_add` (with D121's projector) and starts the job of §6.2. Under a self-admin
   level that hides writes it is absent like every write.
@@ -2706,10 +2805,37 @@ land in sequence, WP3 then WP4 then WP5, each rebased on the one before. No WP e
   likes decide between them, so "qwen3 0.6b" gets the chat card because `Qwen/Qwen3-0.6B` has
   more likes than `Qwen/Qwen3-Embedding-0.6B`. A rule for it (fewer words beyond the query's,
   say) isn't designed; ruling 3 settled only a kind Find a model sets up against another kind.
-- The download time on a fresh install's first card *(WP8)*: `model_find` reads no header, so
-  before any download finished the card says "the time shows once lmgw has measured a
-  download", and the header reads the page makes right after (D23's fallback rate) don't
-  change that line.
+- The download time on a fresh install's first card *(WP8)*: `model_find` reads no header for a
+  file that fits by its size, so before any download finished the card says "the time shows once
+  lmgw has measured a download", and the header reads the page makes right after (D23's fallback
+  rate) don't change that line. A card the walk made from the headers (D17 as revised
+  2026-12-11) doesn't take their rate either yet.
+- A tighter band for a model with a per-layer embedding table (D61 as revised 2026-12-11): the
+  file list, and the walk where size alone says no, read every file of such a repo whose estimate
+  isn't a fit with the whole conversation by both measures, however far its size is from the card
+  (`unsloth/Qwen4-35B-A3B-GGUF`: 21 weights files, 242 765 797 bytes, on a 22.5 GiB card,
+  2026-12-11). No bound that is provably a floor for every converter's output is found yet.
+- The walk's width by the listing's count (D71) counts a per-layer table's elements too, so such
+  a model's files can read outside the band by their size while their header's width is inside
+  it (a table kept at 16 bits beside 4-bit layers reads wide; one narrower than the layers reads
+  narrow). The walk reads the headers when every file of an upload is outside the band by size
+  (D17 as revised 2026-12-11), but while a file in the band fits by its size, the card's size
+  pick takes only files in the band by size, until the page's header pick replaces it (D123).
+- On a metered connection, or once the hub's own trouble failed a header read in the same
+  search, the walk still passes an original over the card by its listed count with no call, and
+  an upload whose band file is over the card by its size is still `NothingFits` by its size: its
+  sentence says lmgw couldn't check, and why (D17 as revised 2026-12-11).
+- The regression set (§4.4, `tests/it/hf_find/regression.rs`) runs every query on both cards
+  twice: with a header reader that reads nothing, as on a metered connection, and with one that
+  answers "too big by its header" for every file it is asked about, so the walk asks for the
+  uploads and trees of every original size alone rules out, in the production walk's order and
+  with its calls (re-recorded 2026-12-12 with `scripts/hf-find-record.sh --add`: 80 reads more,
+  228 answers in all). Both give §4.4's cards, the second reader is never asked about a card's
+  own upload or about one upload twice, and never costs fewer calls. Not covered yet: a header's
+  "fits" or exact marks on the walk's path for the recorded repos, so an original that size
+  rules out turning into the card by its header is only the mock-hub tests'
+  (`hf_find::headers`): the recording holds no file headers, and recording them for the
+  originals passed over by size would add tens of MiB to the fixtures.
 
 ## Findings kept for later
 

@@ -182,8 +182,8 @@ async fn the_knowledge_routes_answer_their_types() {
     )
     .await;
     assert_eq!(
-        (status, v["code"].as_str()),
-        (400, Some("op_failed")),
+        (status, v["code"].as_str(), v["field"].as_str()),
+        (400, Some("name_taken"), Some("name")),
         "{v}"
     );
     let _ = id2;

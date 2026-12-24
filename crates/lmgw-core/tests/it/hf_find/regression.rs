@@ -4,9 +4,18 @@
 //! setting's default). The expectations are §4.4's table's cards: test
 //! expectations over recordings (D38), not a list lmgw consults.
 //!
-//! The card here is the walk's by size (D123); §4.4's notes on files the
-//! header decides (phi 4 on 8 GB, bge m3, embeddinggemma, the four at the
-//! card's edge) are the header fit's, which `hf_repo` with `fit` reads.
+//! The card here is the walk's by size (D123). The recording holds the hub's
+//! API answers, not file headers, so every query runs with two header
+//! readers: one that reads none ([`no_headers`]), where an original too big
+//! by its count is passed over with no call as on a metered connection, and
+//! one that answers "too big by its header" for every file it is asked
+//! about ([`TooBig`]), where the walk asks for the uploads and trees of every
+//! original size alone rules out, as the production walk does (D17 revised
+//! 2026-12-11), so its order and its calls run over recorded answers too.
+//! §4.4's notes on files the header decides (phi 4 on 8 GB, bge m3,
+//! embeddinggemma, the four at the card's edge) are the header fit's, which
+//! `hf_repo` with `fit` reads; a real header's "fits" on the walk's path is
+//! `headers`' tests (the design's "Not yet").
 //!
 //! `LATER` holds queries outside §4.4's set that a live finding changed a
 //! rule for, recorded and checked the same way.
@@ -17,6 +26,92 @@ use lmgw_core::find::{self, card::DIGITS_HINT, Room};
 use super::fixtures::{self, Recorded, Recording};
 
 const GIB: u64 = 1 << 30;
+
+/// The regression set's walk reads no header: the recording has none.
+pub fn no_headers() -> find::NoHeaders {
+    find::NoHeaders("the recorded hub answers hold no file headers".into())
+}
+
+/// A header reader that answers "too big by its header" for every weights
+/// file it is asked about, each needing its listed bytes on `room`'s card,
+/// and keeps the uploads it was asked about: the production walk's path
+/// over the recording, with no header read (the recording holds none).
+pub struct TooBig {
+    pub room: Room,
+    pub asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl TooBig {
+    pub fn on(room: Room) -> Self {
+        Self {
+            room,
+            asked: Default::default(),
+        }
+    }
+}
+
+impl find::Headers for TooBig {
+    async fn unread(&self) -> Option<String> {
+        None
+    }
+
+    async fn marks(
+        &self,
+        upload: &str,
+        tree: &[lmgw_core::hf::HfFile],
+        weights: &[String],
+        _target: &str,
+    ) -> lmgw_core::modelinfo::hub_fit::marks::RepoMarks {
+        use lmgw_api_types::model_find::{
+            CardMeasure, FileFit, FilePick, FitMark, FitMeasure, PlanFit,
+        };
+        use lmgw_core::modelinfo::hub_fit::marks::{Marked, RepoMarks};
+        self.asked.lock().unwrap().push(upload.to_string());
+        let files = find::walk::weights_files(tree, None);
+        let why = "the regression set's reader: every file is too big by its header".to_string();
+        let fit = |file: &str, measure| FileFit {
+            mark: FitMark::DoesNotFit,
+            measure,
+            uses_bytes: files
+                .iter()
+                .find(|f| f.file == file)
+                .and_then(|f| f.bytes)
+                .unwrap_or(u64::MAX / 4),
+            capacity_bytes: self.room.capacity,
+            headroom_bytes: self.room.headroom,
+            ..FileFit::default()
+        };
+        let pick = |measure| FilePick {
+            measure,
+            why: why.clone(),
+            ..FilePick::default()
+        };
+        RepoMarks {
+            files: weights
+                .iter()
+                .map(|w| Marked {
+                    file: w.clone(),
+                    fit: PlanFit {
+                        card: None,
+                        whole_card: fit(w, FitMeasure::WholeCard),
+                        beside: fit(w, FitMeasure::Beside),
+                    },
+                    estimated_from: None,
+                    off_card: None,
+                    unread: None,
+                })
+                .collect(),
+            card: Some(CardMeasure {
+                capacity_bytes: self.room.capacity,
+                headroom_bytes: self.room.headroom,
+                ..CardMeasure::default()
+            }),
+            whole_card: pick(FitMeasure::WholeCard),
+            beside: pick(FitMeasure::Beside),
+            ..RepoMarks::default()
+        }
+    }
+}
 
 pub fn cards() -> [(&'static str, Room); 2] {
     [
@@ -277,14 +372,19 @@ fn check(q: &str, card: &str, want: Want, found: &find::Found) -> Result<(), Str
     }
 }
 
-/// Every query on both cards over the recording: the card §4.4 names.
+/// Every query on both cards over the recording, with either header
+/// reader: the card §4.4 names. The "too big" reader is never asked about a
+/// card's own upload (a card fits by its size), and about an upload at most
+/// once.
 #[tokio::test]
 async fn the_28_queries_pick_section_4_4s_cards() {
     let hub = Recorded::load();
     let mut wrong = Vec::new();
     for (q, big, small) in QUERIES {
         for ((card, room), want) in cards().into_iter().zip([big, small]) {
-            let found = find::find(&hub, q, None, Some(room)).await.unwrap();
+            let found = find::find(&hub, &no_headers(), q, None, Some(room))
+                .await
+                .unwrap();
             hub.take_asked();
             // The answer's size on the wire with the lists' default windows
             // (D142), and what every entry would add.
@@ -313,14 +413,62 @@ async fn the_28_queries_pick_section_4_4s_cards() {
                 assert_eq!(o.model.author(), top.model.author(), "{q} on {card}");
                 assert_eq!(o.kind, top.kind, "{q} on {card}");
             }
+            if let Err(e) = too_big(&hub, q, card, room, want, &found).await {
+                wrong.push(e);
+            }
         }
     }
     assert!(
         wrong.is_empty(),
-        "{} of 56 wrong:\n{}",
+        "{} of 112 wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// `q` on `card` with the "too big by its header" reader, beside `plain`,
+/// the run that read no header: the card §4.4 names, the reader asked
+/// about no upload twice and never about the card's own, and never fewer
+/// calls than `plain`.
+async fn too_big(
+    hub: &Recorded,
+    q: &str,
+    card: &str,
+    room: Room,
+    want: Want,
+    plain: &find::Found,
+) -> Result<(), String> {
+    let reader = TooBig::on(room);
+    let found = find::find(hub, &reader, q, None, Some(room)).await.unwrap();
+    hub.take_asked();
+    let asked = reader.asked.into_inner().unwrap();
+    eprintln!(
+        "{q:20} {card:5} too big by header: {}, {} uploads' headers asked",
+        line(&found),
+        asked.len()
+    );
+    check(q, card, want, &found).map_err(|e| format!("too big by header: {e}"))?;
+    let mut distinct = asked.clone();
+    distinct.sort();
+    distinct.dedup();
+    if distinct.len() != asked.len() {
+        return Err(format!("{q} on {card}: an upload asked twice: {asked:?}"));
+    }
+    if let (FindAnswer::Card, Some(c)) = (found.answer, &found.chosen) {
+        if asked.contains(&c.upload.id) {
+            return Err(format!(
+                "{q} on {card}: the card's upload {} was asked though it fits by size",
+                c.upload.id
+            ));
+        }
+    }
+    if found.calls < plain.calls {
+        return Err(format!(
+            "{q} on {card}: {} calls with the reader, {} without",
+            found.calls, plain.calls
+        ));
+    }
+    Ok(())
 }
 
 /// The later queries on both cards over the recording. "qwen3 1.7b" (D15,
@@ -334,15 +482,20 @@ async fn a_kind_find_a_model_sets_up_leads_another_kind() {
     let mut wrong = Vec::new();
     for (q, big, small) in LATER {
         for ((card, room), want) in cards().into_iter().zip([big, small]) {
-            let found = find::find(&hub, q, None, Some(room)).await.unwrap();
+            let found = find::find(&hub, &no_headers(), q, None, Some(room))
+                .await
+                .unwrap();
             eprintln!("{q:20} {card:5} {}", line(&found));
             if let Err(e) = check(q, card, want, &found) {
+                wrong.push(e);
+            }
+            if let Err(e) = too_big(&hub, q, card, room, want, &found).await {
                 wrong.push(e);
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let found = find::find(&hub, "qwen3 1.7b", None, Some(cards()[0].1))
+    let found = find::find(&hub, &no_headers(), "qwen3 1.7b", None, Some(cards()[0].1))
         .await
         .unwrap();
     let originals = &found.ranked.originals;
@@ -397,9 +550,15 @@ impl lmgw_core::hf::search::Hub for OnlySpeech {
 /// that repo, with no walk of its uploads.
 #[tokio::test]
 async fn only_another_kind_answers_other_kind() {
-    let found = find::find(&OnlySpeech, "demo 1.7b", None, Some(cards()[0].1))
-        .await
-        .unwrap();
+    let found = find::find(
+        &OnlySpeech,
+        &no_headers(),
+        "demo 1.7b",
+        None,
+        Some(cards()[0].1),
+    )
+    .await
+    .unwrap();
     assert_eq!(found.answer, FindAnswer::OtherKind);
     let origin = found.origin.as_ref().expect("the top original");
     assert_eq!(origin.id(), "maker-demo/Demo-Speech-1.7B");
@@ -412,7 +571,7 @@ async fn only_another_kind_answers_other_kind() {
 #[tokio::test]
 async fn number_words_are_searched_as_typed() {
     let hub = Recorded::load();
-    let found = find::find(&hub, "gemma four", None, Some(cards()[0].1))
+    let found = find::find(&hub, &no_headers(), "gemma four", None, Some(cards()[0].1))
         .await
         .unwrap();
     assert_eq!(found.answer, FindAnswer::NoRunnableFile);
@@ -432,15 +591,23 @@ async fn number_words_are_searched_as_typed() {
     );
 }
 
-/// D17's pass-over: "deepseek v4 flash" on 24 GB asks for no original's
-/// uploads, only the two searches and the "by …" call, and its card says
-/// the size it would need.
+/// D17's pass-over when the walk reads no header (as on a metered
+/// connection, D17 revised 2026-12-11): "deepseek v4 flash" on 24 GB asks
+/// for no original's uploads, only the two searches and the "by …" call,
+/// and its card says the size it would need by the count and why no header
+/// was read.
 #[tokio::test]
 async fn an_original_too_big_at_4_bits_costs_no_call() {
     let hub = Recorded::load();
-    let found = find::find(&hub, "deepseek v4 flash", None, Some(cards()[0].1))
-        .await
-        .unwrap();
+    let found = find::find(
+        &hub,
+        &no_headers(),
+        "deepseek v4 flash",
+        None,
+        Some(cards()[0].1),
+    )
+    .await
+    .unwrap();
     let asked = hub.take_asked();
     assert_eq!(found.answer, FindAnswer::NothingFits);
     assert!(found.chosen.is_none());
@@ -451,6 +618,20 @@ async fn an_original_too_big_at_4_bits_costs_no_call() {
     let card = answer.card.unwrap();
     assert!(card.upload.is_empty() && card.file.is_empty(), "{card:?}");
     assert!(card.fit.uses_bytes > 24 * GIB, "{card:?}");
+    assert!(
+        card.why
+            .contains("the recorded hub answers hold no file headers"),
+        "{}",
+        card.why
+    );
+    assert!(
+        answer
+            .notes
+            .iter()
+            .any(|n| n.contains("lmgw reads none now")),
+        "{:?}",
+        answer.notes
+    );
 }
 
 /// The maker's own GGUF is the file of its original (D14), and comes first
@@ -458,9 +639,15 @@ async fn an_original_too_big_at_4_bits_costs_no_call() {
 #[tokio::test]
 async fn the_makers_own_gguf_is_the_upload() {
     let hub = Recorded::load();
-    let found = find::find(&hub, "qwen3 embedding", None, Some(cards()[1].1))
-        .await
-        .unwrap();
+    let found = find::find(
+        &hub,
+        &no_headers(),
+        "qwen3 embedding",
+        None,
+        Some(cards()[1].1),
+    )
+    .await
+    .unwrap();
     let origin = found.origin.as_ref().unwrap();
     assert!(origin.makers_gguf.is_some(), "{origin:?}");
     assert_eq!(
@@ -476,12 +663,14 @@ async fn the_makers_own_gguf_is_the_upload() {
     assert_eq!(origin.kind, find::Kind::Embed);
 }
 
-/// Records the queries' reads from the live hub, without a token: run by
-/// `scripts/hf-find-record.sh`, which sets `LMGW_HF_FIND_RECORD`. Ignored,
-/// and a no-op without the variable, so no test run reaches the network.
-/// With `LMGW_HF_FIND_ADD` set (the script's `--add`) it starts from the
-/// last recording and reads only what that lacks, so the cards recorded
-/// before stay as they were.
+/// Records the queries' reads from the live hub, with both header readers
+/// (no header is read from the hub): run by `scripts/hf-find-record.sh`,
+/// which sets `LMGW_HF_FIND_RECORD`. Ignored, and a no-op without the
+/// variable, so no test run reaches the network. With `LMGW_HF_FIND_ADD`
+/// set (the script's `--add`) it starts from the last recording and reads
+/// only what that lacks, so the cards recorded before stay as they were.
+/// `HF_TOKEN`, when set, rides each request as its bearer header only (the
+/// hub's limit is then the account's); it is never written anywhere.
 #[tokio::test]
 #[ignore = "reads the live hub; scripts/hf-find-record.sh runs it"]
 async fn record_the_queries() {
@@ -501,25 +690,34 @@ async fn record_the_queries() {
         inner: lmgw_core::hf::search::LiveHub {
             http: reqwest::Client::new(),
             base: lmgw_core::hf::HF_BASE.to_string(),
-            // Never a token: the recording is what anyone is answered.
-            token: String::new(),
+            // The token lifts the anonymous limit; the answers kept are the
+            // listings' and trees', which a gated repo's refusal aside are
+            // what anyone is answered.
+            token: std::env::var("HF_TOKEN").unwrap_or_default(),
         },
         kept: std::sync::Mutex::new(kept),
     };
     let before = hub.kept.lock().unwrap().len();
     for (q, _, _) in QUERIES.into_iter().chain(LATER) {
         for (card, room) in cards() {
-            let found = find::find(&hub, q, None, Some(room)).await.unwrap();
-            eprintln!("{q:20} {card:5} {}", line(&found));
-            assert!(
-                !matches!(
+            let plain = find::find(&hub, &no_headers(), q, None, Some(room))
+                .await
+                .unwrap();
+            let big = find::find(&hub, &TooBig::on(room), q, None, Some(room))
+                .await
+                .unwrap();
+            for (how, found) in [("", &plain), (" (too big by header)", &big)] {
+                eprintln!("{q:20} {card:5}{how} {}", line(found));
+                assert!(
+                    !matches!(
+                        found.answer,
+                        FindAnswer::RateLimited | FindAnswer::Unreachable
+                    ),
+                    "{q}: {:?} {:?} — nothing saved; run the script again later",
                     found.answer,
-                    FindAnswer::RateLimited | FindAnswer::Unreachable
-                ),
-                "{q}: {:?} {:?} — nothing saved; run the script again later",
-                found.answer,
-                found.notes
-            );
+                    found.notes
+                );
+            }
         }
     }
     let kept = hub.kept.lock().unwrap();

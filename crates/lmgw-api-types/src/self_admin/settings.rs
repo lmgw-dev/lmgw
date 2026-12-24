@@ -109,6 +109,9 @@ pub struct SettingsRead {
     pub chat_voice_audio_input: String,
     /// Tokens of knowledge-base excerpts one Chat turn may carry.
     pub chat_kb_budget_tokens: u32,
+    /// Titles from cloud models (off: only a conversation on a local model
+    /// gets a title from its model).
+    pub chat_titles_from_cloud: bool,
     /// The image and audio tools' default models, in the shape
     /// `lmgw__settings_set chat_media_defaults` takes back; an absent field
     /// is no default.
@@ -215,14 +218,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The 55 keys are all there on a default value, the optionals as `null`
+    /// The 56 keys are all there on a default value, the optionals as `null`
     /// (a key that is there, never left out), the token map an empty object,
     /// the secrets as `has_*` flags.
     #[test]
     fn a_default_answer_sends_every_key_with_the_unset_ones_null() {
         let wire = serde_json::to_value(SettingsRead::default()).unwrap();
         let keys = wire.as_object().unwrap();
-        assert_eq!(keys.len(), 55, "{wire}");
+        assert_eq!(keys.len(), 56, "{wire}");
         for nullable in ["chat_profile", "builds_dir", "builds_dir_warning"] {
             assert!(keys[nullable].is_null(), "{nullable}: {wire}");
         }

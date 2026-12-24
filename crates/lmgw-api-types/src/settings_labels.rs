@@ -20,7 +20,7 @@ pub const NETWORK: &str = "Network & access";
 /// Admission control and the GPU hold.
 pub const GPU: &str = "GPU";
 /// The container defaults every model of a class inherits.
-pub const RUNTIMES: &str = "Runtimes";
+pub const RUNTIMES: &str = "Model containers";
 /// Container builds: forge tokens, the builds directory, the update check
 /// (the category's slug and route stay `backends`).
 pub const ENGINES: &str = "Engines";
@@ -43,13 +43,13 @@ pub const ACCOUNTS: &str = "Accounts";
 pub const DEVICES: &str = "Devices";
 /// GPU → Admission.
 pub const ADMISSION: &str = "Admission";
-/// Runtimes → the chat class (llama-server).
+/// Model containers → the chat class (llama-server).
 pub const CHAT_CLASS: &str = "Chat";
-/// Runtimes → the aux class (embeddings, rerank, decisions).
-pub const AUX_CLASS: &str = "Aux";
-/// Runtimes → the audio class (audio.cpp).
+/// Model containers → the aux class (embeddings, rerank, decisions).
+pub const AUX_CLASS: &str = "Embeddings, rerank and decisions";
+/// Model containers → the audio class (audio.cpp).
 pub const AUDIO_CLASS: &str = "Audio";
-/// Runtimes → the image class (stable-diffusion.cpp).
+/// Model containers → the image class (stable-diffusion.cpp).
 pub const IMAGE_CLASS: &str = "Image";
 /// Engines → Forge tokens: the card, and the one setting on it.
 pub const FORGE_TOKENS: &str = "Forge tokens";
@@ -97,7 +97,7 @@ pub const UNLOAD_TIMEOUT: &str = "Unload timeout";
 /// `vram.queue_timeout_seconds`.
 pub const QUEUE_TIMEOUT: &str = "Queue timeout";
 /// `vram.enabled`.
-pub const ARBITRATE_GPU_MEMORY: &str = "Arbitrate GPU memory";
+pub const ARBITRATE_GPU_MEMORY: &str = "Check that models fit";
 /// `vram.budget_mb`.
 pub const BUDGET: &str = "Budget";
 /// `vram.fallback_on_external`.
@@ -184,33 +184,33 @@ pub const LOAD_TIMEOUT_AT: SettingPath = SettingPath(&[GPU, ADMISSION, LOAD_TIME
 pub const UNLOAD_TIMEOUT_AT: SettingPath = SettingPath(&[GPU, ADMISSION, UNLOAD_TIMEOUT]);
 /// GPU → Admission → Queue timeout.
 pub const QUEUE_TIMEOUT_AT: SettingPath = SettingPath(&[GPU, ADMISSION, QUEUE_TIMEOUT]);
-/// GPU → Admission → Arbitrate GPU memory.
+/// GPU → Admission → Check that models fit.
 pub const ADMISSION_AT: SettingPath = SettingPath(&[GPU, ADMISSION, ARBITRATE_GPU_MEMORY]);
 /// GPU → Admission → Budget.
 pub const BUDGET_AT: SettingPath = SettingPath(&[GPU, ADMISSION, BUDGET]);
 /// GPU → Admission → Fall back when VRAM outside lmgw's control is short.
 pub const FALLBACK_ON_EXTERNAL_AT: SettingPath =
     SettingPath(&[GPU, ADMISSION, FALLBACK_ON_EXTERNAL]);
-/// Runtimes → Chat → Models dir.
+/// Model containers → Chat → Models dir.
 pub const CHAT_MODELS_DIR_AT: SettingPath = SettingPath(&[RUNTIMES, CHAT_CLASS, MODELS_DIR]);
-/// Runtimes → Aux → Models dir.
+/// Model containers → Embeddings, rerank and decisions → Models dir.
 pub const AUX_MODELS_DIR_AT: SettingPath = SettingPath(&[RUNTIMES, AUX_CLASS, MODELS_DIR]);
-/// Runtimes → Audio → Models dir.
+/// Model containers → Audio → Models dir.
 pub const AUDIO_MODELS_DIR_AT: SettingPath = SettingPath(&[RUNTIMES, AUDIO_CLASS, MODELS_DIR]);
-/// Runtimes → Image → Models dir.
+/// Model containers → Image → Models dir.
 pub const IMAGE_MODELS_DIR_AT: SettingPath = SettingPath(&[RUNTIMES, IMAGE_CLASS, MODELS_DIR]);
-/// Runtimes → Chat → Image.
+/// Model containers → Chat → Image.
 pub const CHAT_IMAGE_AT: SettingPath = SettingPath(&[RUNTIMES, CHAT_CLASS, IMAGE]);
-/// Runtimes → Aux → Image.
+/// Model containers → Embeddings, rerank and decisions → Image.
 pub const AUX_IMAGE_AT: SettingPath = SettingPath(&[RUNTIMES, AUX_CLASS, IMAGE]);
-/// Runtimes → Audio → Image.
+/// Model containers → Audio → Image.
 pub const AUDIO_IMAGE_AT: SettingPath = SettingPath(&[RUNTIMES, AUDIO_CLASS, IMAGE]);
-/// Runtimes → Image → Image.
+/// Model containers → Image → Image.
 pub const IMAGE_IMAGE_AT: SettingPath = SettingPath(&[RUNTIMES, IMAGE_CLASS, IMAGE]);
-/// Runtimes → Audio → Catalog downloads.
+/// Model containers → Audio → Catalog downloads.
 pub const CATALOG_DOWNLOADS_AT: SettingPath =
     SettingPath(&[RUNTIMES, AUDIO_CLASS, CATALOG_DOWNLOADS]);
-/// Runtimes → Audio → Clip transcripts.
+/// Model containers → Audio → Clip transcripts.
 pub const CLIP_TRANSCRIPTS_AT: SettingPath =
     SettingPath(&[RUNTIMES, AUDIO_CLASS, CLIP_TRANSCRIPTS]);
 /// Engines → Forge tokens.
@@ -225,15 +225,15 @@ pub const REALTIME_ASR_AT: SettingPath = SettingPath(&[REALTIME, VOICE_CASCADE, 
 pub const REALTIME_TTS_AT: SettingPath = SettingPath(&[REALTIME, VOICE_CASCADE, TEXT_TO_SPEECH]);
 /// Chat → Voice → Speech to text.
 pub const CHAT_STT_AT: SettingPath = SettingPath(&[CHAT, CHAT_VOICE, SPEECH_TO_TEXT]);
-/// Runtimes → Chat → Extra podman run args.
+/// Model containers → Chat → Extra podman run args.
 pub const CHAT_RUN_ARGS_AT: SettingPath = SettingPath(&[RUNTIMES, CHAT_CLASS, EXTRA_RUN_ARGS]);
-/// Runtimes → Aux → Extra podman run args.
+/// Model containers → Embeddings, rerank and decisions → Extra podman run args.
 pub const AUX_RUN_ARGS_AT: SettingPath = SettingPath(&[RUNTIMES, AUX_CLASS, EXTRA_RUN_ARGS]);
-/// Runtimes → Audio → Extra podman run args.
+/// Model containers → Audio → Extra podman run args.
 pub const AUDIO_RUN_ARGS_AT: SettingPath = SettingPath(&[RUNTIMES, AUDIO_CLASS, EXTRA_RUN_ARGS]);
-/// Runtimes → Image → Extra podman run args.
+/// Model containers → Image → Extra podman run args.
 pub const IMAGE_RUN_ARGS_AT: SettingPath = SettingPath(&[RUNTIMES, IMAGE_CLASS, EXTRA_RUN_ARGS]);
-/// Runtimes → Audio → Backend.
+/// Model containers → Audio → Backend.
 pub const AUDIO_BACKEND_AT: SettingPath = SettingPath(&[RUNTIMES, AUDIO_CLASS, BACKEND]);
 
 /// The models dir of download target (or class) `target` — `chat`, `aux`,
@@ -329,17 +329,17 @@ mod tests {
         );
         assert_eq!(
             models_dir_at("audio").to_string(),
-            "Settings → Runtimes → Audio → Models dir"
+            "Settings → Model containers → Audio → Models dir"
         );
         assert_eq!(models_dir_at("other"), CHAT_MODELS_DIR_AT);
         assert_eq!(
             image_at("audio").to_string(),
-            "Settings → Runtimes → Audio → Image"
+            "Settings → Model containers → Audio → Image"
         );
         assert_eq!(image_at("other"), CHAT_IMAGE_AT);
         assert_eq!(
             run_args_at("image").to_string(),
-            "Settings → Runtimes → Image → Extra podman run args"
+            "Settings → Model containers → Image → Extra podman run args"
         );
         assert_eq!(run_args_at("other"), CHAT_RUN_ARGS_AT);
     }

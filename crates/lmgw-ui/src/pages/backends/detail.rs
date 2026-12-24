@@ -21,11 +21,14 @@ use super::list::{build_state, display_name};
 use super::route::Sel;
 use super::run_log::progress_words;
 use super::{
-    ago, engine_label, extra_short, local_ts, run_tag, sha7, status_chip, tag_only, use_bk,
+    ago, engine_label, extra_short, local_ts, run_tag, sha7, status_chip, tag_only, tip_ts, use_bk,
     use_chips, Bk, EditorSeed,
 };
 use crate::widgets::nav_split::{track_scroll, DetailHead};
-use crate::widgets::{ActionRow, CopyBtn, Ico, Icon, InfoRow, MenuItem, PrefGroup, StackRow};
+use crate::widgets::{
+    fig_or_dash, ActionRow, CopyBtn, Ico, Icon, InfoRow, LoadError, Loading, MenuItem, PrefGroup,
+    StackRow,
+};
 
 #[component]
 pub fn DetailPane(sel: Memo<Option<Sel>>, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
@@ -80,17 +83,25 @@ fn Unknown(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
             title=Signal::stored("Build".to_string())
             scrolled=scrolled
         />
-        <div class="mdetail-empty">
-            {move || match bk.builds_err.get() {
-                Some(e) => {
-                    view! {
-                        <p>"Loading the builds failed: " {e}</p>
-                        <button class="btn sm" on:click=move |_| bk.load_builds()>"Retry"</button>
+        <div class="detail-scroll mdetail-scroll">
+            <div class="detail-flow">
+                {move || match bk.builds_err.get() {
+                    Some(_) => {
+                        view! {
+                            <LoadError
+                                what="the builds"
+                                error=Signal::derive(move || bk.builds_err.get())
+                                retry=Callback::new(move |()| bk.load_builds())
+                            />
+                        }
+                            .into_any()
                     }
-                        .into_any()
-                }
-                None => view! { <p>"Loading…"</p> }.into_any(),
-            }}
+                    None => {
+                        view! { <Loading what="the build" retry=Callback::new(move |()| bk.load_builds())/> }
+                            .into_any()
+                    }
+                }}
+            </div>
         </div>
     }
 }
@@ -105,8 +116,12 @@ fn Gone(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
             title=Signal::stored("Not found".to_string())
             scrolled=scrolled
         />
-        <div class="mdetail-empty">
-            <p>"This build is not on this gateway (any more). Pick another in the list."</p>
+        <div class="detail-scroll mdetail-scroll">
+            <crate::widgets::StatusPage
+                icon=Ico::Layers
+                title="This build is not here"
+                text="It is not on this gateway (any more). Pick another in the list."
+            />
         </div>
     }
 }
@@ -117,13 +132,15 @@ fn Overview(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
     let bk = use_bk();
     let bus = crate::live::use_live();
     let scrolled = RwSignal::new(false);
+    // Each figure "—" until its read has answered: a 0 before it would say
+    // none.
     let counts = move || {
-        let n = bk.builds.with(|b| b.as_ref().map_or(0, Vec::len));
-        let running = bk.live.with(|m| m.len());
+        let n = bk.builds.with(|b| b.as_ref().map(Vec::len));
+        let running = n.map(|_| bk.live.with(|m| m.len()));
         let upd = bus
             .updates
-            .with(|u| u.as_ref().map_or(0, |u| u.builds_with_updates));
-        (n, running, upd)
+            .with(|u| u.as_ref().map(|u| u.builds_with_updates));
+        (fig_or_dash(n), fig_or_dash(running), fig_or_dash(upd))
     };
     let last_check = move || {
         bus.updates
@@ -146,7 +163,7 @@ fn Overview(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
                         <Icon ico=Ico::Layers/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Engines"</h1>
+                        <h2>"Engines"</h2>
                         <div class="sub">
                             "The container images lmgw's engines run in: built here from git, or pulled from a registry."
                         </div>
@@ -154,9 +171,9 @@ fn Overview(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
                 </div>
                 {usage_notice(bk)}
                 <PrefGroup title="Builds">
-                    <InfoRow title="Configured" value=move || counts().0.to_string()/>
-                    <InfoRow title="Running now" value=move || counts().1.to_string()/>
-                    <InfoRow title="With newer inputs" value=move || counts().2.to_string()/>
+                    <InfoRow title="Configured" value=move || counts().0/>
+                    <InfoRow title="Running now" value=move || counts().1/>
+                    <InfoRow title="With newer inputs" value=move || counts().2/>
                     <ActionRow
                         title="Check for updates now"
                         sub=move || format!("Every build's ref and unpinned extras, and the registry images in use. Last full check: {}", last_check())
@@ -199,7 +216,7 @@ fn backend_words(v: &BuildView) -> String {
         GpuBackend::Cuda => "CUDA".to_string(),
         GpuBackend::Vulkan => "Vulkan".to_string(),
         GpuBackend::Rocm => "ROCm".to_string(),
-        GpuBackend::Cpu => "CPU".to_string(),
+        GpuBackend::Cpu => "None: runs on the CPU".to_string(),
     };
     if let Some(c) = s
         .cuda_version
@@ -356,7 +373,7 @@ fn BuildDetail(id: i64, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView
                     .unwrap_or_else(|| r.started_at.clone())
             })
             .map(|w| {
-                let title = local_ts(&w);
+                let title = tip_ts(&w);
                 view! { <span class="chip" title=title>{ago(&w)}</span> }
             });
         let engine = v.with(|v| {
@@ -382,7 +399,7 @@ fn BuildDetail(id: i64, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView
                         <Icon ico=Ico::Layers/>
                     </div>
                     <div class="hero-text">
-                        <h1 title=move || name.get()>{move || name.get()}</h1>
+                        <h2 title=move || name.get()>{move || name.get()}</h2>
                         <div class="sub mono-sub" title=spec(|v| v.build.spec.repo_url.clone())>
                             {spec(|v| v.build.spec.repo_url.clone())}
                         </div>
@@ -612,7 +629,7 @@ fn TableDetail(
                         <Icon ico=glyph/>
                     </div>
                     <div class="hero-text">
-                        <h1>{title}</h1>
+                        <h2>{title}</h2>
                         <div class="sub">{sub}</div>
                     </div>
                 </div>

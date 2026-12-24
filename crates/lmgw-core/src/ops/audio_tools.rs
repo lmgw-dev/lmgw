@@ -91,14 +91,14 @@ pub async fn audio_catalog_act(
         "download" => {
             let package = package.map(str::trim).unwrap_or_default();
             let (Some(family), false) = (family, package.is_empty()) else {
-                return Err("pass family and package".into());
+                return Err("Pass family and package".into());
             };
             Ok(dto::AudioCatalogAnswer::Download(
                 audio::catalog_download(state, family, package).await?,
             ))
         }
         other => Err(format!(
-            "unknown action '{other}' (list, refresh, download)"
+            "Unknown action '{other}' (list, refresh, download)"
         )),
     }
 }
@@ -187,7 +187,7 @@ pub(super) async fn audio_model_get(
     let found: Option<&AudioModel> = match (id, model_id) {
         (Some(id), _) => snap.audio_models.iter().find(|m| m.id == id),
         (None, Some(mid)) => snap.audio_models.iter().find(|m| m.model_id == mid),
-        (None, None) => return Err("pass id or model_id".into()),
+        (None, None) => return Err("This action needs an id or a model id".into()),
     };
     let Some(m) = found else {
         return Ok(None);

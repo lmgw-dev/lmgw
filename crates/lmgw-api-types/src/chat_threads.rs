@@ -232,6 +232,70 @@ pub struct ReplyEdited {
     pub message: Message,
 }
 
+/// `POST /chat/api/threads/{id}/messages/{mid}/delete`'s body, which may be
+/// absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageDelete {
+    /// How many messages the client told the user go along with the
+    /// message: its `following` as the client read it. When the message has
+    /// another number under it at the delete (another device added a turn
+    /// meanwhile), nothing is deleted and the answer is `409
+    /// following_changed` with the number now ([`FollowingChanged`]).
+    /// Absent: the delete takes what is under it, whatever that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub expect: Option<u32>,
+}
+
+/// `409 following_changed` from `POST …/messages/{mid}/delete`: the
+/// message has another number of messages under it than the body's
+/// `expect`, and nothing was deleted. The house error's `code`, `message`
+/// and `field` (`expect`), with the number now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FollowingChanged {
+    /// `following_changed`.
+    pub code: String,
+    pub message: String,
+    /// `expect`.
+    pub field: Option<String>,
+    /// How many messages are under the message now: what a delete of it
+    /// takes along, and the `expect` to send when the user agrees to that.
+    pub following: u32,
+}
+
+/// `POST /chat/api/threads/{id}/messages/{mid}/delete`'s answer: the
+/// message went with everything under it — what followed it, and the answers
+/// kept aside below it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageDeleted {
+    /// Always `true`.
+    pub ok: bool,
+    /// How many messages went, the message itself included.
+    pub deleted: u32,
+    /// Their ids, the message first.
+    pub ids: Vec<i64>,
+    /// When the message was the chosen one of several answers: the answer
+    /// the conversation follows in its place (the one written just before
+    /// it, else the one after). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub chosen: Option<i64>,
+}
+
+/// `POST /chat/api/threads/{id}/variant`'s body: the answer the
+/// conversation follows from here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct VariantChoice {
+    /// A message of the thread: one of the ids a message's `variants` lists.
+    pub message_id: i64,
+}
+
 // ---------------------------------------------------------------------------
 // The open thread
 // ---------------------------------------------------------------------------
@@ -245,7 +309,10 @@ pub struct ThreadDetail {
     /// The thread with `voice_resolved` and `continue`: whether its last
     /// reply can be continued.
     pub thread: Thread,
-    /// Every message, oldest first.
+    /// The conversation as it is followed, oldest first: from the first
+    /// message, at each step the chosen answer (`Message::variants` names
+    /// the others). Answers kept aside, and what follows them, are not in
+    /// it.
     pub messages: Vec<Message>,
     /// Files attached to the next message, not sent yet.
     pub draft_attachments: Vec<AttachmentMeta>,
@@ -261,6 +328,33 @@ pub struct ThreadDetail {
 pub struct Message {
     pub id: i64,
     pub thread_id: i64,
+    /// The message before this one in its conversation; absent on the
+    /// thread's first message. Answers given to one message again share it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub parent_id: Option<i64>,
+    /// On a message whose parent has more than one child — a reply whose
+    /// message was answered more than once (Regenerate keeps the earlier
+    /// answers): which of them this is, and all of them (`POST
+    /// /chat/api/threads/{id}/variant` picks another). Absent on a message
+    /// its parent has alone. A regenerate never forks a user message or a
+    /// task result off the line, so in practice only replies carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub variants: Option<Variants>,
+    /// How many messages a delete of this one takes with it: everything
+    /// under it, what follows it in the conversation and the answers kept
+    /// aside below it (the delete's `deleted` is this plus one). Absent (0)
+    /// on a message with nothing under it: the conversation's last message,
+    /// or the last of an answer kept aside.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub following: u32,
+    /// On a user message: how many messages an edit and resend of it
+    /// deletes. That is everything under it (`following`) but the late MCP
+    /// task results among them, which stay after it and are answered again.
+    /// Absent (0) when it deletes none, and on every other role.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub resend_deletes: u32,
     /// `user`, `assistant`, or `tool` (a late MCP task result).
     pub role: String,
     pub content: String,
@@ -314,6 +408,87 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
     pub pending_approvals: Option<Vec<ApprovalRequest>>,
+    /// On a reply: how it ended, when it did not end as the model's whole
+    /// answer. Absent for a whole answer, on every other role, and on
+    /// replies saved before it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub end: Option<TurnEnd>,
+    /// On a reply whose `end` is `failed` or `cut`: what went wrong, in a
+    /// sentence. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub error: Option<String>,
+    /// On a `failed` reply: the code its turn's `error` frame carried
+    /// (`chat_frames::ErrorFrame::code`), so a reload words it the same.
+    /// Absent otherwise, and on replies saved before it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub error_code: Option<String>,
+    /// On a `failed` reply: that frame's facts
+    /// (`chat_frames::ErrorFrame::facts`). Absent where it had none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub error_facts: Option<crate::chat_frames::TurnErrorFacts>,
+}
+
+/// The answers given to one message ([`Message::variants`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Variants {
+    /// Which answer this is, from 1, in the order they were written.
+    pub index: u32,
+    /// How many answers there are.
+    pub count: u32,
+    /// Their ids, in the order they were written (`ids[index - 1]` is this
+    /// one).
+    pub ids: Vec<i64>,
+}
+
+/// How a reply ended when it was not the model's whole answer
+/// ([`Message::end`], the `done` frame's `end`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum TurnEnd {
+    /// Its reader stopped it: the page's Stop, a reload or a closed page
+    /// (the server cannot tell these apart), or its caller's own stop.
+    Stopped,
+    /// The model ran out of room: its output limit (`max_tokens`) or its
+    /// context filled up (finish reason `length`).
+    Length,
+    /// Refused or failed before any of the answer came. Its row holds no
+    /// text, `error` says why, and it is left out of what the next turn
+    /// sends the model.
+    Failed,
+    /// The upstream's stream ended without its last event (its finish), or
+    /// broke part way: a container that was killed, a dropped connection.
+    /// `error` says what happened.
+    Cut,
+}
+
+impl TurnEnd {
+    /// The value as it is stored and sent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Length => "length",
+            Self::Failed => "failed",
+            Self::Cut => "cut",
+        }
+    }
+
+    /// [`Self::as_str`]'s value back; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "stopped" => Some(Self::Stopped),
+            "length" => Some(Self::Length),
+            "failed" => Some(Self::Failed),
+            "cut" => Some(Self::Cut),
+            _ => None,
+        }
+    }
 }
 
 /// What extraction found in an attachment (`AttachmentMeta::meta`): which
@@ -734,6 +909,10 @@ pub struct SearchHit {
     /// (private-use characters; escape the text before turning them into
     /// markup).
     pub snippet: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

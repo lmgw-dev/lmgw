@@ -193,7 +193,8 @@ async fn a_tool_turns_frames_are_the_documented_types() {
     }
 }
 
-/// An upstream that fails: error, then done {aborted}.
+/// An upstream that fails: error, then done {aborted} naming the reply row
+/// kept for it, marked failed.
 #[tokio::test]
 async fn a_refused_turns_frames_are_the_documented_types() {
     let mock = MockServer::start().await;
@@ -207,7 +208,13 @@ async fn a_refused_turns_frames_are_the_documented_types() {
     let events = sse_events(&send(&gw, tid, "hi").await);
     let seen = typed_frames(&events);
     has(&seen, &["error", "done"]);
-    assert_eq!(events.last().unwrap().1, json!({"aborted": true}));
+    let done = &events.last().unwrap().1;
+    assert_eq!(
+        (done["aborted"].as_bool(), done["end"].as_str()),
+        (Some(true), Some("failed")),
+        "{done}"
+    );
+    assert!(done["message_id"].as_i64().unwrap() > 0, "{done}");
 }
 
 /// A send with `speak`, the read-aloud of a stored reply and a warm-up.

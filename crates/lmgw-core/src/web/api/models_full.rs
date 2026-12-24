@@ -27,7 +27,7 @@ pub(super) async fn models_full(State(st): State<SharedState>) -> Response {
 /// [`mirror`], which refuses a row its API type cannot hold whole.
 async fn models_view(st: &SharedState) -> Result<dto::ModelsFull, String> {
     let snap = st.snapshot();
-    let failed = |e: String| format!("failed to load model lists: {e}");
+    let failed = |e: String| format!("Failed to load model lists: {e}");
     let mut aliases: Vec<dto::AliasView> = snap
         .aliases
         .values()
@@ -39,6 +39,10 @@ async fn models_view(st: &SharedState) -> Result<dto::ModelsFull, String> {
             upstream_model_id: a.upstream_model_id.clone(),
             param_overrides: (&a.param_overrides).into(),
             enabled: a.enabled,
+            upstream_enabled: snap
+                .upstreams
+                .get(&a.upstream_id)
+                .is_some_and(|u| u.enabled),
             capabilities_override: a.capabilities_override.clone(),
             fallback: a.fallback.clone(),
         })
@@ -100,7 +104,7 @@ async fn models_view(st: &SharedState) -> Result<dto::ModelsFull, String> {
         .map_err(failed)?;
     let rows = crate::store::list_audio_models(&st.db)
         .await
-        .map_err(|_| "failed to load model lists".to_string())?;
+        .map_err(|_| "Failed to load model lists".to_string())?;
     // What each audio row is charged and why (realtime design §9.4): the
     // learned residency, or the on-disk size it stands in for. A plain loop
     // for the same reason as the candidate loop below; the on-disk size is
@@ -186,6 +190,8 @@ async fn models_view(st: &SharedState) -> Result<dto::ModelsFull, String> {
         audio,
         image,
         passthrough,
+        failed_starts: st.failed_starts.list(),
+        stopped_by_itself: st.stopped_by_itself.list(),
     })
 }
 

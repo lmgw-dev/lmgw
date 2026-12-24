@@ -23,7 +23,7 @@ pub(super) const NARROW_BELOW: f64 = 800.0;
 const CONF: SplitConf = SplitConf {
     class: "models-split",
     width_key: "models.list.width",
-    list_width: (300, 38, 440),
+    list_width: SplitConf::LONG_LIST,
     detail_min: 440,
     narrow_below: NARROW_BELOW,
     handle_label: "Resize the list",

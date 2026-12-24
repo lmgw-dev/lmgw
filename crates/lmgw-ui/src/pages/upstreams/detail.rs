@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::{list_query, Page, Sel};
 use crate::widgets::nav_split::{track_scroll, DetailHead};
-use crate::widgets::{ActionRow, Ico, Icon, PrefGroup};
+use crate::widgets::{fig_or_dash, ActionRow, Ico, Icon, PrefGroup, StatusPage};
 
 #[component]
 pub(super) fn DetailPane(
@@ -43,7 +43,7 @@ pub(super) fn DetailPane(
             return view! { <Gone narrow=narrow back=back/> }.into_any();
         }
         match s {
-            None => view! { <StatusPage page=page narrow=narrow back=back/> }.into_any(),
+            None => view! { <Summary page=page narrow=narrow back=back/> }.into_any(),
             Some(Sel::New) => {
                 view! { <super::editor::UpDetail page=page id=None narrow=narrow back=back/> }
                     .into_any()
@@ -58,7 +58,7 @@ pub(super) fn DetailPane(
 
 /// Nothing selected: what the list holds, and the way to add one.
 #[component]
-fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
+fn Summary(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
     let scrolled = RwSignal::new(false);
     let rows = move || {
         page.list.with(|l| {
@@ -74,13 +74,14 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
             by
         })
     };
+    // Counted from the list once it is read; "—" before that.
     let state = move || {
         page.list.with(|l| {
-            let l = l.as_deref().unwrap_or_default();
+            let l = l.as_deref()?;
             let off = l.iter().filter(|u| !u.enabled).count();
             let quota = l.iter().filter(|u| u.quota.is_some()).count();
             let passthrough = l.iter().filter(|u| u.enabled && u.expose_all).count();
-            (l.len(), off, quota, passthrough)
+            Some((l.len(), off, quota, passthrough))
         })
     };
     view! {
@@ -92,7 +93,7 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                         <Icon ico=Ico::Cloud/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Upstreams"</h1>
+                        <h2>"Upstreams"</h2>
                         <div class="sub">
                             "Where requests go: cloud providers, and servers lmgw does not start itself. Pick one in the list, or add one."
                         </div>
@@ -100,22 +101,24 @@ fn StatusPage(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoVi
                 </div>
                 <PrefGroup title="In the list">
                     {move || {
-                        let (n, off, quota, passthrough) = state();
-                        let line = |title: &'static str, v: usize| {
+                        let s = state();
+                        let line = |title: &'static str, v: Option<usize>| {
                             view! {
                                 <div class="prow">
                                     <div class="prow-text">
                                         <span class="prow-title">{title}</span>
                                     </div>
-                                    <span class="prow-value">{crate::fmt::grouped(v as u64)}</span>
+                                    <span class="prow-value">
+                                        {fig_or_dash(v.map(|v| crate::fmt::grouped(v as u64)))}
+                                    </span>
                                 </div>
                             }
                         };
                         view! {
-                            {line("Upstreams", n)}
-                            {line("Disabled", off)}
-                            {line("Out of quota", quota)}
-                            {line("Exposing their whole catalog", passthrough)}
+                            {line("Upstreams", s.map(|s| s.0))}
+                            {line("Disabled", s.map(|s| s.1))}
+                            {line("Out of quota", s.map(|s| s.2))}
+                            {line("Exposing their whole catalog", s.map(|s| s.3))}
                         }
                     }}
                 </PrefGroup>
@@ -161,12 +164,15 @@ fn Gone(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
         <DetailHead narrow=narrow back=back title="Not here" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll">
             <div class="detail-flow">
-                <div class="mdetail-empty">
-                    <p>"This upstream is not in the gateway's config: it was deleted, or the link names one that never was."</p>
+                <StatusPage
+                    icon=Ico::Cloud
+                    title="Upstream not found"
+                    text="This upstream is not in the gateway's config: it was deleted, or the link names one that never was."
+                >
                     <button type="button" class="btn" on:click=move |_| back.run(())>
                         "Back to the list"
                     </button>
-                </div>
+                </StatusPage>
             </div>
         </div>
     }

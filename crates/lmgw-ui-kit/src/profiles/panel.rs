@@ -156,13 +156,19 @@ pub fn ProfilesPanel(
                 </div>
                 {move || error.get().map(|e| view! { <div class="field-err" role="alert">{e}</div> })}
                 <Show when=move || loaded.get() && list.with(|l| l.profiles.is_empty())>
-                    <div class="field-hint">"No profiles yet. Threads use none: the default behaviour."</div>
+                    <div class="field-hint">"No profiles yet. Conversations use none: the default behaviour."</div>
                 </Show>
-                <For each=move || list.get().profiles key=|p| (p.id, p.name.clone()) let:p>
+                // Keyed by the profile alone: a rename is read into its row, which
+                // stays the same element (its focus with it).
+                <For each=move || list.get().profiles key=|p| p.id let:p>
                     {
                         let id = p.id;
                         let builtin = p.builtin.is_some();
-                        let name = p.name.clone();
+                        let first = p.name.clone();
+                        let name = move || {
+                            list.with(|l| l.profiles.iter().find(|x| x.id == id).map(|x| x.name.clone()))
+                                .unwrap_or_else(|| first.clone())
+                        };
                         view! {
                             <button
                                 type="button"

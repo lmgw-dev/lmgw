@@ -47,11 +47,11 @@ pub(crate) async fn write(
     };
     crate::store::set_gpu_pin(&state.db, class, id, pin.as_deref())
         .await
-        .map_err(|e| format!("the GPU pin could not be saved: {e}"))?;
+        .map_err(|e| format!("The GPU pin could not be saved: {e}"))?;
     state
         .reload_snapshot()
         .await
-        .map_err(|e| format!("the GPU pin was saved but not reloaded: {e}"))?;
+        .map_err(|e| format!("The GPU pin was saved but not reloaded: {e}"))?;
     Ok(())
 }
 

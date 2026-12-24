@@ -167,6 +167,7 @@ fn csv_header(lab: LabKind) -> String {
         LabKind::Image => export_csv_media::image_header(),
         LabKind::Audio => export_csv_media::audio_header(),
         LabKind::Documents => export_csv_documents::header(),
+        LabKind::Video => export_csv_media::video_header(),
     }
 }
 
@@ -177,6 +178,7 @@ fn csv_rows(lab: LabKind, g: &lmgw_api_types::lab_store::LabGroupView) -> String
         LabKind::Image => export_csv_media::image_rows(g),
         LabKind::Audio => export_csv_media::audio_rows(g),
         LabKind::Documents => export_csv_documents::rows(g),
+        LabKind::Video => export_csv_media::video_rows(g),
     }
 }
 

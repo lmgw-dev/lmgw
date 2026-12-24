@@ -172,7 +172,8 @@ impl GpuBlock {
     pub fn how_it_ends(&self) -> &'static str {
         match self {
             Self::Hold => {
-                "release the hold (tray, dashboard titlebar, or lmgw__hold_set active=false)"
+                "release the hold (tray, the hold pill at the foot of the dashboard's sidebar, or \
+                 lmgw__hold_set active=false)"
             }
             Self::Benchmark(_) => {
                 "wait for the run to finish, or cancel it (Benchmarks page, or lmgw__bench_cancel)"

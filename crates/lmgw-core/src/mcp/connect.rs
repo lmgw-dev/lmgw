@@ -12,6 +12,14 @@ use rmcp::{RoleClient, ServiceExt};
 use super::container::{self, Container};
 use super::*;
 
+mod attempt;
+mod call_wait;
+#[cfg(unix)]
+mod group;
+mod redirect;
+pub(super) use attempt::{abort, Attempt, Phase};
+pub(super) use redirect::describe;
+
 /// A server's live session and the tools it listed, as the handshake ends.
 type Handshake = (RunningService<RoleClient, GatewayClientHandler>, Vec<Tool>);
 
@@ -32,60 +40,101 @@ impl Connected {
 }
 
 impl McpManager {
-    /// Connect one server and store the resulting conn (used by reconcile +
-    /// test-connection). Marks `Connecting` first so the badge reflects a cold
-    /// Podman pull, then `Ready`/`Error`. Honors the backoff window (§14): a
-    /// recently-failed conn within its backoff is left `Error` untouched.
-    pub(super) async fn start_one(&self, server: &McpServer) {
+    /// Begin a connect of one server on a task of its own, which its conn
+    /// entry owns ([`McpConn::connect`]), and return it without waiting for
+    /// it (used by the reconcile, the status tick, the lazy list, a call). Marks
+    /// `Connecting` first so the badge reflects a cold Podman pull, then
+    /// `Ready`/`Error`. Honors the backoff window (§14): a recently-failed
+    /// conn within its backoff is left `Error` untouched. The connect is of
+    /// the row published now, not of `server` when the caller's is older.
+    /// The connect that holds the entry after this, if one does: this one,
+    /// or one of the same config already in flight.
+    pub(super) async fn begin_start(&self, server: &McpServer) -> Option<Attempt> {
         // A device row is never dialled: it waits for its device's link
         // (client-apps design §5.2, `host`).
-        if server.is_device() {
-            return;
+        if server.is_device() || !self.may_connect() {
+            return None;
         }
-        let hash = connection_config_hash(server);
+        let app = self.app();
 
         // Atomically *claim* the connect under one write lock so concurrent
         // callers (lazy `tools/list`, the 5s tick, reconcile) can't each spawn a
         // duplicate `podman run` for the same server:
-        // - already `Connecting` ⇒ an attempt is in flight, bail;
+        // - already `Connecting` the same config ⇒ that attempt is the start;
+        // - `Connecting` another (an older) config ⇒ that connect is aborted
+        //   and this one claims the entry;
         // - within the backoff window after an `Error` ⇒ bail (§14, no hot-loop);
         // - otherwise mark `Connecting` and proceed (preserving the failure
         //   counter for backoff).
-        let claim = {
+        // The task is spawned, and stored, under the same lock: a stop that
+        // follows always finds it to abort.
+        let (claimed, replaced) = {
             let mut conns = self.conns.write().await;
+            // The row published now, whatever the caller holds: a caller with
+            // an older one (a call's snapshot, the tick's) must neither start
+            // the configuration it no longer has nor abort a newer one's
+            // connect, and a row deleted or switched off since is not
+            // connected at all. Read under the lock, as `settle` reads it: an
+            // edit publishes before its reconcile takes this lock, so either
+            // this sees the edit, or the edit's reconcile sees this claim and
+            // restarts it.
+            let newest = match &app {
+                Some(app) => match app.snapshot().mcp_servers.get(&server.id) {
+                    Some(row) if row.enabled => Some(row.clone()),
+                    _ => return None,
+                },
+                None => None,
+            };
+            let server = newest.as_ref().unwrap_or(server);
+            let hash = connection_config_hash(server);
             let entry = conns
                 .entry(server.id)
                 .or_insert_with(|| McpConn::stopped(hash));
+            let mut replaced = None;
             if matches!(entry.status, McpStatus::Connecting) {
-                return;
-            }
-            if let Some(last) = entry.last_attempt {
+                if entry.config_hash == hash {
+                    return entry.attempt();
+                }
+                replaced = entry.withdraw();
+            } else if let Some(last) = entry.last_attempt {
                 if matches!(entry.status, McpStatus::Error(_))
                     && last.elapsed() < backoff_delay(entry.consecutive_failures)
                 {
-                    return;
+                    return None;
                 }
             }
-            self.claim(entry, hash)
+            let claim = self.claim(entry, hash);
+            let claimed = match &app {
+                // From the claim to its outcome on a task of its own: a
+                // caller dropped mid-connect — a request whose client hung
+                // up, a reconcile inside it — used to leave the server
+                // `Connecting`, and every later attempt bailed on that
+                // claim until the gateway restarted.
+                Some(app) => {
+                    let task = tokio::spawn(attempt::run(app.clone(), server.clone(), claim));
+                    let attempt = Attempt {
+                        task: task.id(),
+                        since: entry.claimed_at.unwrap_or_else(Instant::now),
+                    };
+                    entry.connect = Some(task);
+                    Ok(attempt)
+                }
+                None => Err(claim),
+            };
+            (claimed, replaced)
         };
-
-        // From the claim to its outcome on a task of its own, which the
-        // caller waits for: a caller dropped mid-connect — a request whose
-        // client hung up, a reconcile inside it — used to leave the server
-        // `Connecting`, and every later attempt bailed on that claim until
-        // the gateway restarted.
-        match self.app() {
-            Some(app) => {
-                let server = server.clone();
-                let connect =
-                    tokio::spawn(async move { app.mcp.finish_start(server, claim).await });
-                if let Err(e) = connect.await {
-                    if e.is_panic() {
-                        std::panic::resume_unwind(e.into_panic());
-                    }
-                }
+        if replaced.is_some() {
+            self.settled.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        attempt::abort(replaced).await;
+        match claimed {
+            Ok(attempt) => Some(attempt),
+            // A manager without a gateway (a unit test's) connects in place.
+            Err(claim) => {
+                self.finish_start(server.clone(), &AtomicU64::new(claim))
+                    .await;
+                None
             }
-            None => self.finish_start(server.clone(), claim).await,
         }
     }
 
@@ -96,17 +145,20 @@ impl McpManager {
         entry.status = McpStatus::Connecting;
         entry.config_hash = hash;
         entry.claim = Some(claim);
+        entry.claimed_at = Some(Instant::now());
         claim
     }
 
-    /// [`start_one`](Self::start_one) past its claim: connect, and settle
+    /// [`begin_start`](Self::begin_start) past its claim: connect, and settle
     /// the claim as `Ready` or `Error` ([`settle`](Self::settle)). A
     /// configuration changed meanwhile is connected again, under a claim of
-    /// its own; a connect whose claim was withdrawn closes its session.
-    async fn finish_start(&self, mut server: McpServer, mut claim: u64) {
+    /// its own, which `held` then says; a connect whose claim was withdrawn
+    /// closes its session.
+    pub(super) async fn finish_start(&self, mut server: McpServer, held: &AtomicU64) {
         loop {
             let hash = connection_config_hash(&server);
             let result = self.connect(&server).await;
+            let claim = held.load(Ordering::SeqCst);
             match self.settle(&server, claim, hash, result).await {
                 Settled::Stored { ready } => {
                     // A newly-`Ready` server changed the aggregate composition
@@ -136,7 +188,7 @@ impl McpManager {
                         connected.close().await;
                     }
                     server = *current;
-                    claim = next;
+                    held.store(next, Ordering::SeqCst);
                 }
             }
         }
@@ -177,15 +229,19 @@ impl McpManager {
         if entry.claim != Some(claim) {
             return Settled::withdrawn(result);
         }
+        // This connect lets go of the entry below, unless its config moved:
+        // its own task handle is dropped (that detaches, it aborts nothing).
         match current {
             Some(None) => {
                 conns.remove(&server.id);
+                self.settled.send_modify(|n| *n = n.wrapping_add(1));
                 return Settled::withdrawn(result);
             }
             Some(Some(row)) if !row.enabled => {
-                entry.claim = None;
+                drop(entry.withdraw());
                 entry.status = McpStatus::Stopped;
                 entry.tools.clear();
+                self.settled.send_modify(|n| *n = n.wrapping_add(1));
                 return Settled::withdrawn(result);
             }
             Some(Some(row)) if connection_config_hash(&row) != hash => {
@@ -198,7 +254,8 @@ impl McpManager {
             }
             _ => {}
         }
-        entry.claim = None;
+        drop(entry.withdraw());
+        self.settled.send_modify(|n| *n = n.wrapping_add(1));
         entry.last_attempt = Some(Instant::now());
         entry.config_hash = hash;
         match result {
@@ -239,6 +296,7 @@ impl McpManager {
     /// a command such as `npx` installs its package inside the process it
     /// starts, and that cannot be told apart from the server's own start.
     pub(super) async fn connect(&self, server: &McpServer) -> Result<Connected, String> {
+        self.panic_if_asked(server.id);
         let (running, tools, container) = match server.transport {
             McpTransport::Stdio if server.is_isolated() => {
                 // lmgw's own CDI spec, made fresh and passed before `create`
@@ -342,8 +400,18 @@ impl McpManager {
                         let mut cmd = tokio::process::Command::new(&program);
                         cmd.args(&args);
                         // None of lmgw's descriptors, but its environment as
-                        // the owner set it up.
+                        // the owner set it up. It dies with lmgw, however
+                        // lmgw ends (forked on the lasting spawner thread
+                        // below), and with its connect when that is dropped
+                        // (rmcp kills it on a task, and the command kills on
+                        // drop where that task never runs: a runtime shutting
+                        // down). On unix it leads a process group of its own,
+                        // and every one of those kills, and its own end, ends
+                        // the group ([`group`]); what it started itself still
+                        // outlives an lmgw killed outright, not yet tied.
                         crate::child::stdio_only(cmd.as_std_mut());
+                        crate::child::spawner::die_with_parent(cmd.as_std_mut());
+                        cmd.kill_on_drop(true);
                         (cmd, program)
                     }
                 };
@@ -356,8 +424,18 @@ impl McpManager {
                         cmd.current_dir(cwd);
                     }
                 }
-                let transport = TokioChildProcess::new(cmd)
-                    .map_err(|e| format!("spawning `{program}`: {e}"))?;
+                let spawning = |e: std::io::Error| format!("spawning `{program}`: {e}");
+                let spawner = crate::child::spawner::Spawner::lasting().map_err(spawning)?;
+                let wrap = match container {
+                    #[cfg(unix)]
+                    None => group::leading(cmd),
+                    _ => process_wrap::tokio::CommandWrap::from(cmd),
+                };
+                let transport = spawner
+                    .run(move || TokioChildProcess::new(wrap))
+                    .await
+                    .and_then(|spawned| spawned)
+                    .map_err(spawning)?;
                 handler
                     .serve(transport)
                     .await
@@ -376,7 +454,7 @@ impl McpManager {
                 handler
                     .serve(transport)
                     .await
-                    .map_err(|e| format!("http handshake: {e}"))?
+                    .map_err(|e| format!("http handshake: {}", redirect::describe(&e)))?
             }
             McpTransport::Device => return Err(self.offline_words(server).await),
         };
@@ -384,26 +462,36 @@ impl McpManager {
             .peer()
             .list_all_tools()
             .await
-            .map_err(|e| format!("list_tools: {e}"))?;
+            .map_err(|e| format!("list_tools: {}", redirect::describe(&e)))?;
         Ok((running, tools))
     }
 
-    /// Reconcile live connections against a snapshot (§9). Called after every
-    /// `reload_snapshot()` and once on boot. Diff is the pure
-    /// [`plan_reconcile`]; this method only performs the resulting IO.
+    /// Reconcile live connections against the snapshot published now (§9).
+    /// Called after every `reload_snapshot()` and once on boot. Diff is the
+    /// pure [`plan_reconcile`]; this method only performs the resulting IO.
+    ///
+    /// The snapshot is read inside the reconcile's task, never handed in by
+    /// its caller: a reconcile of the snapshot a caller published, run after
+    /// a newer one's (a key save's just after an MCP edit's), saw the edit's
+    /// connect as a config change and restarted it into the older row.
     ///
     /// On a task of its own, which the caller waits for, as a Chat write
     /// runs to its end (`chat_live::to_its_end`): the reconcile after a
     /// reload runs inside the request that saved, and a client that hung up
-    /// on it while a connect was slow used to cut it there, its stops and
-    /// starts half done. A connect it waits on is bounded as
-    /// [`connect`](Self::connect) bounds it.
-    pub async fn reconcile(&self, snap: &Arc<Snapshot>) {
+    /// on it while a stop was slow used to cut it there, its stops and
+    /// starts half done. It waits for its stops (each bounded by the
+    /// server's `timeout_ms` and rmcp's wait for a child to end), not for the
+    /// connects it begins: those run on tasks their entries own, so neither
+    /// a save nor the boot waits for a handshake. A manager without a
+    /// gateway (a unit test's) has no snapshot, and reconciles nothing.
+    pub async fn reconcile(&self) {
         let Some(app) = self.app() else {
-            return self.reconcile_now(snap).await;
+            return;
         };
-        let snap = snap.clone();
-        let reconcile = tokio::spawn(async move { app.mcp.reconcile_now(&snap).await });
+        let reconcile = tokio::spawn(async move {
+            let snap = app.snapshot();
+            app.mcp.reconcile_now(&snap).await
+        });
         if let Err(e) = reconcile.await {
             if e.is_panic() {
                 std::panic::resume_unwind(e.into_panic());
@@ -470,9 +558,11 @@ fn build_http_transport(
         StreamableHttpClientTransportConfig::with_uri(url.trim().to_string()).custom_headers(map);
     // The default client would decode gzip (the build has the feature on for
     // the hub's reads, find-a-model design D141); a server's stream stays as
-    // it was.
+    // it was. Its redirects stay on the server's origin, where its headers
+    // belong ([`redirect`]).
     let client = reqwest::Client::builder()
         .no_gzip()
+        .redirect(redirect::policy())
         .build()
         .map_err(|e| format!("building the MCP HTTP client: {e}"))?;
     Ok(StreamableHttpClientTransport::with_client(client, config))

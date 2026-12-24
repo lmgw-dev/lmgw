@@ -280,7 +280,7 @@ fn the_learned_room_is_the_most_less_what_they_hold_now() {
         v.start_floor(&s, &fp),
     );
     let note = v
-        .growth_let_go(&t, 2 * GIB, kept, 4 * GIB)
+        .growth_let_go(&t, &[], 2 * GIB, kept, 4 * GIB)
         .expect("the room was let go");
     assert!(
         note.starts_with(GROWTH_LET_GO)
@@ -290,11 +290,15 @@ fn the_learned_room_is_the_most_less_what_they_hold_now() {
             && note.contains("(2.0 GiB for it, 4.0 GiB free), so it starts without that room:"),
         "{note}"
     );
-    assert_eq!(v.growth_let_go(&t, 2 * GIB, kept, 30 * GIB), None, "kept");
+    assert_eq!(
+        v.growth_let_go(&t, &[], 2 * GIB, kept, 30 * GIB),
+        None,
+        "kept"
+    );
     // Its margin given up too, where it fits beside the floor alone: said
     // plainly.
     let note = v
-        .growth_let_go(&t, 2 * GIB, kept, 3 * GIB + 100 * MIB)
+        .growth_let_go(&t, &[], 2 * GIB, kept, 3 * GIB + 100 * MIB)
         .expect("the room and the margin were let go");
     assert!(
         note.starts_with(GROWTH_LET_GO)
@@ -307,6 +311,40 @@ fn the_learned_room_is_the_most_less_what_they_hold_now() {
     // Forgotten: the whole floor and no room until the next reading.
     v.growth.lock().unwrap().forget(None);
     assert_eq!(v.headroom(&s).bytes, GIB);
+}
+
+/// The warning of a start that gives its room up names a card it starts on:
+/// a model pinned to card 1 was told what card 0 held, where other
+/// programs had held more, while the room it gave up was card 1's.
+/// Without a placement, the card of the machine.
+#[test]
+fn the_let_go_warning_names_a_card_of_the_start() {
+    let v = VramScheduler::new();
+    let ids = machine(&v, 2);
+    readings(&v, &ids[0], &[40 * GIB, 2 * GIB]);
+    readings(&v, &ids[1], &[20 * GIB, GIB]);
+    let (class, m, _) = chat();
+    let t = crate::vram::Target {
+        class,
+        model_id: m.into(),
+    };
+    // Card 1's: its floor, its 19 GiB of room and the margin.
+    let kept = (20 * GIB + LLAMA_MARGIN, GIB + LLAMA_MARGIN, GIB);
+    let on_one = v
+        .growth_let_go(&t, &ids[1..], 2 * GIB, kept, 4 * GIB)
+        .expect("the room was let go");
+    assert!(
+        on_one.contains("used up to 19.0 GiB more GPU memory than they hold now")
+            && on_one.contains("(on RTX 6000 Ada (card 1) they held 20.0 GiB on "),
+        "{on_one}"
+    );
+    let anywhere = v
+        .growth_let_go(&t, &[], 2 * GIB, kept, 4 * GIB)
+        .expect("the room was let go");
+    assert!(
+        anywhere.contains("(on RTX 6000 Ada (card 0) they held 40.0 GiB on "),
+        "{anywhere}"
+    );
 }
 
 /// In `fixed` mode, `headroom_mb` is kept free on every card and the
@@ -333,12 +371,12 @@ fn the_fixed_value_is_kept_on_every_card() {
     };
     let one = (GIB + LLAMA_MARGIN, GIB + LLAMA_MARGIN, GIB);
     assert_eq!(
-        v.growth_let_go(&t, 2 * GIB, one, 4 * GIB),
+        v.growth_let_go(&t, &[], 2 * GIB, one, 4 * GIB),
         None,
         "the margin kept"
     );
     let note = v
-        .growth_let_go(&t, 2 * GIB, one, 3 * GIB + 100 * MIB)
+        .growth_let_go(&t, &[], 2 * GIB, one, 3 * GIB + 100 * MIB)
         .expect("the margin was let go");
     assert!(
         note.starts_with(MARGIN_LET_GO)
@@ -349,7 +387,7 @@ fn the_fixed_value_is_kept_on_every_card() {
     );
     let nothing = (LLAMA_MARGIN, LLAMA_MARGIN, 0);
     let note = v
-        .growth_let_go(&t, 2 * GIB, nothing, 2 * GIB + 100 * MIB)
+        .growth_let_go(&t, &[], 2 * GIB, nothing, 2 * GIB + 100 * MIB)
         .expect("the margin was let go on a card that is lmgw's");
     assert!(
         note.contains("with nothing kept free for other programs here")
@@ -545,7 +583,8 @@ fn an_amount_is_set_per_card_and_refused_for_an_unknown_card() {
     assert_eq!(kept[&ids[1]].mb, 0, "nothing keeps no amount");
     let err = v
         .merge_keep_free(&mut kept, [(ids[0].clone(), always(0))].into())
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
     assert!(err.contains("at least 1 MiB"), "{err}");
     let err = v
         .merge_keep_free(
@@ -556,7 +595,8 @@ fn an_amount_is_set_per_card_and_refused_for_an_unknown_card() {
             ]
             .into(),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
     assert!(
         err.contains("GPU-gone") && err.contains("RTX 6000 Ada (card 0) (GPU-0)"),
         "{err}"

@@ -18,6 +18,7 @@ use lmgw_api_types::device_link as wire;
 use serde::Deserialize;
 
 use crate::config::{DevicesListen, DevicesSettings, DEVICES_BOUNDS};
+use crate::principal::Refusal;
 
 /// The sparse patch both saves take under `devices`.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -109,14 +110,19 @@ impl DevicesChange {
 
 /// `v` for the setting `key`, within its stated range, or the refusal that
 /// names both.
-fn bounded(key: &str, what: &str, b: wire::Bound, v: i64) -> Result<u32, String> {
+fn bounded(key: &str, what: &str, b: wire::Bound, v: i64) -> Result<u32, Refusal> {
     u32::try_from(v)
         .ok()
         .filter(|n| (b.min..=b.max).contains(n))
         .ok_or_else(|| {
-            format!(
-                "devices.{key} must be from {} to {} ({what}); got {v}",
-                b.min, b.max
+            let mut chars = what.chars();
+            let what: String = chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            Refusal::invalid(
+                format!("devices.{key}"),
+                format!("{what} must be from {} to {}; got {v}", b.min, b.max),
             )
         })
 }
@@ -130,7 +136,7 @@ fn apply_listener(
     p: &DevicesSettingsPatch,
     bind_addr: &str,
     changed: &mut Vec<DevicesChange>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let mut change = |key: &str| {
         changed.push(DevicesChange {
             key: format!("devices.{key}"),
@@ -143,17 +149,23 @@ fn apply_listener(
     }
     if let Some(v) = p.listen.as_deref() {
         next.listen = DevicesListen::parse(v).ok_or_else(|| {
-            format!(
-                "devices.listen must be loopback, all or an IP address (where the device \
-                 listener binds); got '{}'",
-                v.trim()
+            Refusal::invalid(
+                "devices.listen",
+                format!(
+                    "Where the device listener binds is loopback, all or an IP address; got \
+                     '{}'",
+                    v.trim()
+                ),
             )
         })?;
         change("listen");
     }
     if let Some(v) = p.port {
         let port = u16::try_from(v).ok().filter(|n| *n >= 1).ok_or_else(|| {
-            format!("devices.port must be from 1 to 65535 (the device listener's port); got {v}")
+            Refusal::invalid(
+                "devices.port",
+                format!("The device listener's port must be from 1 to 65535; got {v}"),
+            )
         })?;
         next.port = Some(port);
         change("port");
@@ -172,7 +184,7 @@ fn apply_listener(
             }
             // A save of the listener's own settings is refused by name; any
             // other save leaves it to the listener's start, which says it.
-            Err(e) if touches_listener(p) => return Err(e),
+            Err(e) if touches_listener(p) => return Err(Refusal::invalid("devices.port", e)),
             Err(_) => {}
         }
     }
@@ -234,7 +246,7 @@ pub fn apply_devices(
     d: &mut DevicesSettings,
     p: DevicesSettingsPatch,
     bind_addr: &str,
-) -> Result<Vec<DevicesChange>, String> {
+) -> Result<Vec<DevicesChange>, Refusal> {
     let mut next = d.clone();
     let mut changed = Vec::new();
     apply_listener(&mut next, &p, bind_addr, &mut changed)?;
@@ -344,24 +356,24 @@ mod tests {
                     listen: Some("everywhere".into()),
                     ..Default::default()
                 },
-                "devices.listen must be loopback, all or an IP address",
+                "devices.listen: Where the device listener binds is loopback, all or an IP address",
             ),
             (
                 DevicesSettingsPatch {
                     port: Some(0),
                     ..Default::default()
                 },
-                "devices.port must be from 1 to 65535",
+                "devices.port: The device listener's port must be from 1 to 65535",
             ),
             (
                 DevicesSettingsPatch {
                     port: Some(65536),
                     ..Default::default()
                 },
-                "devices.port must be from 1 to 65535",
+                "devices.port: The device listener's port must be from 1 to 65535",
             ),
         ] {
-            let e = apply_devices(&mut d, p, BIND).unwrap_err();
+            let e = apply_devices(&mut d, p, BIND).unwrap_err().keyed();
             assert!(e.starts_with(words), "{e}");
             assert_eq!(d, before);
         }
@@ -375,7 +387,8 @@ mod tests {
             },
             "127.0.0.1:65535",
         )
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
         assert!(e.contains("set devices.port"), "{e}");
         assert!(!off.listener);
         assert!(touches_listener(&DevicesSettingsPatch {
@@ -430,12 +443,10 @@ mod tests {
                     "transfer_expiry_days" => p.transfer_expiry_days = Some(bad),
                     other => panic!("{other} has no patch field"),
                 }
-                let e = apply_devices(&mut d, p, BIND).unwrap_err();
+                let e = apply_devices(&mut d, p, BIND).unwrap_err().keyed();
                 assert!(
-                    e.starts_with(&format!(
-                        "devices.{} must be from {} to {}",
-                        b.key, b.bound.min, b.bound.max
-                    )),
+                    e.starts_with(&format!("devices.{}: ", b.key))
+                        && e.contains(&format!("must be from {} to {}", b.bound.min, b.bound.max)),
                     "{e}"
                 );
                 assert_eq!(d, before, "{e}");

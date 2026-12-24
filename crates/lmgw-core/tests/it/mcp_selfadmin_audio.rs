@@ -443,7 +443,7 @@ async fn the_catalog_is_listed_refreshed_and_downloaded_through_the_tool() {
         json!({"action": "download", "family": "pocket_tts"}),
     )
     .await;
-    assert!(err && text.contains("pass family and package"), "{text}");
+    assert!(err && text.contains("Pass family and package"), "{text}");
 
     let queued = ok(
         &base,
@@ -591,7 +591,7 @@ async fn an_audio_row_is_switched_to_the_cpu_and_back_through_the_tools() {
         ),
         (
             json!({"action": "update", "id": id, "threads": 0}),
-            "threads",
+            "thread count",
         ),
     ] {
         let (err, text) = call(&base, &sid, "lmgw__audio_model_set", args).await;

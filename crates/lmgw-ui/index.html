@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>lmgw</title>
@@ -8,7 +8,8 @@
        `script-src 'self' 'wasm-unsafe-eval'` too (an extension page,
        chat-plane design "WP3a: the transport seam"; scripts/csp-check.sh).
        The theme and the interface scale before first paint: a classic
-       script, so it runs right here, before anything is drawn. -->
+       script, so it runs right here, before anything is drawn (it sets
+       data-theme; without it the tokens are the dark theme's). -->
   <script data-trunk src="assets/boot.js" data-no-minify></script>
   <link data-trunk rel="icon" href="assets/favicon.svg">
   <!-- The shared kit's tokens and widget rules, before the dashboard's own. -->
@@ -22,6 +23,11 @@
   <link data-trunk rel="css" href="assets/machine.css">
   <link data-trunk rel="css" href="assets/finder.css">
   <link data-trunk rel="copy-dir" href="assets/fonts">
+  <!-- The two faces every first paint sets, fetched with the page rather than
+       once the app has mounted and drawn text in them: the first paint is in
+       the final face, and the sidebar does not shift when it swaps in. -->
+  <link rel="preload" href="/fonts/AdwaitaSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/AdwaitaMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script data-trunk src="assets/desktop.js" defer data-no-minify></script>
   <!-- Chat code blocks: highlight.js + the copy/preview toolbar. ES module, so
        it imports its own vendored libraries from vendor/ beside it. The src
@@ -49,5 +55,7 @@
      desktop shell's window-frame script (LMGW_WINDOW=csd,
      src-tauri/src/window_chrome/page.js) shows its fallback strip with the
      window buttons. -->
-<body></body>
+<!-- The boot skeleton: the shell's shape, painted at once and replaced
+     when the app mounts (main.rs; its rules are app.css's "boot skeleton"). -->
+<body><div id="boot-shell" aria-hidden="true"><div class="bs-side"></div><div class="bs-main"><div class="bs-head"></div></div></div></body>
 </html>

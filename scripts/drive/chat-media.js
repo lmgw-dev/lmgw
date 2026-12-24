@@ -42,7 +42,7 @@
     },
     canSend: () => {
       const b = q('button[aria-label="Send"]');
-      return !!b && !q('.msg-assistant .caret');
+      return !!b && !q('.msg-assistant.streaming');
     },
     // A user message with this text is on the page.
     sent: s => qa('.msg-item-user .msg-user-text').some(e => e.textContent.includes(s)),

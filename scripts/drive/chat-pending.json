@@ -1,0 +1,330 @@
+[
+ {
+  "js": "'SETUP: as chat-live.json (a dev instance with the fake-echo alias); scripts/chat-drives.sh --only chat-pending runs it. Wipes every chat thread and folder of that instance first. A new conversation is stored with its first message: New chat opens a temporary conversation marked pending, not listed and without the temporary strip; leaving it unsent stores nothing; its first Send keeps it, then sends into the stored conversation; a Keep that fails sends nothing and keeps the draft. The Chat opened without a conversation named opens the last one opened, and the first one when that one is gone.'"
+ },
+ {
+  "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=await j('/chat/api/folders');for(const x of f.folders)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});const m=await j('/chat/api/threads');for(const x of (m.temporary||[]))await j('/chat/api/threads/'+x.id+'/delete',{});return 'clean, temporary chats too'})()"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "[...document.querySelectorAll('.empty')].some(e=>e.textContent.includes('No conversations yet'))",
+  "timeout": 15,
+  "label": "the list is in, and empty"
+ },
+ {
+  "js": "(async()=>{const r=await fetch('/api/op/key_create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'owner',name:'live-desktop-'+Date.now()})});const k=await r.json();const h={'content-type':'application/json',authorization:'Bearer '+k.key};window.__dev=(u,b)=>fetch(u,{method:'POST',credentials:'omit',headers:h,body:JSON.stringify(b||{})}).then(r=>r.json());window.__devSend=(t,c)=>fetch('/chat/api/threads/'+t+'/send',{method:'POST',credentials:'omit',headers:h,body:JSON.stringify({content:c})}).then(r=>r.text());window.__same=1;window.__said=()=>[...document.querySelectorAll('#chat-scroll .msg-item')].map(e=>e.textContent).join(' | ');return k.key?'second writer keyed':JSON.stringify(k)})()"
+ },
+ {
+  "js": "(()=>{const of=window.fetch;window.__log=[];window.__hold={};window.__late={};window.__fail={};window.fetch=async function(u,o){const isr=typeof u!=='string';if(!isr&&(!o||o.credentials==='omit'))return of.apply(this,arguments);const k=(isr?u.method:(o.method||'GET')).toUpperCase()+' '+new URL(isr?u.url:u,location.href).pathname;window.__log.push(k);for(const re of Object.keys(window.__fail)){if(new RegExp(re).test(k)){const f=window.__fail[re];delete window.__fail[re];const st=typeof f==='object'?f.status:(f>=400?f:500);if(typeof f==='object'&&f.ms)await new Promise(z=>setTimeout(z,f.ms));return new Response(JSON.stringify(st===404?{code:'not_found',message:'the drive says this conversation is not there'}:{code:'internal',message:'the drive fails this read'}),{status:st,headers:{'content-type':'application/json'}})}}for(const [re,ms] of Object.entries(window.__late)){if(new RegExp(re).test(k)){await new Promise(z=>setTimeout(z,ms));break}}for(const [re,ms] of Object.entries(window.__hold)){if(new RegExp(re).test(k)){const r=await of.apply(this,arguments);await new Promise(z=>setTimeout(z,ms));return r}}return of.apply(this,arguments)};window.__made=()=>__cur();window.__thread=id=>fetch('/chat/api/threads/'+id).then(r=>r.json());return 'the page\\'s own requests (gloo-net passes a Request; the drive\\'s own calls pass a URL) are logged in __log; __hold delays an answer, __late delays a request before it goes out, __fail fails one (a status: 404 is not_found, else a 500; or {status, ms}: that late)'})()"
+ },
+ {
+  "js": "window.__stored=()=>fetch('/chat/api/threads?archived=all').then(r=>r.json()).then(t=>t.threads.length);window.__temps=()=>fetch('/chat/api/threads').then(r=>r.json()).then(t=>(t.temporary||[]).length);window.__t=()=>+new URLSearchParams(location.search).get('t');'counters'"
+ },
+ {
+  "js": "__dev('/chat/api/threads',{model_alias:'fake-echo'}).then(t=>{sessionStorage.setItem('drive-first',t.id);return __devSend(t.id,'Kai: the first one')}).then(s=>s.includes('event: done')?'a stored conversation':s)"
+ },
+ {
+  "until": "!!document.querySelector('.thread-row[title=\"Kai: the first one\"]')",
+  "timeout": 10,
+  "label": "a stored conversation is listed"
+ },
+ {
+  "click": ".thread-row[title='Kai: the first one']"
+ },
+ {
+  "until": "__said().includes('Echo: Kai: the first one')",
+  "timeout": 10,
+  "label": "it opens"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0&&!!document.querySelector('.chat-new-model')&&document.querySelector('.chat-new-model').textContent.includes('fake-echo')",
+  "timeout": 10,
+  "label": "New chat opens a new conversation that shows its model"
+ },
+ {
+  "expect": "!document.querySelector('.temp-strip')&&document.querySelectorAll('.thread-row').length===1&&document.activeElement===document.querySelector('textarea.composer-input')",
+  "label": "no temporary strip, not listed, the composer has the keys"
+ },
+ {
+  "js": "(()=>{window.__p1=__t();return 'pending '+__p1})()"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0&&__t()!==__p1",
+  "timeout": 10,
+  "label": "a second New chat"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0&&__t()!==__p1",
+  "timeout": 10,
+  "label": "a third New chat"
+ },
+ {
+  "click": ".thread-row[title='Kai: the first one']"
+ },
+ {
+  "until": "__t()===+sessionStorage.getItem('drive-first')&&__said().includes('Echo: Kai: the first one')",
+  "timeout": 10,
+  "label": "another row opens"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "expect": "Promise.all([__stored(),__temps()]).then(([s,t])=>s===1&&t===0)",
+  "label": "three New chats left unsent stored nothing, and nothing is left in memory"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0",
+  "timeout": 10,
+  "label": "New chat again"
+ },
+ {
+  "js": "(()=>{const t=document.querySelector('textarea.composer-input');t.focus();return 'composer focused'})()"
+ },
+ {
+  "type": "Kai: the first message of a new one"
+ },
+ {
+  "js": "(()=>{window.__fail={'^POST /chat/api/threads/-\\\\d+/persist$':500};window.__log=[];return 'the next Keep fails'})()"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.includes('Saving the conversation failed'))",
+  "timeout": 10,
+  "label": "a Keep that fails says so"
+ },
+ {
+  "expect": "__t()<0&&document.querySelector('textarea.composer-input').value==='Kai: the first message of a new one'&&__log.filter(k=>k.endsWith('/send')).length===0",
+  "label": "nothing was sent, the draft stays, the conversation is still new"
+ },
+ {
+  "js": "(()=>{document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());window.__log=[];const t=document.querySelector('textarea.composer-input');t.focus();return 'toasts cleared'})()"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__t()>0&&__said().includes('Echo: Kai: the first message of a new one')",
+  "timeout": 15,
+  "label": "the first Send keeps it, then sends into the stored conversation"
+ },
+ {
+  "expect": "(()=>{const p=__log.findIndex(k=>/\\/persist$/.test(k)),s=__log.findIndex(k=>/\\/send$/.test(k));return p>=0&&s>p})()",
+  "label": "Keep went first, the Send after it"
+ },
+ {
+  "until": "document.querySelectorAll('.thread-row').length===2",
+  "timeout": 10,
+  "label": "its row is listed"
+ },
+ {
+  "expect": "__stored().then(n=>n===2)&&document.querySelector('textarea.composer-input').value===''",
+  "label": "one stored conversation more, the composer empty"
+ },
+ {
+  "js": "(()=>{sessionStorage.setItem('drive-new',__t());return 'the new one is '+__t()})()"
+ },
+ {
+  "shot": "01-kept-on-first-send"
+ },
+ {
+  "expect": "localStorage.getItem('lmgw.chat.draft.new')===null",
+  "label": "the first Send took its text out of the key that waits for the next new conversation"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0",
+  "timeout": 10,
+  "label": "New conversation after the first Send"
+ },
+ {
+  "expect": "document.querySelector('textarea.composer-input').value===''",
+  "label": "it starts empty: one Enter cannot send the first message twice"
+ },
+ {
+  "js": "(()=>{document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());const t=document.querySelector('textarea.composer-input');t.focus();return 'composer focused'})()"
+ },
+ {
+  "type": "Kai: typed then switched at once"
+ },
+ {
+  "click": ".thread-row[title='Kai: the first one']"
+ },
+ {
+  "until": "__t()===+sessionStorage.getItem('drive-first')",
+  "timeout": 10,
+  "label": "another conversation opened before the text rested"
+ },
+ {
+  "expect": "localStorage.getItem('lmgw.chat.draft.new')==='Kai: typed then switched at once'&&[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.includes('waits for the next new conversation'))",
+  "label": "the text waits for the next new conversation, and the page says so"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0&&document.querySelector('textarea.composer-input').value==='Kai: typed then switched at once'",
+  "timeout": 10,
+  "label": "the next New conversation starts with it"
+ },
+ {
+  "js": "(()=>{const t=document.querySelector('textarea.composer-input');t.value='';t.dispatchEvent(new Event('input',{bubbles:true}));return 'emptied'})()"
+ },
+ {
+  "wait": 0.7
+ },
+ {
+  "expect": "localStorage.getItem('lmgw.chat.draft.new')===null",
+  "label": "emptied, nothing waits"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "__t()<0&&document.querySelector('textarea.composer-input').value===''",
+  "timeout": 10,
+  "label": "a new conversation"
+ },
+ {
+  "js": "(()=>{window.__p2=__t();document.querySelector('textarea.composer-input').focus();return 'new '+__p2})()"
+ },
+ {
+  "type": "Kai: text of a conversation that was gone"
+ },
+ {
+  "wait": 0.7
+ },
+ {
+  "js": "(()=>{window.__fail={'^POST /chat/api/threads/-\\\\d+/persist$':404};window.__log=[];return 'the next Keep answers not_found'})()"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "__t()<0&&__t()!==__p2&&document.querySelector('textarea.composer-input').value==='Kai: text of a conversation that was gone'&&[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.includes('was gone from lmgw'))",
+  "timeout": 10,
+  "label": "a Keep that answers not_found takes the text into a fresh new conversation and says so"
+ },
+ {
+  "expect": "__log.filter(k=>k.endsWith('/send')).length===0&&!document.querySelector('.temp-strip')",
+  "label": "nothing was sent, and the fresh one is a new conversation too"
+ },
+ {
+  "js": "(()=>{document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());const t=document.querySelector('textarea.composer-input');t.value='';t.dispatchEvent(new Event('input',{bubbles:true}));return 'emptied'})()"
+ },
+ {
+  "wait": 0.7
+ },
+ {
+  "click": ".thread-row[title='Kai: the first one']"
+ },
+ {
+  "until": "__t()===+sessionStorage.getItem('drive-first')",
+  "timeout": 10,
+  "label": "the first one opens"
+ },
+ {
+  "nav": "/models"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "+new URLSearchParams(location.search).get('t')===+sessionStorage.getItem('drive-first')",
+  "timeout": 15,
+  "label": "/chat opens the conversation opened last, not the newest"
+ },
+ {
+  "js": "fetch('/chat/api/threads/'+sessionStorage.getItem('drive-first')+'/delete',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(r=>r.ok?'the last one opened deleted':'failed '+r.status)"
+ },
+ {
+  "nav": "/models"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "+new URLSearchParams(location.search).get('t')===+sessionStorage.getItem('drive-new')",
+  "timeout": 15,
+  "label": "with the last one gone, the first in the list opens"
+ },
+ {
+  "expect": "![...document.querySelectorAll('.toast-host > div')].some(e=>/failed/.test(e.textContent))",
+  "label": "and says no failure"
+ },
+ {
+  "click": ".chat-list-new"
+ },
+ {
+  "until": "new URLSearchParams(location.search).get('t')<0",
+  "timeout": 10,
+  "label": "a new conversation, left unsent"
+ },
+ {
+  "js": "(()=>{sessionStorage.setItem('drive-left',new URLSearchParams(location.search).get('t'));return 'left '+sessionStorage.getItem('drive-left')})()"
+ },
+ {
+  "nav": "/models"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "fetch('/chat/api/threads').then(r=>r.json()).then(t=>!(t.temporary||[]).some(x=>x.id===+sessionStorage.getItem('drive-left')))",
+  "label": "a page that goes (here a load of another page) throws its new conversation away as it goes: no other tab lists it"
+ },
+ {
+  "js": "(()=>{history.back();return 'Back to the page that left it'})()"
+ },
+ {
+  "until": "+new URLSearchParams(location.search).get('t')===+sessionStorage.getItem('drive-new')&&!!document.querySelector('textarea.composer-input')",
+  "timeout": 15,
+  "label": "Back to it (the browser's Back cache or a load) opens the last conversation, not the one gone"
+ },
+ {
+  "expect": "![...document.querySelectorAll('.toast-host > div')].some(e=>/failed|not found/i.test(e.textContent))",
+  "label": "and says no failure"
+ },
+ {
+  "js": "(async()=>{const r=await fetch('/chat/api/threads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model_alias:'fake-echo',kind:'chat',temporary:true})});const t=await r.json();sessionStorage.setItem('drive-copied',t.id);addEventListener('pagehide',()=>sessionStorage.setItem('lmgw-chat-pending',String(t.id)));location.href='/chat?t='+t.id;return 'a tab whose sessionStorage is a copy of a page that shows '+t.id})()"
+ },
+ {
+  "until": "!!document.querySelector('textarea.composer-input')&&+new URLSearchParams(location.search).get('t')!==+sessionStorage.getItem('drive-copied')",
+  "timeout": 15,
+  "label": "a copied mark's conversation is not opened here"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "fetch('/chat/api/threads').then(r=>r.json()).then(t=>(t.temporary||[]).some(x=>x.id===+sessionStorage.getItem('drive-copied')))",
+  "label": "nor thrown away: it stays the other page's"
+ },
+ {
+  "js": "fetch('/chat/api/threads/'+sessionStorage.getItem('drive-copied')+'/delete',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(r=>r.ok?'cleaned up':'failed '+r.status)"
+ }
+]

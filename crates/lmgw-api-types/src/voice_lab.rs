@@ -221,6 +221,37 @@ pub struct VoiceCandidate {
     pub mime: String,
     /// Where it plays: `GET` this path.
     pub url: String,
+    /// Who spoke it, when that is not the round's speaker: the round's
+    /// alias handed the rest of the round to its fallback after this
+    /// round's first candidate (its cloud upstream could not be reached,
+    /// or ran out of quota). Absent for every candidate the round's
+    /// speaker spoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub spoken_by: Option<VoiceSpeaker>,
+}
+
+/// The model that spoke a candidate ([`VoiceCandidate::spoken_by`]), in the
+/// round's own terms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct VoiceSpeaker {
+    /// The alias that answered: the round's fallback.
+    pub answered_by: String,
+    /// Why it answered (`unreachable`, `quota`, …).
+    pub fallback_reason: Option<String>,
+    /// The upstream that answered.
+    pub upstream: String,
+    /// The model name it was sent.
+    pub upstream_model: String,
+    /// The lmgw audio row behind the answering route, if it is one.
+    pub row: Option<VoiceRow>,
+    /// The licence the answering row's package states, when it states one.
+    pub licence: Option<ModelLicence>,
+    /// What the engine was sent instead of the round's text, when lmgw's
+    /// speech shaping changed it for this model.
+    #[serde(default)]
+    pub sent_text: Option<String>,
 }
 
 /// One round: what was asked, who answered, and its candidates.
@@ -233,8 +264,10 @@ pub struct VoiceRound {
     pub created_at: String,
     /// The alias asked.
     pub alias: String,
-    /// The alias that answered: `alias`, or the fallback the GPU hold (or a
-    /// busy card) handed the round to.
+    /// The alias that spoke the first candidate: `alias`, or the fallback
+    /// the GPU hold, a busy card, an unreachable cloud upstream or an
+    /// exhausted quota handed the round to. A later candidate spoken by
+    /// another one names it ([`VoiceCandidate::spoken_by`]).
     pub answered_by: String,
     /// Why a fallback answered (`hold`, `external_vram`, …).
     pub fallback_reason: Option<String>,

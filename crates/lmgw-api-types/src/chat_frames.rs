@@ -178,6 +178,56 @@ pub struct ErrorFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
     pub server_label: Option<String>,
+    /// What a failed turn's own sentence needs beside `code`, on the codes
+    /// that have facts: `context_length_exceeded`, `model_start_failed`,
+    /// `upstream_unreachable` and `gpu_hold`. Absent on every other frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub facts: Option<TurnErrorFacts>,
+}
+
+/// The facts of a failed turn ([`ErrorFrame::facts`],
+/// `chat_threads::Message::error_facts`), from which a client words its own
+/// sentence and offers what fixes it; the frame's `message` is the sentence
+/// for a client that does not know the code. Each fact is absent where it is
+/// not known or not about this code.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TurnErrorFacts {
+    /// The model the turn asked for, as the thread names it (its alias).
+    pub model: String,
+    /// `context_length_exceeded`: the tokens the whole prompt counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub prompt_tokens: Option<u64>,
+    /// `context_length_exceeded`: the tokens the model reads at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub limit: Option<u64>,
+    /// `context_length_exceeded`: the turn's last user message alone, counted
+    /// on the same model as `/v1/count_tokens` counts; absent when it could
+    /// not be counted without loading the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub last_message_tokens: Option<u64>,
+    /// `model_start_failed`: the local model row that did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub row: Option<ModelRowRef>,
+    /// `model_start_failed`: the line of what its start said that names
+    /// why (`/api/models/full`'s `failed_starts[].line`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub reason: Option<String>,
+}
+
+/// A model row as the Models page addresses it: its class (`chat`, `aux`,
+/// `audio`, `image`) and row id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ModelRowRef {
+    pub class: String,
+    pub id: i64,
 }
 
 impl ErrorFrame {
@@ -338,6 +388,17 @@ pub struct DoneSaved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
     pub pending_approvals: Option<Vec<ApprovalRequest>>,
+    /// How the saved reply ended, when it did not end as the model's whole
+    /// answer: the same value the thread's read gives the message
+    /// ([`crate::chat_threads::Message::end`]). Absent for a whole answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub end: Option<crate::chat_threads::TurnEnd>,
+    /// What went wrong, in a sentence, when `end` is `failed` or `cut`;
+    /// absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub error: Option<String>,
 }
 
 /// `done`: the turn's last frame. `aborted` is `true` when the turn ended

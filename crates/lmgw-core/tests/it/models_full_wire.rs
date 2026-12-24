@@ -247,6 +247,7 @@ async fn fill(state: &SharedState) {
         cache_type_k: Some("q8_0".into()),
         cache_type_v: Some("q8_0".into()),
         cache_ram: Some(4096),
+        lazy_mode: Some("off".into()),
         jinja: true,
         chat_template_file: Some("t.jinja".into()),
         reasoning_format: Some("deepseek".into()),
@@ -408,10 +409,57 @@ async fn an_empty_gateway_lists_no_model_of_any_class() {
             "aux",
             "audio",
             "candidate_aliases",
+            "failed_starts",
             "image",
             "local",
             "passthrough",
+            "stopped_by_itself",
         ])
+    );
+}
+
+/// A plain alias says whether its upstream is switched on, so the Models
+/// list does not read an alias on an upstream that is off as answering.
+#[tokio::test]
+async fn an_alias_says_whether_its_upstream_is_on() {
+    let state = AppState::init_for_tests().await.unwrap();
+    let gw = common::serve(state.clone()).await;
+    let db = &state.db;
+    let on = store::insert_upstream(db, &upstream("on", false, true, ""))
+        .await
+        .unwrap();
+    let off = store::insert_upstream(db, &upstream("off", false, false, ""))
+        .await
+        .unwrap();
+    for (alias, upstream_id) in [("a-on", on), ("b-off", off)] {
+        store::insert_alias(
+            db,
+            &NewAlias {
+                alias: alias.into(),
+                upstream_id,
+                upstream_model_id: "m".into(),
+                param_overrides: Params::default(),
+                enabled: true,
+                capabilities_override: None,
+                fallback: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    state.reload_snapshot().await.unwrap();
+    let live = read(&gw, "/api/models/full").await;
+    let full: dto::ModelsFull = common::round_trips("models-full, upstream off", &live);
+    let said: Vec<(&str, bool, bool)> = full
+        .aliases
+        .iter()
+        .map(|a| (a.alias.as_str(), a.enabled, a.upstream_enabled))
+        .collect();
+    assert_eq!(said, [("a-on", true, true), ("b-off", true, false)]);
+    assert_eq!(
+        live["aliases"][1]["upstream_enabled"],
+        json!(false),
+        "{live}"
     );
 }
 

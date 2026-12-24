@@ -27,7 +27,9 @@ struct Fixture {
 
 impl Fixture {
     async fn set(&self, patch: Value) -> Result<lmgw_api_types::AuxModelSaved, String> {
-        ops::aux_model_set(&self.state, serde_json::from_value(patch).unwrap()).await
+        ops::aux_model_set(&self.state, serde_json::from_value(patch).unwrap())
+            .await
+            .map_err(String::from)
     }
 
     async fn settings(&self, edit: impl FnOnce(&mut Settings)) {
@@ -277,6 +279,7 @@ async fn a_candidate_alias_named_decide_id_collides() {
     };
     let taken = ops::candidate_alias_set(&f.state, candidate("decide/laya"))
         .await
+        .map_err(String::from)
         .err()
         .unwrap();
     assert!(
@@ -285,6 +288,7 @@ async fn a_candidate_alias_named_decide_id_collides() {
     );
     let free = ops::candidate_alias_set(&f.state, candidate("embed/laya"))
         .await
+        .map_err(String::from)
         .err()
         .unwrap();
     assert!(!free.contains("already the name"), "{free}");

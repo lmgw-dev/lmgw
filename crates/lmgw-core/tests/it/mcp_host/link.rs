@@ -189,10 +189,12 @@ async fn initialize_and_listing_make_the_row_ready() {
     );
     let v = status(&w, d.id).await;
     assert_eq!(v["status"], "stopped", "{v}");
+    // The words, and the stamp as data for the page to word.
+    assert_eq!(v["status_detail"], "device offline", "{v}");
     assert!(
-        v["status_detail"]
+        v["status_last_seen"]
             .as_str()
-            .is_some_and(|s| s.starts_with("device offline (last seen")),
+            .is_some_and(|s| s.ends_with('Z') && s.contains('T')),
         "{v}"
     );
 }

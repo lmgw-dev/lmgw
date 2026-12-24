@@ -19,7 +19,7 @@
 /* the marks: ✓ ok, ! a problem, i worth knowing, – not checked yet */
 .mc-mark { flex: none; width: 22px; height: 22px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
-  font: 700 12px/1 var(--sans); border: 1px solid var(--border-strong);
+  font: 700 var(--fs-mini)/1 var(--sans); border: 1px solid var(--border-strong);
   color: var(--text-2); margin-top: 1px; }
 .mc-mark.big { width: 28px; height: 28px; font-size: 15px; margin-top: 0; }
 .mc-tick { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4;
@@ -55,7 +55,7 @@
 .mc-fold > summary:hover { color: var(--text); }
 .mc-fold[open] > summary { margin-bottom: 4px; }
 .mc-lines { margin: 0; padding: 0 0 0 14px; list-style: none; font-family: var(--mono);
-  font-size: 12px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+  font-size: var(--fs-mini); line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
 .mc-lines li + li { margin-top: 2px; }
 
 /* the plan block and the progress view */
@@ -72,7 +72,7 @@
 .mc-elsewhere { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--accent-bg);
   color: var(--text); font-weight: 500; line-height: 1.45; }
 .mc-code { margin: 0; padding: 8px 10px; background: var(--well); border: 0;
-  border-radius: 6px; font: 12px/1.5 var(--mono); color: var(--text);
+  border-radius: 6px; font: var(--fs-mini)/1.5 var(--mono); color: var(--text);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-cmd.note { color: var(--text-2); font-family: var(--sans); font-style: italic; margin: 2px 0; }
 .mc-commands .mc-sub { margin: 8px 0 4px; }
@@ -104,7 +104,7 @@
 .mc-run-step { display: flex; align-items: center; gap: 10px; line-height: 1.4; }
 .mc-step-n { flex: none; width: 20px; height: 20px; border-radius: 50%;
   border: 1px solid var(--border-strong); display: inline-flex; align-items: center;
-  justify-content: center; font: 600 11px/1 var(--sans); color: var(--text-2); }
+  justify-content: center; font: 600 var(--fs-2xs)/1 var(--sans); color: var(--text-2); }
 .mc-step-label { min-width: 0; }
 .mc-step-note { margin-left: 8px; font-size: var(--fs-sm); color: var(--text-3);
   white-space: nowrap; }
@@ -116,7 +116,7 @@
 .mc-run-step.waiting .mc-step-label { color: var(--text-2); }
 .mc-run-step.failed .mc-step-note { color: var(--err); }
 .mc-out { padding: 8px 10px; background: var(--well); border: 0;
-  border-radius: 6px; font: 12px/1.45 var(--mono); color: var(--text);
+  border-radius: 6px; font: var(--fs-mini)/1.45 var(--mono); color: var(--text);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-line.err { color: var(--text-2); }
 .mc-line.helper { color: var(--accent); }
@@ -141,6 +141,7 @@
 .mc-fit.done { border: 0; background: none; padding: 0; }
 .mc-fit > p { margin: 0; color: var(--text); line-height: 1.5; }
 .mc-fit > p.mc-sub { color: var(--text-2); }
+.mc-fit > .loading { padding: 0; font-size: var(--fs-sm); }
 .mc-fit .mc-fold .mc-changes { margin-top: 4px; }
 .mc-fit .mc-fold > .mc-sub { margin-top: 8px; }
 .mc-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -149,7 +150,7 @@
 .mc-vals { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; min-width: 0; }
 .mc-val { display: inline-flex; flex-direction: column; min-width: 0; max-width: 100%;
   padding: 2px 7px; border-radius: 4px; background: var(--surface-hi);
-  font: 12px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+  font: var(--fs-mini)/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
 .mc-val.old { color: var(--text-2); }
 .mc-val.new { background: var(--accent-bg); }
 .mc-val.plain { font-family: var(--sans); font-style: italic; }
@@ -163,6 +164,11 @@
 @keyframes mc-flash { 0%, 45% { box-shadow: 0 0 0 3px var(--accent); }
   100% { box-shadow: 0 0 0 3px transparent; } }
 .card.mc-flash { animation: mc-flash 1.6s ease-out; }
+/* Reduced motion: the running marks stand still and the landing ring is not
+   drawn; the words and the colours still say which step runs. */
+@media (prefers-reduced-motion: reduce) {
+  .mc-pulse, .mc-run-step.running .mc-step-n, .card.mc-flash { animation: none; }
+}
 
 /* ---------- beyond Settings (WP8b, machine-check design §2.1, §2.2, §2.5) ----------
    The Overview's card and the one above the Chat's empty state draw a card
@@ -191,7 +197,7 @@
   padding: 5px 8px 5px 10px; border: 0; border-radius: 8px;
   background: var(--surface-hi); color: var(--text); font-size: 13px; line-height: 1.4;
   min-width: 0; }
-.mc-banner > .mc-mark { flex: none; width: 18px; height: 18px; font-size: 11px; margin: 0; }
+.mc-banner > .mc-mark { flex: none; width: 18px; height: 18px; font-size: var(--fs-2xs); margin: 0; }
 /* the sentence and its link wrap as one run of text beside the mark */
 .mc-banner-words { flex: 1 1 auto; min-width: 0; }
 .mc-banner-text { font-weight: 500; }

@@ -106,7 +106,7 @@ pub fn PageFrame(
         <div class=root.trim_end().to_string()>
             <div class="page-top" class:scrolled=move || scrolled.get() || has_toolbar>
                 <HeadBar title=title sub=sub sub_title=sub_title head_extra=head_extra actions=actions/>
-                {toolbar.map(|t| view! { <div class="page-toolbar">{t.run()}</div> })}
+                {toolbar.map(|t| view! { <div class="page-toolbar" data-strip-under>{t.run()}</div> })}
             </div>
             <div class="page-body" on:scroll=on_scroll>{children()}</div>
             {footer.map(|f| view! { <div class="page-foot">{f.run()}</div> })}
@@ -116,7 +116,8 @@ pub fn PageFrame(
 
 /// A content header bar on its own, for a route that is not a [`PageFrame`]
 /// (the Chat, the labs): the same 48 px head, marked to move the window,
-/// with the window buttons at its end.
+/// with the window buttons at its end. Its title is the page's name in the
+/// document title (`super::doc_title`) and the page's one `h1`.
 #[component]
 pub fn HeadBar(
     #[prop(into)] title: TextProp,
@@ -144,6 +145,10 @@ pub fn HeadBar(
         view! { <span class="sub" title=move || tip.get().to_string()>{move || s.get()}</span> }
     });
     let rail = expect_context::<crate::shell::SidebarState>().rail;
+    super::use_doc_page(Signal::derive({
+        let title = title.clone();
+        move || title.get().to_string()
+    }));
     view! {
         <header class="page-head" data-window-header>
             // On the icon rail the sidebar has no room for the desktop's

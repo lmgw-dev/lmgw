@@ -2,6 +2,10 @@
 # Usage: scripts/leak-listener.py [PORT=9299]
 """Records every request that reaches it; GET /hits lists the paths as JSON.
 
+PORT 0 binds a free port of the kernel's choosing; the first line on stdout is
+always "listening on 127.0.0.1:<port>", printed once the socket listens, so a
+caller reads the port it got instead of picking one and releasing it.
+
 The target of the "leak" URLs in scripts/drive/chat-security.json: a dashboard
 that fetches a remote resource on its own (a Mermaid label image, CSS url())
 shows up in /hits. CORS is open so the driven page can read /hits itself.
@@ -32,4 +36,6 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 9299), H).serve_forever()
+server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 9299), H)
+print(f"listening on 127.0.0.1:{server.server_address[1]}", flush=True)
+server.serve_forever()

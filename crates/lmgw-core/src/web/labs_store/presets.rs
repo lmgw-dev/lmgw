@@ -75,14 +75,12 @@ fn checked(lab: LabKind, name: &str, preset: &LabPresetBody) -> Result<String, R
     presets::body_text(preset).map_err(|e| store_failed("writing the preset", e))
 }
 
-fn taken(lab: LabKind, name: &str, preset: &LabPresetBody) -> Response {
+fn taken(_lab: LabKind, name: &str, _preset: &LabPresetBody) -> Response {
     err_json(
         StatusCode::CONFLICT,
         "name_taken",
         format!(
-            "the {} lab has a {} named '{}' already",
-            lab.as_str(),
-            preset.kind().as_str(),
+            "A preset named '{}' exists already: update it, or pick another name",
             name.trim()
         ),
     )
@@ -183,12 +181,13 @@ pub async fn update(
         (LabPresetBody::QuestionSet(after), _) => {
             after.unmeasure_changed(&Default::default());
         }
-        // An image prompt, audio settings and document options measure
-        // nothing.
+        // An image prompt, audio settings, document options and a video
+        // prompt measure nothing.
         (
             LabPresetBody::ImagePrompt(_)
             | LabPresetBody::AudioSettings(_)
-            | LabPresetBody::DocumentOptions(_),
+            | LabPresetBody::DocumentOptions(_)
+            | LabPresetBody::VideoPrompt(_),
             _,
         ) => {}
     }

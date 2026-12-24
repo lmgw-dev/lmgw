@@ -95,10 +95,13 @@ pub(super) fn JobView(id: String) -> impl IntoView {
         let href = href.clone();
         scope.spawn(async move {
             let sent = gloo_net::http::Request::delete(&href).send().await;
-            match sent {
-                Ok(r) if r.ok() => toasts.ok("job cancelled"),
-                Ok(r) => toasts.err(format!("cancel failed: HTTP {}", r.status())),
-                Err(e) => toasts.err(format!("cancel failed: {e}")),
+            let checked = match sent {
+                Ok(r) => crate::api::checked(r).await.map_err(|e| e.to_string()),
+                Err(e) => Err(super::super::lab_rows::unanswered(e)),
+            };
+            match checked {
+                Ok(_) => toasts.ok_for("Cancelling the job", "Job cancelled"),
+                Err(e) => toasts.err_for("Cancelling the job", e),
             }
         });
     };

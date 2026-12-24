@@ -42,8 +42,9 @@
 //! architectures (Qwen3.5's gated attention runs ~1.8× a plain one's), so
 //! that part is approximate; the masks and the copy are exact.
 //!
-//! A sparse-attention indexer (`qwen4exp`) adds a scoring phase of its own,
-//! [`super::qsa`].
+//! A sparse-attention indexer (`qwen4exp`) replaces the masks with inputs
+//! of its own, puts its selection beside the copy and adds a pooling and a
+//! scoring phase to the attention block, [`super::qsa`].
 //!
 //! **A relative-position bias** (`attention.relative_length`, Inkling 2)
 //! changes the shape: llama.cpp gathers the bias for every head, cell and
@@ -86,6 +87,9 @@ pub(crate) struct Graph {
     pub single_layer: bool,
     /// `--swa-full`: the window cache holds the whole context.
     pub swa_full: bool,
+    /// The selection graph a sparse-attention indexer is charged by, as
+    /// the row's image builds it ([`super::qsa::engine`]).
+    pub qsa: super::qsa::Path,
 }
 
 /// llama.cpp pads a context to 256 cells.
@@ -150,11 +154,16 @@ pub(crate) fn bytes(s: &ModelSummary, layout: &Layout, g: &Graph) -> Result<u64,
     let streams = g.streams();
     let mask_width = if g.flash_attn_off { 4 } else { 2 };
 
+    // A sparse-attention indexer's tensors ([`super::qsa`]): while every
+    // full-attention layer is scored, none of them reads the plain mask.
+    let qsa = super::qsa::phases(s, g);
     let mut masks = 0u64;
     let mut copy = 0u64;
     if let Some(full) = &layout.full {
         let cells = g.full_cells();
-        masks = masks.saturating_add(mul(&[mask_width, cells, ub]));
+        if qsa.is_none_or(|q| q.dense_layers) {
+            masks = masks.saturating_add(mul(&[mask_width, cells, ub]));
+        }
         copy = copy.max(f16_copy(
             full.max_heads,
             full.dk,
@@ -214,21 +223,22 @@ pub(crate) fn bytes(s: &ModelSummary, layout: &Layout, g: &Graph) -> Result<u64,
             .saturating_add(attn)
             .saturating_add(ffn.max(logits)));
     }
-    // A sparse-attention indexer's scoring ([`super::qsa`]), a phase of its
-    // own before the attention.
-    let scoring = if g.single_layer {
-        0
-    } else {
-        super::qsa::scoring_bytes(s, g)
-    };
+    // A sparse-attention indexer ([`super::qsa`]): its inputs live through
+    // the graph, its selection sits beside the copy, and its pooling and
+    // scoring are a phase of the attention block, in an MTP layer's graph as
+    // in the main one (`llama_model_qwen4exp::graph_mtp` runs the same
+    // `build_layer_attn`); the block's activations are beside either.
+    let (inputs, beside_copy, scoring) =
+        qsa.map_or((0, 0, 0), |q| (q.inputs, q.attention, q.scoring));
+    let block = copy
+        .saturating_add(beside_copy)
+        .max(scoring)
+        .saturating_add(attn);
+    let held = masks.saturating_add(inputs);
     Ok(if g.single_layer {
-        masks
-            .saturating_add(copy)
-            .saturating_add(attn)
-            .max(ffn)
-            .max(logits)
+        held.saturating_add(block).max(ffn).max(logits)
     } else {
-        masks.saturating_add(copy.saturating_add(attn).max(ffn).max(logits).max(scoring))
+        held.saturating_add(block.max(ffn).max(logits))
     })
 }
 

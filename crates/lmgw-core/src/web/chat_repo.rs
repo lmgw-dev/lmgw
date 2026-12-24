@@ -34,6 +34,7 @@ use super::chat_live::{HistoryWrite, SaveGuard};
 use super::chat_temp::TakeForKeep;
 use crate::error::GatewayError;
 use crate::state::AppState;
+use crate::store::chat_tree::delete::{Following, Take};
 use crate::store::{
     self, ChatAttachmentFull, ChatAttachmentMeta, ChatContext, ChatMessageRow, ChatMessageUpdate,
     ChatReply, ChatThread, ContinueSave, DbResult, DeleteAttachmentOutcome, MessageVoice,
@@ -51,6 +52,18 @@ pub(super) enum KeepOutcome {
     /// writes by the temporary id, so Keep waits until voice mode ends.
     VoiceActive,
     NotFound,
+}
+
+/// What [`ChatRepo::delete_unheard`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unheard {
+    /// The reply went, alone.
+    Deleted,
+    /// It is one of several answers with `following` messages under it:
+    /// nothing was written, and it stays.
+    Kept { following: u32 },
+    /// No such reply in the thread (any more).
+    Gone,
 }
 
 /// Where a thread lives.
@@ -395,7 +408,7 @@ impl ChatRepo {
             Self::Db => {
                 let seed = store::draw_chat_thread_seed(&s.db, id, drawn).await?;
                 s.chat_feed.wake();
-                seed.ok_or_else(|| GatewayError::NotFound("thread not found".into()))
+                seed.ok_or_else(|| GatewayError::NotFound("conversation".into()))
             }
         }
     }
@@ -418,7 +431,7 @@ impl ChatRepo {
                 let written =
                     store::write_settings_of(&s.db, t, seed, Some(&by.named()), reach).await?;
                 s.chat_feed.wake();
-                written.ok_or_else(|| GatewayError::NotFound("thread not found".into()))
+                written.ok_or_else(|| GatewayError::NotFound("conversation".into()))
             }
         }
     }
@@ -426,10 +439,12 @@ impl ChatRepo {
     /// Whether `caller` may still write into thread `thread_id`, read under
     /// the thread's lock (review W4-3): a device's message never lands in a
     /// thread that became Admin Chat for it since the route resolved it.
-    /// `NotFound` when it may not, as for a thread that is gone.
+    /// `NotFound` when it may not, as for a thread that is gone. Its text is
+    /// the inner part of `GatewayError::NotFound`'s "not found: …", so lower
+    /// case; the routes answer their own "Conversation not found".
     async fn still_reachable(self, s: &AppState, caller: &Caller, thread_id: i64) -> DbResult<()> {
         if caller.is_device() && self.thread_as(s, caller, thread_id).await?.is_none() {
-            return Err(GatewayError::NotFound("thread not found".into()));
+            return Err(GatewayError::NotFound("conversation".into()));
         }
         Ok(())
     }
@@ -439,6 +454,7 @@ impl ChatRepo {
         s: &AppState,
         id: i64,
         title: &str,
+        source: store::TitleSource,
         by: &Caller,
     ) -> DbResult<()> {
         match self {
@@ -447,7 +463,7 @@ impl ChatRepo {
                 Ok(())
             }
             Self::Db => {
-                store::set_chat_thread_title(&s.db, id, title, Some(&by.named())).await?;
+                store::set_chat_thread_title(&s.db, id, title, source, Some(&by.named())).await?;
                 s.chat_feed.wake();
                 Ok(())
             }
@@ -524,7 +540,8 @@ impl ChatRepo {
 
     // -- messages -----------------------------------------------------------
 
-    /// The thread's messages in conversation order.
+    /// The thread's conversation as it is followed: its chosen line
+    /// (`store::chat_tree`), first to last.
     pub(super) async fn messages(
         self,
         s: &AppState,
@@ -533,6 +550,16 @@ impl ChatRepo {
         match self {
             Self::Temp => Ok(s.chat_temp.messages(thread_id)),
             Self::Db => store::list_chat_messages(&s.db, thread_id).await,
+        }
+    }
+
+    /// Every message of the thread, the answers kept aside and what follows
+    /// them included, in the order they were written: the tree the chosen
+    /// line is read from.
+    pub(super) async fn tree(self, s: &AppState, thread_id: i64) -> DbResult<Vec<ChatMessageRow>> {
+        match self {
+            Self::Temp => Ok(s.chat_temp.tree(thread_id)),
+            Self::Db => store::list_chat_tree(&s.db, thread_id).await,
         }
     }
 
@@ -653,13 +680,16 @@ impl ChatRepo {
         self.still_reachable(s, caller, thread_id).await?;
         match self {
             Self::Temp => {
-                let id = s.chat_temp.append_reply(thread_id, r).ok_or_else(gone)?;
+                let id = s
+                    .chat_temp
+                    .append_reply_by(thread_id, r, &caller.decider())
+                    .ok_or_else(gone)?;
                 s.chat_temp.bind_tool_files(thread_id, id, &r.tool_files);
                 Ok(id)
             }
             Self::Db => recorded(
                 s,
-                store::append_chat_reply_by(&s.db, thread_id, r, Some(&caller.named())).await,
+                store::append_chat_reply_by(&s.db, thread_id, r, Some(&caller.decider())).await,
             ),
         }
     }
@@ -858,26 +888,66 @@ impl ChatRepo {
         }
     }
 
-    /// Delete one message and its attachments, as `by`; `false` when it is
-    /// not in this thread.
+    /// Delete message `id`, everything under it and their attachments, as
+    /// `by` (`store::delete_chat_message`); `None` when it is not in this
+    /// thread. With `expect`, the number of messages under it the user was
+    /// told go: `Some(Err(_))` with the number now when that is another,
+    /// and nothing deleted.
     pub(super) async fn delete_message(
         self,
         s: &AppState,
         thread_id: i64,
         id: i64,
+        expect: Option<u32>,
         by: &Caller,
-    ) -> DbResult<bool> {
-        let _write = s.chat_live.write(thread_id).await;
+    ) -> DbResult<Option<Result<store::MessagesDeleted, Following>>> {
+        // The thread's lock alone: whether the live turn stops depends on
+        // what the delete took (`LiveTurns::deleted`).
+        let held = s.chat_live.hold(thread_id).await;
         // The gated reply may go or lose its calls with this: a session
         // that showed one of them hears it (client-apps design §6.4).
         let _wake = WakeApprovals(s, thread_id);
-        match self {
-            Self::Temp => Ok(s.chat_temp.delete_message(thread_id, id)),
+        let done = match self {
+            Self::Temp => Ok(s
+                .chat_temp
+                .delete_message(thread_id, id, Take::Following { expect })),
             Self::Db => recorded(
                 s,
-                store::delete_chat_message(&s.db, thread_id, id, Some(&by.named())).await,
+                store::delete_chat_message(&s.db, thread_id, id, expect, Some(&by.named())).await,
             ),
+        };
+        if let Ok(Some(Ok(gone))) = &done {
+            s.chat_live.deleted(&held, &gone.ids);
         }
+        done
+    }
+
+    /// Make reply `id` the chosen answer among its message's, as `by`
+    /// (`POST …/variant`): the conversation follows it from here. A rewrite
+    /// of what the thread reads as, so only on an idle thread — no turn
+    /// running and no user message waiting for one
+    /// ([`super::chat_live::LiveTurns::write_idle`]):
+    /// `Ok(Err(Busy))` then, and nothing moved. `Ok(Ok(None))` when it is
+    /// not in this thread.
+    pub(super) async fn choose(
+        self,
+        s: &AppState,
+        thread_id: i64,
+        id: i64,
+        by: &Caller,
+    ) -> DbResult<Result<Option<store::Choice>, super::chat_live::Busy>> {
+        let Some(_write) = s.chat_live.write_idle(thread_id).await else {
+            return Ok(Err(super::chat_live::Busy));
+        };
+        let _wake = WakeApprovals(s, thread_id);
+        let chosen = match self {
+            Self::Temp => s.chat_temp.choose(thread_id, id, &by.decider()),
+            Self::Db => recorded(
+                s,
+                store::choose_chat_message(&s.db, thread_id, id, Some(&by.decider())).await,
+            )?,
+        };
+        Ok(Ok(chosen))
     }
 
     /// Annotate a spoken reply (chat-voice design §8.3): its `voice` alone.
@@ -926,7 +996,13 @@ impl ChatRepo {
     }
 
     /// Delete a spoken reply nobody heard (§8.3), under the thread's
-    /// conditional write `_proof`. `by`: as for [`Self::set_message_voice`].
+    /// conditional write `_proof`: that reply alone. What entered after it
+    /// (a late MCP task result delivered when the voice turn let go) hangs
+    /// on its parent instead and stays. A reply that is one of several
+    /// answers and has messages under it is not deleted
+    /// ([`Unheard::Kept`]): a delete of it alone is refused there
+    /// (`chat_tree::delete`), and the caller cuts it to what was heard
+    /// instead. `by`: as for [`Self::set_message_voice`].
     pub(super) async fn delete_unheard(
         self,
         s: &AppState,
@@ -934,39 +1010,20 @@ impl ChatRepo {
         thread_id: i64,
         id: i64,
         by: &Caller,
-    ) -> DbResult<bool> {
+    ) -> DbResult<Unheard> {
         let _wake = WakeApprovals(s, thread_id);
-        match self {
-            Self::Temp => Ok(s.chat_temp.delete_message(thread_id, id)),
+        let gone = match self {
+            Self::Temp => s.chat_temp.delete_message(thread_id, id, Take::Alone),
             Self::Db => recorded(
                 s,
-                store::delete_chat_message(&s.db, thread_id, id, Some(&by.named())).await,
-            ),
-        }
-    }
-
-    /// Delete every message after `id` (and `id` itself when `inclusive`),
-    /// with their attachments, as `by`; how many went.
-    pub(super) async fn truncate(
-        self,
-        s: &AppState,
-        thread_id: i64,
-        id: i64,
-        inclusive: bool,
-        by: &Caller,
-    ) -> DbResult<u64> {
-        let _write = s.chat_live.write(thread_id).await;
-        // The gated reply may go or lose its calls with this: a session
-        // that showed one of them hears it (client-apps design §6.4).
-        let _wake = WakeApprovals(s, thread_id);
-        match self {
-            Self::Temp => Ok(s.chat_temp.truncate(thread_id, id, inclusive)),
-            Self::Db => recorded(
-                s,
-                store::truncate_chat_messages(&s.db, thread_id, id, inclusive, Some(&by.named()))
-                    .await,
-            ),
-        }
+                store::delete_one_chat_message(&s.db, thread_id, id, Some(&by.named())).await,
+            )?,
+        };
+        Ok(match gone {
+            Some(Ok(_)) => Unheard::Deleted,
+            Some(Err(Following { count })) => Unheard::Kept { following: count },
+            None => Unheard::Gone,
+        })
     }
 
     /// Write task row `id`'s waiting result into stored thread `thread_id`

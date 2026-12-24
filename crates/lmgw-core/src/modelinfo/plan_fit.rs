@@ -129,7 +129,8 @@ impl Sizer {
         // The plan's parameters are a row's typed fields by name.
         let planned: LlamaParams =
             serde_json::from_value(Value::Object(params.clone())).unwrap_or_default();
-        let shape = Shape::of(&planned, args);
+        let mut shape = Shape::of(&planned, args);
+        shape.engine = files.engine;
         let draft = match &shape.second {
             Second::Draft { path, .. } => Some(
                 files

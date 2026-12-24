@@ -19,6 +19,7 @@ use crate::fmt::hue_for;
 use crate::widgets::{use_toasts, MenuItem, PrefGroup, RowMenu};
 
 use super::docs::{refresh_pending, use_docs, use_docs_pending, WizardSeed};
+use crate::widgets::Loading;
 
 /// The queue's views, in the order the seg shows them; `pending` is the
 /// default (an empty `?status=`).
@@ -62,7 +63,7 @@ pub fn RequestQueue() -> impl IntoView {
 
     view! {
         <div class="fill-pane docs-scroll">
-            <div class="docs-flow">
+            <div class="detail-flow docs-flow">
                 <div class="docs-strip">
                     <div class="seg" role="group" aria-label="Which requests">
                         {STATUSES
@@ -89,11 +90,11 @@ pub fn RequestQueue() -> impl IntoView {
                     desc="Filed by agents through docs__request when docs__resolve misses; fulfilled when an ingest for it finishes. A repeat request for the same library@version bumps its counter instead of piling up. Start ingest opens the wizard prefilled from the request — nothing is created until you press Create there."
                 >
                     {move || match requests.get() {
-                        None => view! { <div class="prow kb-none">"Loading…"</div> }.into_any(),
+                        None => view! { <div class="prow kb-none"><Loading what="the request list"/></div> }.into_any(),
                         Some(Err(e)) => {
                             view! {
                                 <div class="prow problem-row">
-                                    "Failed to load: " {e.to_string()} " "
+                                    "Could not load the requests: " {e.to_string()} " "
                                     <button class="link-btn" on:click=move |_| reload.update(|n| *n += 1)>
                                         "Retry"
                                     </button>
@@ -116,10 +117,14 @@ pub fn RequestQueue() -> impl IntoView {
                                     </For>
                                 </div>
                                 <Show when=move || shown.with(Vec::is_empty)>
+                                    // One text block: the row is a flex box, which would set
+                                    // each text run and code apart as a column.
                                     <div class="prow kb-none">
-                                        "Nothing here. Agents file requests with the "
-                                        <code>"docs__request"</code> " tool when " <code>"docs__resolve"</code>
-                                        " misses."
+                                        <span>
+                                            "Nothing here. Agents file requests with the "
+                                            <code>"docs__request"</code> " tool when "
+                                            <code>"docs__resolve"</code> " misses."
+                                        </span>
                                     </div>
                                 </Show>
                             }
@@ -169,11 +174,11 @@ fn RequestRow(
             .await
             {
                 Ok(_) => {
-                    toasts.ok(format!("request marked {status}"));
+                    toasts.ok_for("Marking the request", format!("Request marked {status}"));
                     refresh_pending(pending);
                     on_change();
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Marking the request", e),
             }
         });
     };
@@ -215,8 +220,8 @@ fn RequestRow(
         "asked by {asker} · {} time{} · first {} · last {}",
         r.count,
         if r.count == 1 { "" } else { "s" },
-        r.first_requested_at,
-        r.last_requested_at
+        crate::fmt::stored_time(&r.first_requested_at),
+        crate::fmt::stored_time(&r.last_requested_at)
     );
     view! {
         <div class="prow docs-request" title=lead_title>
@@ -245,7 +250,7 @@ fn RequestRow(
                 >
                     "Start ingest"
                 </button>
-                {has_menu.then(|| view! { <RowMenu items=menu/> })}
+                {has_menu.then(|| view! { <RowMenu items=menu for_name=label.clone()/> })}
             </div>
         </div>
     }

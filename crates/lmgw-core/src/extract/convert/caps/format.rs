@@ -23,6 +23,9 @@ pub enum Format {
     Epub,
     /// An e-mail message (`.eml`).
     Email,
+    /// An Outlook message (`.msg`: an OLE2 file with a message's
+    /// properties), read like an e-mail.
+    Msg,
     Image,
     Audio,
     /// A legacy Word document (`.doc`: an OLE2 file with a `WordDocument`
@@ -85,6 +88,7 @@ impl Format {
         Self::Html,
         Self::Epub,
         Self::Email,
+        Self::Msg,
         Self::Pdf,
         Self::PdfPageWithoutText,
         Self::Image,
@@ -117,6 +121,7 @@ impl Format {
                 "ods" => Self::Ods,
                 "xls" => Self::Xls,
                 "epub" => Self::Epub,
+                "msg" => Self::Msg,
                 "doc" => Self::Doc,
                 "ppt" => Self::Ppt,
                 "docx+math" => Self::DocxMath,
@@ -143,6 +148,7 @@ impl Format {
             Self::Html => "html",
             Self::Epub => "epub",
             Self::Email => "eml",
+            Self::Msg => "msg",
             Self::Image => "image",
             Self::Audio => "audio",
             Self::Doc => "doc",
@@ -157,6 +163,12 @@ impl Format {
             Self::Fb2 => "fb2",
             Self::Video => "video",
         }
+    }
+
+    /// Whether it is a message with attachments (`.eml`, `.msg`): one
+    /// reader, which reads each attachment like a file of its own.
+    pub fn is_mail(self) -> bool {
+        matches!(self, Self::Email | Self::Msg)
     }
 
     /// The text markup a text file's name says it is (`.tex`, `.rst`,

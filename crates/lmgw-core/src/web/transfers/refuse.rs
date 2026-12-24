@@ -71,5 +71,5 @@ pub(super) async fn json_body<T: DeserializeOwned>(body: Body) -> Result<T, Resp
             )
         })?;
     serde_json::from_slice(&bytes)
-        .map_err(|e| bad_request(format!("the body is not what this route reads: {e}")))
+        .map_err(|e| bad_request(format!("The body is not what this route reads: {e}")))
 }

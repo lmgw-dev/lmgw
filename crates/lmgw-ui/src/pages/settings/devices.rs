@@ -220,7 +220,7 @@ fn confirmation(from: &Saved, to: &Wanted, now: &DeviceListenerStatus) -> Vec<St
     let moves = from.on && (!to.on || from.listen != to.listen || from.port != Some(to.port));
     if to.on {
         out.push(format!(
-            "lmgw will listen for devices on {}, port {} (TLS; a device needs a pairing token \
+            "lmgw will listen for devices on {}, port {} (TLS; a device needs a pairing code \
              and your confirmation, or its certificate). The first start makes lmgw's device CA.",
             scope_words(&to.listen),
             to.port
@@ -345,7 +345,7 @@ pub(super) fn ListenerPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
             busy.set(false);
             match res {
                 Ok(a) => {
-                    toasts.ok(a.message);
+                    toasts.ok_for("Changing the device listener", a.message);
                     // What is saved now, as the page's other rows read it.
                     page.data.update(|d| {
                         if let Some(d) = d.as_mut() {
@@ -355,7 +355,7 @@ pub(super) fn ListenerPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
                         }
                     });
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Changing the device listener", e),
             }
             refresh();
         });
@@ -392,9 +392,10 @@ pub(super) fn ListenerPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
                 />
                 "On"
             </label>
-            <Select value=scope options=scopes/>
+            <Select value=scope options=scopes label="Listen on"/>
             <input
                 class="input mono"
+                aria-label="Device listener address"
                 placeholder="192.0.2.1"
                 hidden=move || scope.get() != "address"
                 prop:value=move || addr.get()
@@ -403,6 +404,7 @@ pub(super) fn ListenerPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
             <span class="dim">"Port"</span>
             <input
                 class="input mono set-port"
+                aria-label="Device listener port"
                 inputmode="numeric"
                 prop:value=move || port.get()
                 on:input=move |ev| port.set(event_target_value(&ev))
@@ -410,14 +412,16 @@ pub(super) fn ListenerPanel(page: Page, id: String, hidden: Signal<bool>) -> imp
             <span class="set-apply">
                 <button
                     class="btn sm"
-                    disabled=move || busy.get() || !changed.get()
+                    disabled=move || !changed.get()
+                    aria-disabled=crate::widgets::Busy::new(busy).aria_disabled()
+                    aria-busy=crate::widgets::Busy::new(busy).aria_busy()
                     title=move || match edit.get() {
                         Err(e) => e,
                         Ok(_) => {
                             "Asks first, then turns on, moves or stops the device listener".into()
                         }
                     }
-                    on:click=move |_| confirm.set(true)
+                    on:click=crate::widgets::Busy::new(busy).press(move |_| confirm.set(true))
                 >
                     {move || if busy.get() { "Working…" } else { "Apply…" }}
                 </button>

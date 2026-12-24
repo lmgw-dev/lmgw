@@ -14,7 +14,8 @@ use leptos::prelude::*;
 use lmgw_api_types::{AudioModel, AudioSettings, HostCpu, SettingsFull};
 use serde_json::{json, Value};
 
-use crate::widgets::Select;
+use super::field_input::FieldInput;
+use crate::widgets::{Field, Select};
 
 /// The two fields' drafts.
 #[derive(Clone, Copy)]
@@ -163,10 +164,10 @@ pub(super) fn CpuGpuArgsNote(
             .then(|| {
                 view! {
                     <div class="notice warn">
-                        "This row runs on the CPU, but these args still pass the GPU to its "
+                        "This row runs on the CPU, but these arguments still pass the GPU to its "
                         "container. They are used as written, so nothing keeps audio.cpp off the "
                         "card: remove those flags, or clear the override to inherit the class "
-                        "args without them."
+                        "arguments without them."
                     </div>
                 }
             })
@@ -188,17 +189,10 @@ pub(super) fn RunsOnFields(
     });
     let placeholder = move || settings.with(|s| threads_placeholder(&p.backend.get(), s.as_ref()));
     view! {
-        <div class="field">
-            <label>"Runs on"</label>
-            <Select value=p.backend options=options/>
-        </div>
-        <div class="field">
-            <label>"Threads" <span class="field-unit">"blank inherits"</span></label>
-            <input class="input mono"
-                placeholder=placeholder
-                prop:value=move || p.threads.get()
-                on:input=move |ev| p.threads.set(event_target_value(&ev))/>
-        </div>
+        <Field label="Runs on"><Select value=p.backend options=options/></Field>
+        <Field label="Threads" unit="blank inherits">
+            <FieldInput value=p.threads placeholder=Signal::derive(placeholder)/>
+        </Field>
     }
 }
 
@@ -209,7 +203,7 @@ pub(super) fn RunsOnNote() -> impl IntoView {
     view! {
         <p class="dim mini-note">
             "On the CPU the row takes no GPU memory: it is never evicted, keeps serving while the "
-            "GPU hold is on, and learns no residency; its inherited run args lose the GPU "
+            "GPU hold is on, and learns no residency; its inherited run arguments lose the GPU "
             "passthrough. Each CPU row runs its own pool of threads, so two busy at once share the "
             "cores — set a count per row when several run (and pin it with --cpuset-cpus if you "
             "like: a blank count still uses every physical core)."

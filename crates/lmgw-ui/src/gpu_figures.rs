@@ -146,6 +146,28 @@ pub fn bar(v: &VramStatus) -> Option<(f64, f64)> {
     Some((pct(used), pct(kept)))
 }
 
+/// What [`bar`] draws, in words for a reader that cannot see it: "3.4 GiB
+/// in use, 1.0 GiB kept free, of 22.5 GiB" (the kept part only when there is
+/// one); the capacity alone without a free figure.
+pub fn bar_words(v: &VramStatus) -> String {
+    let cap = v.capacity_bytes;
+    let Some(free) = v.free_bytes.filter(|_| cap != 0) else {
+        return format!("{} of GPU memory", fmt_bytes(cap));
+    };
+    let taken = cap.saturating_sub(free);
+    let kept = kept_free_bytes(v).min(taken);
+    let used = fmt_bytes(taken - kept);
+    if kept == 0 {
+        format!("{used} in use of {}", fmt_bytes(cap))
+    } else {
+        format!(
+            "{used} in use, {} kept free, of {}",
+            fmt_bytes(kept),
+            fmt_bytes(cap)
+        )
+    }
+}
+
 /// Whether the GPU surfaces show the cards one by one (device-ledger design
 /// §10): with several. A machine of one card shows its figures as before,
 /// since the card's are the machine's.

@@ -13,6 +13,10 @@
 //!   — an edit of the row, a transport failure on it, its media refusals,
 //!   and its Test button — and each drops what the row knew.
 //!
+//! - **What a managed chat row's server said about its chat template** is
+//!   remembered after its container stops ([`Remembered`], `said.rs`), for
+//!   the capabilities `/v1/models` publishes.
+//!
 //! Its own module rather than beside the reader in `egress::llama_cpp`: the
 //! cache is gateway state (it lives on `AppState`, is fed by the request
 //! path and shown on the Upstreams page), while the egress only speaks the
@@ -29,6 +33,8 @@ mod observe;
 pub use observe::*;
 mod view;
 pub use view::*;
+mod said;
+pub use said::*;
 
 #[cfg(test)]
 mod tests;

@@ -68,9 +68,11 @@ async fn files_of(state: &SharedState, class: Class, rel: &str) -> Result<PlanFi
     let dir = models_dir_of(&snap, class);
     let (rel, _) = super::resolve(&dir, rel, class)?;
     let aux_dir = models_dir_of(&snap, Class::Aux);
-    tokio::task::spawn_blocking(move || PlanFiles::from_disk(&dir, &rel, class, &aux_dir))
-        .await
-        .map_err(|e| format!("gguf read panicked: {e}"))?
+    let files =
+        tokio::task::spawn_blocking(move || PlanFiles::from_disk(&dir, &rel, class, &aux_dir))
+            .await
+            .map_err(|e| format!("gguf read panicked: {e}"))??;
+    Ok(files.on_class_engine(state).await)
 }
 
 /// Whether `files` plan as the aux class (as `plan_from` decides it).
@@ -310,7 +312,7 @@ pub async fn for_row(state: &SharedState, class: Class, model_id: &str) -> Resul
                 .aux_models
                 .iter()
                 .find(|m| m.model_id == model_id)
-                .ok_or_else(|| format!("no aux model with model_id '{model_id}'"))?;
+                .ok_or_else(|| format!("No aux model with id '{model_id}'"))?;
             let mut params = Map::new();
             for (k, v) in [
                 ("ctx_size", row.ctx_size),

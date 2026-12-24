@@ -1,5 +1,5 @@
 //! The layout model without its file (document-conversion design §14,
-//! WP8): what Settings › Documents reads about it, that it cannot be
+//! WP8): what Settings › Document conversion reads about it, that it cannot be
 //! switched on while the file is not there, and that a conversion with it
 //! switched on over a file that is not the model converts as without it
 //! and says so. The model itself runs in `layout_model`'s ignored test.

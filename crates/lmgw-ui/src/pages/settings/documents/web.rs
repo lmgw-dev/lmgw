@@ -33,7 +33,7 @@ pub(super) fn switch_said(w: &WebSources) -> String {
 pub(super) fn no_limit_said(w: &WebSources) -> Option<&'static str> {
     (w.pool.per_fetch_bytes == 0).then_some(
         "The request size limit is 0 (no limit), and web addresses need a set limit, so every \
-         web address is refused until one is set under Network & access › Max request body.",
+         web address is refused until one is set under Network & access → Max request body.",
     )
 }
 
@@ -89,11 +89,11 @@ pub(super) fn WebRows(web: WebSources) -> impl IntoView {
         spawn_local(async move {
             match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
                 Ok(_) => {
-                    toasts.ok(done.to_string());
+                    toasts.ok_for("Saving the setting", done.to_string());
                     d.load(false);
                 }
                 Err(e) => {
-                    toasts.err(e.to_string());
+                    toasts.err_for("Saving the setting", e);
                     on.try_set(saved.get_untracked());
                 }
             }
@@ -163,7 +163,7 @@ pub(super) fn WebRows(web: WebSources) -> impl IntoView {
                 on:input=move |ev| typed.set(event_target_value(&ev))
             ></textarea>
             <div class="prow-end">
-                <button type="button" class="btn sm" disabled=move || busy.get() on:click=set_sites>
+                <button type="button" class="btn sm" aria-disabled=crate::widgets::Busy::new(busy).aria_disabled() aria-busy=crate::widgets::Busy::new(busy).aria_busy() on:click=crate::widgets::Busy::new(busy).press(set_sites)>
                     "Save sites"
                 </button>
             </div>

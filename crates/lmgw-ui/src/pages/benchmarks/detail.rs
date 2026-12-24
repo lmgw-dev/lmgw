@@ -10,6 +10,7 @@
 //! job leaves the feed. No timer outlives the page.
 
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use leptos_router::components::A;
 use lmgw_api_types::bench::{ProbeOutcome, Timeline, CLOCK_EVENT_REASONS};
 use lmgw_api_types::bench_ops::{
@@ -25,12 +26,15 @@ use super::phase_charts::{PhaseCharts, RunLine};
 use super::probes::ProbesList;
 use super::timeline::TimelineCard;
 use super::{
-    build_words, compare_href, fmt_ms, phase_label, status_look, tokens_short, use_bn, Bn,
+    build_words, compare_href, fmt_ms, phase_label, run_href, status_look, tokens_short, use_bn, Bn,
 };
 use crate::bench_api as api;
 use crate::pages::backends::{ago, local_ts};
 use crate::scope::{Latest, Scope};
-use crate::widgets::{ConfirmButton, Dot, Ico, Icon, MenuItem, Section, StateChip};
+use crate::widgets::{
+    err_line, ConfirmButton, ConfirmDelete, Dot, Ico, Icon, LoadError, Loading, MenuItem, Section,
+    StateChip,
+};
 
 /// The detail's reads: one in flight at a time, the newest answer applied.
 #[derive(Clone, Copy)]
@@ -105,8 +109,10 @@ pub fn DetailView(id: i64) -> impl IntoView {
         again: StoredValue::new(false),
     };
     l.load();
-    // Read again at a new threshold, after a change to a stored run, and on
-    // every progress tick of this run's job — and once more when it ends.
+    // Read again at a new threshold, after a change to a stored run, on
+    // every progress tick of this run's job — and once more when it ends —
+    // and when the gateway is back after an outage.
+    let reconnect = crate::live::use_reconnect();
     let tick = Memo::new(move |_| {
         bn.live.with(|v| {
             v.as_ref()
@@ -114,9 +120,14 @@ pub fn DetailView(id: i64) -> impl IntoView {
                 .map(|v| (v.done, v.stage.clone()))
         })
     });
-    type Key = (u64, u64, Option<(u64, String)>);
+    type Key = (u64, u64, Option<(u64, String)>, u64);
     Effect::new(move |prev: Option<Key>| {
-        let now = (bn.threshold.get().to_bits(), bn.rev.get(), tick.get());
+        let now = (
+            bn.threshold.get().to_bits(),
+            bn.rev.get(),
+            tick.get(),
+            reconnect.get(),
+        );
         if prev.is_some_and(|p| p != now) {
             l.load();
         }
@@ -227,6 +238,41 @@ pub fn DetailView(id: i64) -> impl IntoView {
             </Show>
         }
     };
+    // Delete asks once; then the next run in the list opens (the previous
+    // when it was the last) with the focus on its row.
+    let asking = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let delete_err = RwSignal::new(None::<String>);
+    let pane = expect_context::<super::frame::BnPane>();
+    let location = leptos_router::hooks::use_location();
+    let delete = move || {
+        let after = pane.list.before_delete(&id);
+        deleting.set(true);
+        spawn_local(async move {
+            let res = api::delete(id).await;
+            deleting.try_set(false);
+            let gone = res.is_ok();
+            match res {
+                Ok(_) => {
+                    bn.toasts
+                        .ok_for(&format!("Deleting run {id}"), format!("Run {id} deleted"));
+                    asking.try_set(false);
+                    bn.deleted();
+                }
+                Err(e) => {
+                    delete_err.try_set(Some(err_line(&format!("Deleting run {id}"), e)));
+                }
+            }
+            let q = crate::widgets::list_pane::query_without(
+                &location.search.get_untracked(),
+                &["run", "compare", "new", "model", "image"],
+            );
+            after.finish(pane.page, gone, |next| match next {
+                Some(n) => format!("{}{q}", run_href(*n)),
+                None => format!("/benchmarks{q}"),
+            });
+        });
+    };
     let more = Signal::derive(move || {
         let prev = base.get();
         let mut items = vec![
@@ -255,14 +301,9 @@ pub fn DetailView(id: i64) -> impl IntoView {
             );
         } else {
             items.push(
-                MenuItem::new("Delete run", move || {
-                    bn.delete(
-                        id,
-                        Some(Callback::new(move |()| bn.go("/benchmarks".into()))),
-                    )
-                })
-                .danger()
-                .title("Delete the run and everything it measured"),
+                MenuItem::new("Delete run…", move || asking.set(true))
+                    .destructive()
+                    .title("Delete the run and everything it measured"),
             );
         }
         items
@@ -276,23 +317,34 @@ pub fn DetailView(id: i64) -> impl IntoView {
             actions=ViewFn::from(actions)
             more=more
         >
-            {move || {
-                l.err
-                    .get()
-                    .map(|e| {
-                        view! {
-                            <div class="notice err row">
-                                {format!("Reading run {id} failed: {e}")}
-                                <button class="btn ghost sm" on:click=move |_| l.load()>"Retry"</button>
-                            </div>
-                        }
-                    })
-            }}
+            <LoadError
+                what=format!("run {id}")
+                error=Signal::derive(move || l.err.get())
+                retry=Callback::new(move |()| l.load())
+            />
             {move || live.get().map(|v| view! { <LiveStrip stage=v.stage.clone() done=v.done total=v.total pct=v.percent/> })}
-            <Show when=move || run.with(Option::is_some) fallback=move || view! { <div class="empty">"Loading…"</div> }>
+            <Show
+                when=move || run.with(Option::is_some)
+                fallback=move || {
+                    l.err.with(Option::is_none).then(|| {
+                        view! { <Loading what=format!("run {id}") retry=Callback::new(move |()| l.load())/> }
+                    })
+                }
+            >
                 <Body id=id l=l run=run row=row/>
             </Show>
         </BnFrame>
+        <ConfirmDelete
+            open=asking
+            kind="run"
+            name=Signal::derive(move || {
+                run.with(|r| r.as_ref().map_or_else(|| format!("Run {id}"), |r| format!("Run {id} · {}", r.model.model_id)))
+            })
+            consequence=Signal::derive(|| "Everything it measured goes with it.".to_string())
+            busy=deleting
+            error=delete_err
+            on_confirm=Callback::new(move |()| delete())
+        />
     }
 }
 
@@ -334,7 +386,7 @@ fn LiveStrip(stage: String, done: u64, total: Option<u64>, pct: Option<u64>) -> 
                 </div>
             </div>
             <div class="dim bn-live-note">
-                "The GPU is the benchmark's until the run ends: local models answer with their own fallback or are refused (503 gpu_benchmark). Phases appear below as they finish."
+                "The GPU is the benchmark's until the run ends: local models answer with their own fallback, or are refused while the benchmark runs. Phases appear below as they finish."
             </div>
         </div>
     }
@@ -434,6 +486,18 @@ fn implied_error(status: BenchStatus, reason: Option<&str>) -> Option<&'static s
     }
 }
 
+/// A throttling clock event (`CLOCK_EVENT_REASONS`) in words; the event
+/// names themselves go in the banner's tooltip.
+fn throttle_words(event: &str) -> &'static str {
+    match event {
+        "sw_power_cap" => "power limit",
+        "hw_power_brake_slowdown" => "power brake",
+        "sw_thermal_slowdown" | "hw_thermal_slowdown" => "thermal limit",
+        "hw_slowdown" => "hardware slowdown",
+        _ => "clock limit",
+    }
+}
+
 /// The reasons the status banner already explains.
 fn explained_reason(status: BenchStatus, reason: &str) -> bool {
     matches!(
@@ -460,8 +524,8 @@ fn ended_banner(b: &Banners) -> Option<(&'static str, &'static str, Vec<String>)
         }
         BenchStatus::Canceled => (
             "notice",
-            "Canceled",
-            vec!["Canceled by the owner. The phases measured before it are kept.".to_string()],
+            "Cancelled",
+            vec!["Cancelled by the owner. The phases measured before it are kept.".to_string()],
         ),
         BenchStatus::Aborted => (
             "notice warn",
@@ -516,7 +580,11 @@ fn BannersView(b: Banners) -> impl IntoView {
                 }
             )
         });
-    let throttled = (!b.throttled.is_empty()).then(|| b.throttled.join(", "));
+    let throttled = (!b.throttled.is_empty()).then(|| {
+        let mut words: Vec<&str> = b.throttled.iter().map(|n| throttle_words(n)).collect();
+        words.dedup();
+        (words.join(", "), b.throttled.join(", "))
+    });
     view! {
         <div class="bn-banners">
             {ended
@@ -575,11 +643,11 @@ fn BannersView(b: Banners) -> impl IntoView {
                     }
                 })}
             {throttled
-                .map(|t| {
+                .map(|(words, events)| {
                     view! {
-                        <div class="notice warn">
-                            <b>"The card was held back during this run"</b>
-                            {format!("Clock events: {t}. These numbers are throttled numbers: they say what this card did under that limit, not what the build can do.")}
+                        <div class="notice warn" title=format!("Clock events: {events}")>
+                            <b>{format!("The card slowed itself down during this run ({words})")}</b>
+                            "These are throttled numbers: they say what this card did under that limit, not what the build can do."
                         </div>
                     }
                 })}
@@ -657,7 +725,7 @@ fn Body(
                 v.push((
                     "rate kept".into(),
                     format!(
-                        "{:.0} %",
+                        "{:.0}%",
                         m.during_tok_s.median / m.before_tok_s.median * 100.0
                     ),
                 ));

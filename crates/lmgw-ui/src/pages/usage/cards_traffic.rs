@@ -4,8 +4,8 @@ use leptos::prelude::*;
 use lmgw_api_types::{SeriesMeta, UsageCell, UsageSeriesResponse, UsageTopResponse};
 
 use crate::charts::{
-    self, band_path, bot_round, chart_height, crosshair, hit_bands, legend, line_path, path_len,
-    top_round, x_labels, LegendItem, Plot, Tip, TipRow, Tips,
+    self, apart, band_path, bot_round, chart_height, crosshair, hit_bands, legend, line_path,
+    path_len, top_round, x_labels, LabelSpan, LegendItem, Plot, Tip, TipRow, Tips,
 };
 use crate::fmt::{compact, grouped};
 use crate::widgets::ShowMore;
@@ -58,9 +58,15 @@ pub(super) fn TokensCard(
     let tv = RwSignal::new(false);
     view! {
         <div class="card chart-card u-tokens">
-            <ChartHead title="Tokens in / out" note="Input above, output below" explain="Both sides share one zero line, so the ratio of input to output is the shape of the workload." tv=tv/>
-            <CardErr err=series.err/>
-            <div class="chart-box" node_ref=node class:stale=move || series.stale()>
+            <ChartHead level=2 title="Tokens in / out" note="Input above, output below" explain="Both sides share one zero line, so the ratio of input to output is the shape of the workload." tv=tv/>
+            <CardErr err=series.err retry=series.retry what="the usage series"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || series.stale()
+                style:min-height=pending_room(series, "u-tokens", Some(width), move || chart_height(width.get()) + LEGEND_ROOM)
+            >
+                <CardLoading src=series what="the usage series"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = series.data.get() else { return ().into_any() };
@@ -260,9 +266,15 @@ pub(super) fn LatencyCard(
     let tv = RwSignal::new(false);
     view! {
         <div class="card chart-card u-latency">
-            <ChartHead title="Latency" note="Median, with the 95th percentile as a band" explain="Per bucket, from the stored histograms. A mean would be pulled up by a single slow request." tv=tv/>
-            <CardErr err=series.err/>
-            <div class="chart-box" node_ref=node class:stale=move || series.stale()>
+            <ChartHead level=2 title="Latency" note="Median, with the 95th percentile as a band" explain="Per bucket, from the stored histograms. A mean would be pulled up by a single slow request." tv=tv/>
+            <CardErr err=series.err retry=series.retry what="the usage series"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || series.stale()
+                style:min-height=pending_room(series, "u-latency", Some(width), move || chart_height(width.get()) + LEGEND_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=series what="the usage series"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = series.data.get() else { return ().into_any() };
@@ -384,7 +396,8 @@ pub(super) fn LatencyCard(
                     let last = |v: &[Option<(f64, f64)>]| {
                         (0..n).rev().find_map(|i| v[i].map(|pt| (i, pt)))
                     };
-                    let end_marks: Vec<AnyView> = [
+                    // Each line's last point with its value: p95, then p50.
+                    let ends: Vec<(f64, f64, String, &str)> = [
                         (last(&hi), "var(--c2)", 0usize),
                         (last(&lo), "var(--c1)", 1usize),
                     ]
@@ -393,22 +406,42 @@ pub(super) fn LatencyCard(
                             let (i, (x, y)) = found?;
                             let q = at(i)?;
                             let v = if which == 0 { q.p95_total_ms } else { q.p50_total_ms }?;
-                            Some(
-                                view! {
-                                    <circle
-                                        cx=x
-                                        cy=y
-                                        r="4"
-                                        fill=c
-                                        stroke="var(--surface)"
-                                        stroke-width="2"
-                                    ></circle>
-                                    <text x=x + 9.0 y=y + 4.0 class="mark-label">
-                                        {latency_text(v)}
-                                    </text>
-                                }
-                                    .into_any(),
-                            )
+                            Some((x, y, latency_text(v), c))
+                        })
+                        .collect();
+                    // Their labels are set apart where they would be drawn
+                    // over each other.
+                    let label_ys: Vec<f64> = match ends.as_slice() {
+                        [a, b] => {
+                            let (ya, yb) = apart(
+                                LabelSpan::of(&a.2, a.0 + 9.0, a.1 + 4.0, false, 11.0),
+                                LabelSpan::of(&b.2, b.0 + 9.0, b.1 + 4.0, false, 11.0),
+                                15.0,
+                                p.t + 10.0,
+                                p.bottom() - 2.0,
+                            );
+                            vec![ya, yb]
+                        }
+                        _ => ends.iter().map(|e| e.1 + 4.0).collect(),
+                    };
+                    let end_marks: Vec<AnyView> = ends
+                        .into_iter()
+                        .zip(label_ys)
+                        .map(|((x, y, text, c), ty)| {
+                            view! {
+                                <circle
+                                    cx=x
+                                    cy=y
+                                    r="4"
+                                    fill=c
+                                    stroke="var(--surface)"
+                                    stroke-width="2"
+                                ></circle>
+                                <text x=x + 9.0 y=ty class="mark-label">
+                                    {text}
+                                </text>
+                            }
+                                .into_any()
                         })
                         .collect();
                     let ms = |v: Option<f64>| {
@@ -552,9 +585,14 @@ pub(super) fn ShareCard(
     });
     view! {
         <div class="card chart-card u-share">
-            <ChartHead title="Where it went" note="Cost and tokens per alias" explain=move || note.get()/>
-            <CardErr err=top.err/>
-            <div class="chart-box" class:stale=move || top.stale()>
+            <ChartHead level=2 title="Where it went" note="Cost and tokens per alias" explain=move || note.get()/>
+            <CardErr err=top.err retry=top.retry what="the cost per alias"/>
+            <div
+                class="chart-box"
+                class:stale=move || top.stale()
+                style:min-height=pending_room(top, "u-share", None, move || SHARE_ROOM)
+            >
+                <CardLoading src=top what="the cost per alias"/>
                 {move || {
                     let Some(r) = top.data.get() else { return ().into_any() };
                     if r.rows.is_empty() {
@@ -657,7 +695,7 @@ pub(super) fn ShareCard(
                                 tip_rows.push(TipRow::new(color, "measured", m.clone()));
                             }
                             tip_rows.push(TipRow::new(color, "requests", grouped(c.requests.max(0) as u64)));
-                            tip_rows.push(TipRow::new(color, "per Mtok", per_mtok.clone()));
+                            tip_rows.push(TipRow::new(color, "per million tokens", per_mtok.clone()));
                             let tip = Tip::new(label.clone(), tip_rows);
                             let measured_cell = any_measured.then(|| {
                                 let text = measured.clone().unwrap_or_else(|| "—".into());
@@ -702,7 +740,7 @@ pub(super) fn ShareCard(
                                                 view! { <th class="num-h" title=measured_tip>"Measured"</th> }
                                             })}
                                         <th class="num-h col-p3">"Requests"</th>
-                                        <th class="num-h col-p2">"Per Mtok"</th>
+                                        <th class="num-h col-p2">"Per million tokens"</th>
                                     </tr>
                                 </thead>
                                 <tbody>{body}</tbody>

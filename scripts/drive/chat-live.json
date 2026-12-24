@@ -199,7 +199,7 @@
   "js": "__devSend(__c1,'Kai: in the ongoing conversation').then(()=>__dev('/chat/api/folders/'+__f+'/current',{new:true})).then(c=>{window.__c2=c.thread.id;return 'rolled over to '+c.thread.id+': '+c.rolled_over})"
  },
  {
-  "until": "(()=>{const cur=[...document.querySelectorAll('.thread-row')].filter(r=>r.querySelector('.thread-current'));return cur.length===1&&cur[0].title==='New chat'&&!!document.querySelector('.thread-row.nested[title=\"Kai: in the ongoing conversation\"]')})()",
+  "until": "(()=>{const cur=[...document.querySelectorAll('.thread-row')].filter(r=>r.querySelector('.thread-current'));return cur.length===1&&cur[0].title==='New conversation'&&!!document.querySelector('.thread-row.nested[title=\"Kai: in the ongoing conversation\"]')})()",
   "timeout": 10,
   "label": "a rollover moves the current mark to the folder's new thread"
  },
@@ -250,12 +250,12 @@
   "js": "__dev('/chat/api/threads/'+__d+'/delete',{}).then(()=>__dev('/chat/api/folders/'+__f+'/current',{new:false})).then(c=>{window.__fresh=c.thread.id;return __devSend(__fresh,'Kai: going on in a fresh conversation')}).then(s=>s.includes('event: done')?'deleted '+__d+'; Kai goes on in '+__fresh:s)"
  },
  {
-  "until": "(()=>{const ta=document.querySelector('textarea.composer-input');const s=document.querySelector('.new-chat-strip');return !document.querySelector('.thread-row[title=\"Kai: a conversation deleted under a draft\"]')&&!document.querySelector('.thread-row.open')&&!!s&&s.textContent===\"New chat in “Kai desktop” · made when you send · on fake-echo: this folder's ongoing conversation uses its folder's model; change it in the folder settings\"&&!!ta&&ta.value==='a draft whose conversation goes'&&__said()===''&&!location.search.includes('t=')})()",
+  "until": "(()=>{const ta=document.querySelector('textarea.composer-input');const s=document.querySelector('.new-chat-strip');return !document.querySelector('.thread-row[title=\"Kai: a conversation deleted under a draft\"]')&&!document.querySelector('.thread-row.open')&&!!s&&s.textContent===\"New conversation in 'Kai desktop' · made when you send · on fake-echo: this folder's ongoing chat uses its folder's model; change it in the folder settings\"&&!!ta&&ta.value==='a draft whose conversation goes'&&__said()===''&&!location.search.includes('t=')})()",
   "timeout": 10,
   "label": "the open thread a device deletes under a draft: the draft waits in an unsaved new chat in its folder, the transcript empty, no conversation open (CL-2, CL-14)"
  },
  {
-  "expect": "document.querySelector('.toast-host').textContent.includes('deleted elsewhere — your draft was kept, for a new chat in “Kai desktop” that is made when you send')",
+  "expect": "document.querySelector('.toast-host').textContent.includes('deleted elsewhere — your draft was kept, for a new conversation in \\'Kai desktop\\' that is made when you send')",
   "label": "the toast says the draft was kept for a new chat that is made when you send"
  },
  {
@@ -434,7 +434,7 @@
   "key": "Enter"
  },
  {
-  "until": "document.querySelector('.toast-host').textContent.includes('opening the new chat failed')&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose open fails'",
+  "until": "document.querySelector('.toast-host').textContent.includes('Opening the new conversation failed')&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose open fails'",
   "timeout": 10,
   "label": "a failed open keeps the draft waiting, and says Send tries again"
  },
@@ -448,7 +448,7 @@
   "key": "Enter"
  },
  {
-  "until": "__said().includes('Echo: Kai: in the new chat meanwhile')&&document.querySelector('.toast-host').textContent.includes('another writer has written in the new chat meanwhile')",
+  "until": "__said().includes('Echo: Kai: in the new chat meanwhile')&&document.querySelector('.toast-host').textContent.includes('Another writer has written in the new conversation meanwhile')",
   "timeout": 10,
   "label": "the retry opens the made chat and reads Kai's turn in it (CL-19)"
  },
@@ -537,8 +537,11 @@
   "label": "the made chat's answer did not switch the page back (CL-20)"
  },
  {
-  "expect": "__log.filter(k=>k.endsWith('/send')).length===0&&document.querySelector('textarea.composer-input').value==='a draft left while it is made'",
-  "label": "nothing was sent: the draft stays in the composer, as on any switch"
+  "expect": "__log.filter(k=>k.endsWith('/send')).length===0&&document.querySelector('textarea.composer-input').value===(localStorage.getItem('lmgw.chat.draft.'+new URLSearchParams(location.search).get('t'))||'')&&localStorage.getItem('lmgw.chat.draft.new')==='a draft left while it is made'",
+  "label": "nothing was sent: the conversation that opened shows its own draft, and the draft no conversation holds waits for the next New chat"
+ },
+ {
+  "js": "(()=>{localStorage.removeItem('lmgw.chat.draft.new');document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());return 'parked draft cleared, toasts cleared'})()"
  },
  {
   "js": "__made().then(m=>{window.__m3=m;return 'made '+m})"
@@ -595,11 +598,11 @@
   "label": "the picker is on the ongoing folder's model"
  },
  {
-  "expect": "document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')&&document.querySelector('.held-badge').title===\"this folder's ongoing conversation uses its folder's model; change it in the folder settings\"",
+  "expect": "document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')&&document.querySelector('.held-badge').title===\"this folder's ongoing chat uses its folder's model; change it in the folder settings\"",
   "label": "and held there: disabled, a badge beside it saying why (CF-2)"
  },
  {
-  "expect": "document.querySelector('.new-chat-strip').textContent===\"New chat in “Kai desktop” · made when you send · on fake-echo: this folder's ongoing conversation uses its folder's model; change it in the folder settings\"",
+  "expect": "document.querySelector('.new-chat-strip').textContent===\"New conversation in 'Kai desktop' · made when you send · on fake-echo: this folder's ongoing chat uses its folder's model; change it in the folder settings\"",
   "label": "the strip names the model and why it is held"
  },
  {
@@ -693,7 +696,7 @@
   "label": "the draft waits in an unsaved new chat (five)"
  },
  {
-  "expect": "document.querySelector('.new-chat-strip').textContent==='New chat in “Kai notes” · made when you send'&&!document.querySelector('.model-picker .mp-btn').disabled&&!document.querySelector('.held-badge')",
+  "expect": "document.querySelector('.new-chat-strip').textContent==='New conversation in \\'Kai notes\\' · made when you send'&&!document.querySelector('.model-picker .mp-btn').disabled&&!document.querySelector('.held-badge')",
   "label": "in a plain folder the picker is the owner's"
  },
  {
@@ -799,7 +802,7 @@
   "click": ".thread-row[title='Kai: a second conversation']"
  },
  {
-  "until": "__toasts(\"your draft waits for its new chat again\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
+  "until": "__toasts(\"your draft waits for its new conversation again\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
   "timeout": 10,
   "label": "an open that left the draft and failed puts its new chat back, with the draft and the held picker (CF-1)"
  },
@@ -813,9 +816,17 @@
   "click": ".thread-row[title='Kai: a third conversation']"
  },
  {
-  "until": "__toasts(\"your draft waits for its new chat again\")===2&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
+  "until": "__toasts(\"your draft waits for its new conversation again\")===1&&__toasts(\"not there\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
   "timeout": 10,
   "label": "so does one that answers 404"
+ },
+ {
+  "js": "(()=>{[...document.querySelectorAll('.toast-host .toast-x')].forEach(b=>b.click());return 'toasts dismissed'})()"
+ },
+ {
+  "until": "__toasts(\"your draft waits for its new conversation again\")===0",
+  "timeout": 5,
+  "label": "the earlier toast is dismissed, so the New chat's failure shows a toast of its own (the same words show once)"
  },
  {
   "js": "(()=>{window.__fail={'^POST /chat/api/threads$':500};return 'the next New chat fails'})()"
@@ -825,7 +836,7 @@
   "nth": 0
  },
  {
-  "until": "__toasts(\"your draft waits for its new chat again\")===3&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
+  "until": "__toasts(\"your draft waits for its new conversation again\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
   "timeout": 10,
   "label": "so does a New chat whose POST fails"
  },
@@ -833,13 +844,21 @@
   "js": "(()=>{const e=[...document.querySelectorAll('.thread-folder')].find(e=>e.querySelector('.folder-name')?.textContent==='Kai desktop');if(!e)return 'not found';e.setAttribute('data-drive','kai-desktop');return 'tagged'})()"
  },
  {
-  "click": ".thread-folder[data-drive='kai-desktop'] .row-menu-btn"
+  "click": ".thread-folder[data-drive='kai-desktop'] + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "js": "(()=>{const e=[...document.querySelectorAll(\".thread-folder[data-drive='kai-desktop'] .menu-pop .menu-item\")].find(e=>e.textContent==='New conversation');if(!e)return 'not found';e.setAttribute('data-drive','new-conversation');return 'tagged'})()"
+  "js": "(()=>{const e=[...document.querySelectorAll(\".thread-folder[data-drive='kai-desktop'] + .thread-row-menu .menu-pop .menu-item\")].find(e=>e.textContent==='New conversation');if(!e)return 'not found';e.setAttribute('data-drive','new-conversation');return 'tagged'})()"
+ },
+ {
+  "js": "(()=>{[...document.querySelectorAll('.toast-host .toast-x')].forEach(b=>b.click());return 'toasts dismissed'})()"
+ },
+ {
+  "until": "__toasts(\"your draft waits for its new conversation again\")===0",
+  "timeout": 5,
+  "label": "the earlier toast is dismissed, so the folder menu's failure shows a toast of its own (the same words show once)"
  },
  {
   "js": "(()=>{window.__fail={'^POST /chat/api/folders/\\\\d+/current$':500};return 'the folder menu\\'s next New conversation fails'})()"
@@ -848,13 +867,21 @@
   "click": "[data-drive='new-conversation']"
  },
  {
-  "until": "__toasts(\"your draft waits for its new chat again\")===4&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
+  "until": "__toasts(\"your draft waits for its new conversation again\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
   "timeout": 10,
   "label": "so does the folder menu's New conversation whose POST fails"
  },
  {
-  "expect": "[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.startsWith('starting a new conversation failed: the drive fails this read — your draft waits for its new chat again'))",
+  "expect": "[...document.querySelectorAll('.toast-host > div')].some(e=>e.textContent.startsWith('Starting a new conversation failed: the drive fails this read — your draft waits for its new conversation again'))",
   "label": "its toast says the draft waits again"
+ },
+ {
+  "js": "(()=>{[...document.querySelectorAll('.toast-host .toast-x')].forEach(b=>b.click());return 'toasts dismissed'})()"
+ },
+ {
+  "until": "__toasts(\"your draft waits for its new conversation again\")===0",
+  "timeout": 5,
+  "label": "the earlier toast is dismissed, so the failed open shows a toast of its own (the same words show once)"
  },
  {
   "js": "(()=>{window.__fail={['^GET /chat/api/threads/'+__u+'$']:{status:500,ms:1500}};return 'the next open of the second conversation fails after 1.5 s'})()"
@@ -872,12 +899,12 @@
   "key": "Enter"
  },
  {
-  "until": "__toasts('the conversation is still opening — send once it shows')===1",
+  "until": "__toasts('The conversation is still opening — send once it shows')===1",
   "timeout": 5,
   "label": "Send while the open that left the draft is out says so, and sends nothing (CF-1)"
  },
  {
-  "until": "__toasts(\"your draft waits for its new chat again\")===5&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
+  "until": "__toasts(\"your draft waits for its new conversation again\")===1&&!!document.querySelector('.new-chat-strip')&&document.querySelector('textarea.composer-input').value==='a draft whose leaving fails'&&__said()===''&&document.querySelector('.model-picker .mp-btn').disabled&&!!document.querySelector('.held-badge')",
   "timeout": 10,
   "label": "that open fails too: the new chat is back"
  },
@@ -944,7 +971,7 @@
   "js": "__dev('/chat/api/threads/'+__a+'/delete',{}).then(()=>'the open one deleted elsewhere: '+__a)"
  },
  {
-  "until": "__toasts('the open conversation was deleted elsewhere')===1",
+  "until": "__toasts('The open conversation was deleted elsewhere')===1",
   "timeout": 10,
   "label": "the open conversation goes, deleted elsewhere, while the owner's open is out"
  },
@@ -1029,7 +1056,15 @@
  {
   "js": "(()=>{document.querySelector('.toast-clear')?.click();[...document.querySelectorAll('.toast-x')].forEach(b=>b.click());return 'toasts cleared'})()"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='New temporary chat']"},
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^='New temporary conversation']"
+ },
  {
   "until": "!!document.querySelector('.temp-strip')&&+new URLSearchParams(location.search).get('t')<0",
   "timeout": 10,
@@ -1050,6 +1085,9 @@
   "label": "it answers"
  },
  {
+  "js": "(()=>{const ta=document.querySelector('textarea.composer-input');ta.value='unsent text before Keep';ta.dispatchEvent(new Event('input',{bubbles:true}));return 'typed, not sent'})()"
+ },
+ {
   "js": "(()=>{window.__tid=+new URLSearchParams(location.search).get('t');window.__late={'^POST /chat/api/threads/-\\\\d+/persist$':1500};window.__log=[];return 'Keep goes out 1.5 s late, temporary chat '+__tid})()"
  },
  {
@@ -1067,6 +1105,13 @@
   "label": "a click on the open row during Keep's request still opens the kept chat (CF-10)"
  },
  {
+  "expect": "document.querySelector('textarea.composer-input').value==='unsent text before Keep'&&localStorage.getItem('lmgw.chat.draft.'+new URLSearchParams(location.search).get('t'))==='unsent text before Keep'",
+  "label": "the unsent text went with the kept conversation: in its composer and kept as its draft"
+ },
+ {
+  "js": "(()=>{const ta=document.querySelector('textarea.composer-input');ta.value='';ta.dispatchEvent(new Event('input',{bubbles:true}));return 'composer cleared'})()"
+ },
+ {
   "js": "(()=>{window.__late={};return 'goes out on time again'})()"
  },
  {
@@ -1080,8 +1125,8 @@
   "label": "the page is on the stored chat, and read no dead id"
  },
  {
-  "expect": "(s=>[...document.querySelectorAll('.toast-host > div')].filter(e=>e.textContent.includes(s)).length)('chat kept')===1",
-  "label": "chat kept, said once"
+  "expect": "(s=>[...document.querySelectorAll('.toast-host > div')].filter(e=>e.textContent.includes(s)).length)('Conversation kept')===1",
+  "label": "conversation kept, said once"
  },
  {
   "shot": "15-keep-open-row"
@@ -1207,7 +1252,7 @@
   "js": "__dev('/chat/api/threads',{model_alias:'fake-echo'}).then(t=>'a device made '+t.id)"
  },
  {
-  "until": "!!document.querySelector('.thread-list .status-err .link-btn')",
+  "until": "!!document.querySelector('.thread-list .thread-load-error .btn')",
   "timeout": 10,
   "label": "a failed read of the list says so, with Retry (CF-9)"
  },
@@ -1219,10 +1264,10 @@
   "js": "(()=>{window.__log=[];return 'log cleared'})()"
  },
  {
-  "click": ".thread-list .status-err .link-btn"
+  "click": ".thread-list .thread-load-error .btn"
  },
  {
-  "until": "!document.querySelector('.thread-list .status-err')",
+  "until": "!document.querySelector('.thread-list .thread-load-error')",
   "timeout": 10,
   "label": "Retry reads the list again"
  },
@@ -1276,7 +1321,7 @@
   "js": "__dev('/chat/api/threads/'+__g+'/delete',{}).then(()=>fetch('/chat/api/threads?archived=all')).then(r=>r.json()).then(l=>{window.__left=l.threads.map(t=>t.id).sort((a,b)=>a-b).join();return 'deleted '+__g})"
  },
  {
-  "until": "document.querySelector('.new-chat-strip')?.textContent==='New chat · made when you send'&&document.querySelector('textarea.composer-input').value==='a draft left behind'",
+  "until": "document.querySelector('.new-chat-strip')?.textContent==='New conversation · made when you send'&&document.querySelector('textarea.composer-input').value==='a draft left behind'",
   "timeout": 10,
   "label": "a draft whose unfiled conversation went waits in a new chat in no folder"
  },

@@ -14,8 +14,10 @@ use lmgw_api_types::{MessageAck, ToolEntryView, ToolSourceView};
 use serde_json::json;
 
 use super::InvData;
-use crate::fmt::{grouped, of};
-use crate::widgets::{filter_words, use_toasts, Facet, FacetSet, FilterBar, Ico, Icon, Toasts};
+use crate::fmt::{count_of, grouped, of};
+use crate::widgets::{
+    filter_words, use_toasts, Facet, FacetSet, FilterBar, Ico, Icon, LoadError, Loading, Toasts,
+};
 
 /// The inventory's filter, as the URL holds it: `q` and `show` (a state).
 #[derive(Clone, Copy)]
@@ -122,7 +124,14 @@ fn switch_all(
             "switched off"
         };
         if failed.is_empty() {
-            toasts.ok(format!("{total} tools {verb} in {band}"));
+            toasts.ok_for(
+                if enable {
+                    "Switching the tools on"
+                } else {
+                    "Switching the tools off"
+                },
+                format!("{} {verb} in {band}", count_of(total, "tools")),
+            );
         } else {
             toasts.err(format!(
                 "{} of {total} tools in {band} could not be {verb}: {}",
@@ -212,6 +221,7 @@ pub(super) fn Inventory(
     });
     let fold = only.with_value(Option::is_none);
 
+    // Counted once the inventory is read: before that the bar says "—".
     view! {
         <div class="inv-filter">
             <FilterBar
@@ -224,25 +234,17 @@ pub(super) fn Inventory(
                     items: facets,
                     active: filter.facet,
                 }
+                counts_known=Signal::derive(move || inv.inv.with(Option::is_some))
             />
         </div>
-        {move || {
-            inv.error
-                .get()
-                .map(|e| {
-                    view! {
-                        <div class="notice err row inv-notice">
-                            "Loading the tools failed: "
-                            {e}
-                            <button class="btn ghost sm" on:click=move |_| inv.load()>
-                                "Retry"
-                            </button>
-                        </div>
-                    }
-                })
-        }}
+        <LoadError
+            what="the tools"
+            error=inv.error
+            retry=Callback::new(move |()| inv.load())
+            class="inv-notice"
+        />
         <Show when=move || inv.inv.with(Option::is_none) && inv.error.with(Option::is_none)>
-            <div class="mdetail-empty">"Loading…"</div>
+            <Loading what="the tools" retry=Callback::new(move |()| inv.load())/>
         </Show>
         <Show when=move || filter.narrowed() && shown.get() == 0 && inv.inv.with(Option::is_some)>
             <p class="pref-desc inv-none">"No tool matches the filter."</p>
@@ -330,6 +332,19 @@ fn ToolBand(
         |s| s.name.clone(),
     ));
     let count = move || shown.with(|s| of(s.len(), all.with(Vec::len)));
+    // An offline device's server: when it was last seen, in the app's time
+    // format, after the inventory's reason (as the server's state chip says
+    // it).
+    let live = crate::live::use_live();
+    let sid = source.as_ref().and_then(|s| s.server_id);
+    let seen = move || {
+        let id = sid?;
+        live.mcp.with(|m| {
+            m.as_ref()
+                .and_then(|m| m.iter().find(|v| v.id == id))
+                .and_then(|v| v.last_seen.clone())
+        })
+    };
     let meta = {
         let reason = source_reason.get_value();
         move || {
@@ -340,15 +355,26 @@ fn ToolBand(
                     ts.iter().filter(|t| t.enabled && !t.available).count(),
                 )
             });
-            let mut parts = vec![format!("{on} on"), format!("{off} off")];
-            if unavailable > 0 {
+            // The stale records are no tools: on and off say nothing of
+            // them (every one is a switch-off kept for a tool gone), and the
+            // inventory's own "off" leaves them out.
+            let stale = band.with_value(|b| *b == Band::Stale);
+            let mut parts = if stale {
+                Vec::new()
+            } else {
+                vec![format!("{on} on"), format!("{off} off")]
+            };
+            if unavailable > 0 && !stale {
                 parts.push(format!("{unavailable} unavailable"));
             }
             if !what.is_empty() {
                 parts.push(what.clone());
             }
             if let Some(r) = &reason {
-                parts.push(r.clone());
+                parts.push(match seen() {
+                    Some(at) => format!("{r} (last seen {})", crate::fmt::stored_time(&at)),
+                    None => r.clone(),
+                });
             }
             parts.join(" · ")
         }
@@ -503,7 +529,14 @@ fn ToolRow(t: ToolEntryView, source_reason: Option<String>, inv: InvData) -> imp
             .await;
             let _ = busy.try_set(false);
             if let Err(e) = res {
-                toasts.err(e.to_string());
+                toasts.err_for(
+                    if enabled {
+                        "Switching the tool off"
+                    } else {
+                        "Switching the tool on"
+                    },
+                    e,
+                );
             }
             inv.load();
         });

@@ -574,7 +574,7 @@ async fn a_cdn_answering_200_to_the_range_starts_again() {
 
 /// A stated machine whose default route leaves through `eth0`, which
 /// NetworkManager calls metered.
-fn metered_machine() -> Arc<lmgw_machine::fake::FakeFacts> {
+pub(crate) fn metered_machine() -> Arc<lmgw_machine::fake::FakeFacts> {
     let f = lmgw_machine::fake::FakeFacts::new();
     f.file(
         "/proc/net/route",

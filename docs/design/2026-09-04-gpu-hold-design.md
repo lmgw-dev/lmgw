@@ -332,7 +332,7 @@ after the request ends.
   fallback" `<Select>`: *Inherit* (chat: "inherit global"; aux/audio:
   "inherit — none") / *None* / aliases, mapping onto mode + alias. Palette:
   existing app.css tokens, no new colours.
-- **Tray.** `CheckMenuItem` "Hold GPU · pause local models" above "Stop all
+- **Tray.** `CheckMenuItem` "GPU hold · pause local models" above "Stop all
   models"; the handler calls `ops::hold_set(&st, !current)` and then the same
   sync the loop runs. The 5 s status loop looks the icon up with
   `app.tray_by_id("lmgw-tray")` *(rev: rather than moving a handle into the

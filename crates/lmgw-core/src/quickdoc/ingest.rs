@@ -161,7 +161,7 @@ async fn run_ingest(ctx: &JobCtx, corpus: &Corpus) -> Result<JobOutcome, String>
         .map_err(|e| e.to_string())?;
     ctx.progress(progress(0, None, "planning", &detail)).await;
 
-    let mut fetcher = Fetcher::new(state.http.clone(), snap.settings.docs_fetch_delay_ms);
+    let mut fetcher = Fetcher::new(state.fetch_http.clone(), snap.settings.docs_fetch_delay_ms);
     let sources = qstore::list_sources(&state.corpus, corpus.id)
         .await
         .map_err(|e| e.to_string())?;

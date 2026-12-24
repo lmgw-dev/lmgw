@@ -34,7 +34,12 @@
 //!   supersedes §11's "no new columns in v1" for characters). Neither is
 //!   known when a stop or a failed send left a clause with the upstream
 //!   unanswered ([`tally`]). The audio seconds that came back are output,
-//!   which no unit prices, and go to the log line beside them.
+//!   which no unit prices, and go to the log line beside them. A response
+//!   handed to its fallback mid-way also has a row for the route it left,
+//!   with the clauses that route answered ([`hand_on`]);
+//! - a clause whose cloud upstream could not be reached or is out of quota
+//!   is spoken by the route's fallback, which holds the rest of the
+//!   response ([`hand_on`]).
 //!
 //! The key's policy is the caller's to check before [`open`] (§10.3); this
 //! only records.
@@ -498,7 +503,9 @@ impl Synthesis {
     /// ([`SpeechLanguage::for_row`]), and `seed` only to one that reads it
     /// ([`sends_seed`]): a remote route never gets either. The answer
     /// carries the `input` the clause was sent as ([`Spoken::input`]).
-    pub async fn speak(
+    ///
+    /// [`Self::speak`] on the route this response holds.
+    async fn speak_on(
         &mut self,
         clause: &ClauseSpeech<'_>,
         stop: Option<&StopSignal>,
@@ -736,6 +743,7 @@ pub(crate) fn parse_voice_names(body: &[u8]) -> Vec<String> {
 
 mod chars;
 mod claim;
+mod hand_on;
 mod tally;
 pub(crate) mod warm;
 

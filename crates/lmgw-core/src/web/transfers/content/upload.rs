@@ -314,7 +314,7 @@ async fn full(st: &SharedState, kept: u64) -> Response {
 fn ask_of(headers: &HeaderMap, size: u64) -> Result<Ask, String> {
     let Some(raw) = headers.get(header::CONTENT_RANGE) else {
         return Err(format!(
-            "an upload names its range: Content-Range: bytes <first>-<last>/{size} (or bytes \
+            "An upload names its range: Content-Range: bytes <first>-<last>/{size} (or bytes \
              */{size} with no body, to ask where it stands)"
         ));
     };

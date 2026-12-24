@@ -219,7 +219,7 @@ pub(super) fn GaugeCard(lab: Lab) -> impl IntoView {
     view! {
         <section class="pref-group lab-card dl-gauge">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"Tokens"</h3>
+                <h2 class="lab-h3">"Tokens"</h2>
                 <span class="spacer"></span>
                 {move || {
                     matches!(lab.gauge.get(), Gauge::Counted(_) | Gauge::Failed(_))
@@ -255,7 +255,7 @@ pub(super) fn GaugeCard(lab: Lab) -> impl IntoView {
                         .filter(|(asked, _)| *asked == m)
                         .map(|(_, t)| {
                             view! {
-                                <p class="mini-note dim" title="input_tokens of the last answer on this model; types that do not share the state count it once per question">
+                                <p class="mini-note dim" title="The input tokens of the last answer on this model; types that do not share the state count it once per question">
                                     {format!("measured on the last answer: {} input tokens", grouped(t))}
                                 </p>
                             }

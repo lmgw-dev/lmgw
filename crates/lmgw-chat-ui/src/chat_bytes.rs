@@ -76,7 +76,7 @@ pub(super) fn ChatAudio(path: String) -> impl IntoView {
     Effect::new(move |_| {
         if let Src::Failed(why) = src.get() {
             wanted.set(None);
-            toasts.err(format!("the recording did not load: {why}"));
+            toasts.err_for("Loading the recording", why);
         }
     });
     let path_for_play = path.clone();
@@ -128,7 +128,7 @@ impl Saver {
         let toasts = self.toasts;
         let name = fallback.clone();
         download(self.http, &path, &fallback, move |e| {
-            toasts.err(format!("downloading {name} failed: {e}"));
+            toasts.err_for(&format!("Downloading {name}"), e);
         });
     }
 }

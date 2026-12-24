@@ -1,7 +1,8 @@
 //! lmgw's document reader, run as a child (document-conversion design §5.2,
 //! §14 WP4 review round): every format whose bytes go to a third-party
 //! parser (HTML through htmd and html5ever, EPUB, e-mail through
-//! mail-parser, legacy `.xls` through calamine, pictures and TIFF pages
+//! mail-parser, Outlook messages through cfb, legacy `.xls` through
+//! calamine, pictures and TIFF pages
 //! through the `image` and `tiff` decoders) is parsed by the
 //! `lmgw-doc-reader` executable, never in this process. The gateway links
 //! none of those parsers; from this module it sees a bounded frame on a pipe

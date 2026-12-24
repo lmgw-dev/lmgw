@@ -222,7 +222,7 @@ pub async fn model_get(state: &SharedState, a: ModelGetArgs) -> Result<ModelGetS
     let file = a.file.trim().to_string();
     hf::validate_repo(&repo)?;
     if file.is_empty() {
-        return Err("name the weights file in the repo (file)".into());
+        return Err("Name the weights file in the repo (file)".into());
     }
     let measure = a.measure.unwrap_or(FitMeasure::Beside);
     // A get of this file under way: this is that one.
@@ -233,7 +233,7 @@ pub async fn model_get(state: &SharedState, a: ModelGetArgs) -> Result<ModelGetS
         return joined(state, &row).await;
     }
     let snap = state.snapshot();
-    let listing = hf::list_repo_files(&state.http, &snap.settings.hf_token, &repo).await?;
+    let listing = hf::list_repo_files(&state.fetch_http, &snap.settings.hf_token, &repo).await?;
     let weights = listing
         .iter()
         .find(|f| f.path == file)
@@ -502,7 +502,7 @@ async fn record_and_start(state: &SharedState, p: Prepared) -> Result<ModelGetSt
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 format!(
-                    "a get of {}/{} was under way and ended meanwhile",
+                    "A get of {}/{} was under way and ended meanwhile",
                     started.repo, started.file
                 )
             })?;
@@ -656,7 +656,7 @@ pub async fn model_get_status(
     let row = store::get_model_get(&state.db, a.get_id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no get {} — model_get answers a get_id", a.get_id))?;
+        .ok_or_else(|| format!("No get {} — model_get answers a get_id", a.get_id))?;
     let snap = state.snapshot();
     let class = job::class_of(&row);
     let mut out = ModelGetStatus {

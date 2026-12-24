@@ -76,7 +76,7 @@ wait_http "$BASE/api/session"
 TOKEN="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/gateway.log" | grep -o 'lmgw-owner-[0-9a-f]*' | head -1)"
 [ -n "$TOKEN" ] || { echo "no owner token in the gateway log:"; tail -20 "$WORK/gateway.log"; exit 1; }
 
-scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" >/dev/null
+scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" "$WORK/data" >/dev/null
 if $DEVICE; then
     DEVICE_KEY="$(curl -fsS -X POST "$BASE/api/op/key_create" -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \

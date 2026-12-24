@@ -18,7 +18,7 @@
 # shell's own page script (src-tauri/src/window_chrome/page.js) the answer the shell would, so the
 # page rounds its corners and draws minimize, maximize and close, and the page is drawn on a
 # transparent background (ui-drive.py --transparent). scripts/window-frame.py then adds the
-# hairline and the shadow GTK draws around the window (src-tauri/src/window_chrome/linux.rs):
+# outline and the shadow GTK draws around the window (src-tauri/src/window_chrome/linux.rs):
 # 2090x1250 px, the window at 85,67. The dark theme and the bundled palette, as off KDE. Thumbs are
 # 800 px wide, same aspect, alpha kept. Look at every image before committing it.
 #

@@ -145,7 +145,7 @@ async fn under_the_hold_pictures_stay_undescribed_go_to_a_seeing_fallback_or_to_
     assert!(said.contains("its fallback 'blind-chat'"), "{said}");
     assert!(said.contains("nothing was sent to it"), "{said}");
     assert!(g.cloud_bodies().await.is_empty(), "nothing was sent to it");
-    // Settings › Documents says so beforehand.
+    // Settings › Document conversion says so beforehand.
     let caps = lmgw_core::extract::convert::doc_tools(&g.state)
         .await
         .unwrap();

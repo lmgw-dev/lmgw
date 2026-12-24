@@ -273,6 +273,7 @@ fn estimate(c: &Case) -> f64 {
         outputs: c.outputs,
         single_layer: matches!(c.ctx_kind, Ctx::Mtp),
         swa_full: false,
+        qsa: crate::vram::compute::qsa::Path::RowLists,
     };
     bytes(&c.s, &layout, &g).unwrap() as f64 / MIB
 }
@@ -676,6 +677,7 @@ fn a_quantized_cache_adds_its_f16_copy() {
         outputs: 1,
         single_layer: false,
         swa_full: false,
+        qsa: crate::vram::compute::qsa::Path::RowLists,
     };
     let mask = 2 * 262_144 * 512;
     let copy = 2 * 4 * 512 * 262_144;
@@ -702,6 +704,7 @@ fn slots_split_the_cells_unless_unified() {
         outputs: 1,
         single_layer: false,
         swa_full: false,
+        qsa: crate::vram::compute::qsa::Path::RowLists,
     };
     assert_eq!(g(2, false).full_cells(), 256_000);
     assert_eq!(g(2, true).full_cells(), 512_000);
@@ -725,6 +728,7 @@ fn slots_split_the_cells_unless_unified() {
     // `--swa-full`: the window cache is the whole stream.
     let full = Graph {
         swa_full: true,
+        qsa: crate::vram::compute::qsa::Path::RowLists,
         ..g(2, false)
     };
     assert_eq!(full.window_cells(1024), 256_000);
@@ -750,6 +754,7 @@ fn a_missing_header_value_is_named() {
         outputs: 1,
         single_layer: false,
         swa_full: false,
+        qsa: crate::vram::compute::qsa::Path::RowLists,
     };
     assert!(bytes(&s, &l, &g).unwrap_err().contains("vocabulary"));
     let s = ModelSummary {

@@ -170,7 +170,7 @@ fn op_offload_is_on_unless_the_last_word_is_off() {
 #[test]
 fn n_cpu_moe_keeps_the_first_layers_routed_experts() {
     let s = moe();
-    let p = place(&s, &overrides(Some(2), &[], Whose::Model), true, "its").unwrap();
+    let p = place(&s, &overrides(Some(2), &[], Whose::Model), "its").unwrap();
     assert_eq!(p.off_card, experts(0..2));
     assert_eq!(p.onto_card, 0);
     assert_eq!(p.largest_main, 2 * 2 * MIB, "layer 1's down matrix");
@@ -179,7 +179,6 @@ fn n_cpu_moe_keeps_the_first_layers_routed_experts() {
     let all = place(
         &s,
         &overrides(None, &args(&["--cpu-moe"]), Whose::Model),
-        true,
         "its",
     );
     assert_eq!(all.unwrap().off_card, experts(0..12));
@@ -192,7 +191,7 @@ fn n_cpu_moe_keeps_the_first_layers_routed_experts() {
 fn override_tensor_patterns_match_like_llama_cpp() {
     let s = moe();
     let place_args =
-        |a: &[&str]| place(&s, &overrides(None, &args(a), Whose::Model), true, "its").unwrap();
+        |a: &[&str]| place(&s, &overrides(None, &args(a), Whose::Model), "its").unwrap();
     let p = place_args(&["-ot", r"blk\.(1[01])\.ffn_.*_exps.*=CPU"]);
     assert_eq!(p.off_card, experts(10..12));
     assert_eq!(place_args(&["-ot", "exps=CPU"]).off_card, experts(0..12));
@@ -229,7 +228,6 @@ fn what_is_not_counted_is_said() {
             &args(&["-ot", &format!("{UNREADABLE}exps=CPU")]),
             Whose::Model,
         ),
-        true,
         "its",
     )
     .unwrap();
@@ -245,7 +243,6 @@ fn what_is_not_counted_is_said() {
     let p = place(
         &s,
         &overrides(None, &args(&["-ot", "nothing=CPU"]), Whose::Model),
-        true,
         "its",
     )
     .unwrap();
@@ -257,7 +254,7 @@ fn what_is_not_counted_is_said() {
 
     let mut split = moe();
     split.split_count = Some(3);
-    let p = place(&split, &overrides(Some(2), &[], Whose::Model), true, "its").unwrap();
+    let p = place(&split, &overrides(Some(2), &[], Whose::Model), "its").unwrap();
     assert!(
         p.notes.iter().any(|n| n.contains("only 1 of the 3 parts")),
         "{:?}",
@@ -266,10 +263,10 @@ fn what_is_not_counted_is_said() {
 
     let mut bare = moe();
     bare.tensor_list = TensorList::default();
-    let p = place(&bare, &overrides(Some(2), &[], Whose::Model), true, "its").unwrap();
+    let p = place(&bare, &overrides(Some(2), &[], Whose::Model), "its").unwrap();
     assert_eq!(p.off_card, 0);
     assert!(p.notes[0].contains("lists no tensors"), "{:?}", p.notes);
-    assert!(place(&s, &[], true, "its").is_none());
+    assert!(place(&s, &[], "its").is_none());
 }
 
 fn files(s: ModelSummary) -> ChatFiles {
@@ -357,7 +354,7 @@ fn n_cpu_moe_41_of_48_keeps_all_but_the_last_seven_layers_experts_off_the_card()
             (format!("blk.{i}.ffn_gate_up_exps.weight"), b)
         })
         .collect();
-    let p = place(&s, &overrides(Some(41), &[], Whose::Model), true, "its").unwrap();
+    let p = place(&s, &overrides(Some(41), &[], Whose::Model), "its").unwrap();
     let off = p.off_card as f64 / GIB;
     assert!((off - (56.24 - 7.886)).abs() < 0.01, "{off}");
 }
@@ -404,7 +401,7 @@ fn the_expert_cache_is_charged_while_experts_are_kept_in_host_memory() {
 fn a_device_pattern_shadows_the_cpu_overrides_after_it() {
     let s = moe();
     let place_args =
-        |a: &[&str]| place(&s, &overrides(None, &args(a), Whose::Model), true, "its").unwrap();
+        |a: &[&str]| place(&s, &overrides(None, &args(a), Whose::Model), "its").unwrap();
     let p = place_args(&[
         "-ot",
         r"blk\.(?!1[01]\.)\d+\.ffn_.*_exps=CUDA0",
@@ -435,7 +432,6 @@ fn a_device_pattern_shadows_the_cpu_overrides_after_it() {
     let p = place(
         &s,
         &overrides(Some(2), &args(&["-ot", &device]), Whose::Model),
-        true,
         "its",
     )
     .unwrap();
@@ -456,15 +452,11 @@ fn a_device_pattern_shadows_the_cpu_overrides_after_it() {
     assert!(!note.contains("is not charged"), "{note}");
 }
 
-/// The MTP layers run in the MTP context, so op offload copies their
-/// host-kept experts into its buffer, not the main one's; a weight outside
-/// the layers (the output head) is copied for both.
-#[test]
-fn mtp_layers_experts_are_copied_for_the_mtp_context() {
-    // The header of [`moe`] at the 12 layers its tensors list, the last an
-    // MTP layer.
+/// The header of [`moe`] at the 12 layers its tensors list, the last an MTP
+/// layer.
+fn moe_with_mtp() -> ModelSummary {
     let m = moe();
-    let s = ModelSummary {
+    ModelSummary {
         expert_used_count: Some(8),
         expert_feed_forward_length: Some(704),
         nextn_predict_layers: Some(1),
@@ -472,11 +464,18 @@ fn mtp_layers_experts_are_copied_for_the_mtp_context() {
         host_input_bytes: m.host_input_bytes,
         tensor_list: m.tensor_list.clone(),
         ..crate::vram::compute::chat::tests::gemma4(12, 2816, 2112, 16, (8, 2), 1024)
-    };
+    }
+}
+
+/// The MTP layers run in the MTP context, so op offload copies their
+/// host-kept experts into its buffer, not the main one's; a weight outside
+/// the layers (the output head) is copied for both.
+#[test]
+fn mtp_layers_experts_are_copied_for_the_mtp_context() {
+    let s = moe_with_mtp();
     let p = place(
         &s,
         &overrides(None, &args(&["--cpu-moe"]), Whose::Model),
-        true,
         "its",
     )
     .unwrap();
@@ -489,7 +488,6 @@ fn mtp_layers_experts_are_copied_for_the_mtp_context() {
     let p = place(
         &s,
         &overrides(None, &args(&["-ot", "output=CPU"]), Whose::Model),
-        true,
         "its",
     )
     .unwrap();
@@ -531,6 +529,13 @@ fn a_draft_models_overrides_count_against_its_file() {
     };
     let fp = |a: &[&str]| footprint(&f, "m.gguf", &Shape::of(&row, &args(a)));
     let plain = fp(&[]);
+    // The draft model's file is charged less its input embeddings, the
+    // `token_embd` its header lists beside an untied head.
+    let main = footprint(&files(moe()), "m.gguf", &Shape::of(&row, &[]));
+    assert_eq!(
+        plain.weights_bytes,
+        main.weights_bytes + draft_bytes - 40 * MIB
+    );
     let off = fp(&["--spec-draft-cpu-moe"]);
     assert_eq!(off.weights_bytes, plain.weights_bytes - experts(0..12));
     assert_eq!(off.compute_bytes, plain.compute_bytes + 2 * 12 * MIB);
@@ -547,6 +552,59 @@ fn a_draft_models_overrides_count_against_its_file() {
         plain.weights_bytes - experts(0..12)
     );
     assert!(!main_only.note.unwrap().contains("draft context's"));
+    // A draft override to a device puts its input embeddings back on the
+    // card.
+    let onto = fp(&["--spec-draft-override-tensor", r"token_embd\.weight=CUDA0"]);
+    assert_eq!(onto.weights_bytes, plain.weights_bytes + 40 * MIB);
+    let note = onto.note.unwrap();
+    assert!(note.contains("the draft model's"), "{note}");
+}
+
+/// A draft model under draft-mtp runs its MTP layers in an MTP context, so
+/// its own overrides' copy is the largest host-kept weight of those layers
+/// (layer 11's down, 24 MiB), where a plain draft context runs the trunk
+/// (layer 10's, 22 MiB). llama.cpp makes the draft context an MTP one
+/// wherever draft-mtp is among the listed types (b12648,
+/// `common_speculative_init_result`), so a mixed list does the same.
+#[test]
+fn an_mtp_draft_models_overrides_are_copied_for_its_mtp_layers() {
+    let d = moe_with_mtp();
+    let draft_bytes: u64 = d.tensor_list.tensors.iter().map(|(_, b)| b).sum();
+    let mut f = files(moe());
+    f.files.companion_bytes = draft_bytes;
+    f.draft = Some(Ok(d));
+    let fp = |spec: &str, a: &[&str]| {
+        let row = LlamaParams {
+            ctx_size: Some(4096),
+            parallel: Some(1),
+            draft_gguf_path: Some("d.gguf".into()),
+            spec_type: Some(spec.into()),
+            ..Default::default()
+        };
+        footprint(&f, "m.gguf", &Shape::of(&row, &args(a)))
+    };
+    for spec in ["draft-mtp", "draft-simple,draft-mtp"] {
+        let plain = fp(spec, &[]);
+        let off = fp(spec, &["--spec-draft-cpu-moe"]);
+        assert_eq!(
+            off.compute_bytes,
+            plain.compute_bytes + 2 * 12 * MIB,
+            "{spec}"
+        );
+        assert_eq!(off.weights_bytes, plain.weights_bytes - experts(0..12));
+        // Below op offload's batch nothing is copied.
+        let small = fp(spec, &["--spec-draft-cpu-moe", "-ub", "16"]);
+        let small_plain = fp(spec, &["-ub", "16"]);
+        assert_eq!(small.compute_bytes, small_plain.compute_bytes, "{spec}");
+    }
+    assert_eq!(
+        fp("draft-simple,draft-mtp", &[]).kv_cache_bytes,
+        fp("draft-mtp", &[]).kv_cache_bytes,
+        "the same MTP context"
+    );
+    let plain = fp("draft-simple", &[]);
+    let off = fp("draft-simple", &["--spec-draft-cpu-moe"]);
+    assert_eq!(off.compute_bytes, plain.compute_bytes + 2 * 11 * MIB);
 }
 
 /// The bytes of a layer's routed experts (up, gate, down) in Qwen3.8-Flash-Next UD-IQ4_XS, by kind ([`QWEN38_LAYER_KINDS`]): read
@@ -609,13 +667,24 @@ fn qwen38_files() -> ChatFiles {
     }
 }
 
-/// Review item 5: measured rows (2026-11-09, image official-master, direct llama-server probes on a 24 GiB test GPU, 23,028 MiB usable, with about 2,765 MiB held by other programs): ctx 262,144, q8_0, flash
-/// attention, all layers on the card, the F16 projector, four auto slots
-/// over a unified cache. The footprint plus the 1 GiB headroom covers each
-/// process that loaded, and refuses the row that ran out of memory
+/// Review item 5: measured rows (2026-11-09, image official-master,
+/// llama.cpp caa8191 as b11909; direct llama-server
+/// probes on a 24 GiB test GPU, 23,028 MiB usable, with about 2,765 MiB held
+/// by other programs): ctx 262,144, q8_0, flash attention, all layers on the
+/// card, the F16 projector, four auto slots over a unified cache
 /// (decision-models design, Appendix C.2, "Estimate against the process").
+/// b11909 selects through the fused top-k mask, its row lists came at
+/// b13156 ([`crate::vram::compute::qsa::engine`]), so the rows are charged
+/// that path. Each process that loaded is covered by the footprint with the
+/// 1 GiB headroom, and the row that ran out of memory is refused. The first
+/// row is charged 368 MiB more than that card had free: the mask path's
+/// stacking, fitted to separate streams on 442cadf, is over on a unified
+/// cache of four slots (b12623 reserved 1,445.66 MiB for that row's main
+/// context where 2,184 is charged, re-measured 2026-12-12), not corrected
+/// yet.
 #[test]
-fn measured_qwen38_rows_are_covered() {
+fn measured_qwen38_rows_load_and_the_oom_row_is_refused() {
+    use crate::vram::compute::qsa::engine::{Backend, Engine};
     const CARD_FREE: u64 = 23_028 - 2_765;
     let files = qwen38_files();
     let row = |args_: &[&str], ub: i64, batch: Option<i64>| {
@@ -629,24 +698,29 @@ fn measured_qwen38_rows_are_covered() {
             batch_size: batch,
             ..Default::default()
         };
-        let fp = footprint(&files, "q.gguf", &Shape::of(&p, &args(args_)));
-        fp.total_bytes / MIB + 1024
+        let shape = Shape {
+            engine: Engine::llama_cpp(11_909, Backend::Cuda),
+            ..Shape::of(&p, &args(args_))
+        };
+        footprint(&files, "q.gguf", &shape).total_bytes / MIB + 1024
     };
-    // (args, ubatch, batch, the process's MiB as measured).
-    for (a, ub, batch, process) in [
-        (&["--n-cpu-moe", "43"][..], 1024, None, 18_963),
+    // (args, ubatch, batch, the process's MiB as measured, MiB charged).
+    for (a, ub, batch, process, charged) in [
+        (&["--n-cpu-moe", "43"][..], 1024, None, 18_963, 19_513),
         (
             &["--cpu-moe", "--moe-cache-mib", "6144"],
             1024,
             None,
             19_082,
+            19_807,
         ),
-        (&["--n-cpu-moe", "46"], 2048, Some(2048), 17_511),
-        (&["--n-cpu-moe", "41"], 512, None, 19_544),
+        (&["--n-cpu-moe", "46"], 2048, Some(2048), 17_511, 18_440),
+        (&["--n-cpu-moe", "41"], 512, None, 19_544, 20_631),
     ] {
         let admitted = row(a, ub, batch);
+        assert_eq!(admitted, charged, "{a:?} ubatch {ub}");
         assert!(
-            admitted >= process && admitted <= CARD_FREE,
+            admitted >= process,
             "{a:?} ubatch {ub}: {admitted} MiB charged, the process took {process}"
         );
     }

@@ -153,7 +153,7 @@ pub(super) fn TextGroup(st: State, changed: Changed) -> impl IntoView {
         <PrefGroup title="Text">
             <TextRow
                 title="Persona"
-                sub="Who the model is and how it sounds. When set, it takes the place of the thread's own system prompt."
+                sub="Who the model is and how it sounds. When set, it takes the place of the conversation's own system prompt."
                 value=st.persona
                 dirty=is_changed(changed, field::PERSONA)
             />
@@ -386,7 +386,7 @@ pub(super) fn BehaviourGroup(
         <PrefGroup title="Behaviour">
             <ActionRow
                 title="Reasoning"
-                sub="Thinking is the costliest voice delay. Inherit leaves it to the thread, then the route's default."
+                sub="Thinking is the costliest voice delay. Inherit leaves it to the conversation, then the route's default."
                 dirty=is_changed(changed, field::REASONING)
             >
                 <div class="seg" role="group" aria-label="Reasoning">
@@ -399,7 +399,7 @@ pub(super) fn BehaviourGroup(
                 <ModelPicker
                     value=st.tts_alias
                     tasks=&["tts", "vdes"]
-                    empty_label="inherit".to_string()
+                    empty_label="Inherit".to_string()
                 />
             </StackRow>
             <StackRow title="Voice" dirty=voice_dirty>
@@ -408,12 +408,12 @@ pub(super) fn BehaviourGroup(
                     on_input=Callback::new(move |v: String| st.voice.set(v))
                     list=list
                     list_id=list_id
-                    placeholder=Signal::derive(|| "inherit".to_string())
+                    placeholder=Signal::derive(|| "Inherit".to_string())
                 />
             </StackRow>
             <StackRow
                 title="Speech style"
-                sub="Given to the text-to-speech model as it speaks. Inherit takes the thread's, then the Chat's; none sends no style at all."
+                sub="Given to the text-to-speech model as it speaks. Inherit takes the conversation's, then the Chat's; none sends no style at all."
                 dirty=style_dirty
             >
                 <div class="seg" role="group" aria-label="Speech style">

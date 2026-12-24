@@ -22,6 +22,7 @@ pub mod anthropic_blocks;
 pub mod exposed;
 pub mod hears;
 pub mod notes;
+pub mod row_switches;
 pub mod speech;
 pub mod task;
 
@@ -29,6 +30,7 @@ use crate::catalog::ModelInfo;
 use crate::config::{AudioModel, AuxKind, AuxModel, ImageModel, LlamaParams, LocalModel, Protocol};
 use crate::gguf::{ModelSummary, TemplateSignals};
 use crate::ir::Params;
+use crate::llama_facts::TemplateSaid;
 use crate::runtime::argv::flag_value;
 use crate::runtime::image::ImageCapabilities;
 
@@ -251,6 +253,35 @@ pub fn for_local_row(
     projector_status: ProjectorStatus<'_>,
     overrides: Option<&Params>,
 ) -> Derived {
+    for_local_row_said(
+        model,
+        weights,
+        projector,
+        template_override,
+        projector_status,
+        overrides,
+        None,
+    )
+}
+
+/// [`for_local_row`] with what the row's llama-server last said about its
+/// chat template (design §3.7, [`crate::llama_facts::TemplateSaid`]), when
+/// one of its containers has answered `GET /props` under the row's present
+/// template, image and arguments. `None` is the template's text alone.
+///
+/// **The server's word over the text's**, where it spoke
+/// ([`with_server`]): tool calls are `native` or `none` as it says, and its
+/// effort levels are added to the ones the text names. `source` is then
+/// `gguf+props+config`.
+pub fn for_local_row_said(
+    model: &LocalModel,
+    weights: Option<&ModelSummary>,
+    projector: Option<&ModelSummary>,
+    template_override: Option<&str>,
+    projector_status: ProjectorStatus<'_>,
+    overrides: Option<&Params>,
+    said: Option<&TemplateSaid>,
+) -> Derived {
     // `--n-predict` is the only real "one response may generate this many"
     // number a local row has; `-1` (llama.cpp's unbounded sentinel) is not one.
     let max_output_tokens = model.params.n_predict.filter(|n| *n > 0).map(|n| n as u64);
@@ -266,15 +297,25 @@ pub fn for_local_row(
                 max_output_tokens,
                 projector_status,
                 None,
+                false,
             ),
             created: None,
         };
     };
 
-    let signals = match template_override {
+    let read = match template_override {
         Some(text) => TemplateSignals::from_template(text),
         None => weights.signals.clone().unwrap_or_default(),
     };
+    let signals = match said {
+        Some(said) => with_server(read, said),
+        None => read,
+    };
+    // The server parses what it says it renders, whatever the syntax.
+    let server_tools = said.and_then(|s| s.cap("supports_tools"));
+    // An off goes out as the effort `none` where the server's template
+    // takes that (§5.3, `egress::llama_cpp::reasoning`).
+    let off_as_none = said.is_some_and(|s| s.took_effort("none"));
 
     let (input_modalities, output_modalities) = local_modalities(projector_status, projector);
     let vision = input_modalities
@@ -287,8 +328,13 @@ pub fn for_local_row(
         input_modalities,
         output_modalities,
         vision,
-        reasoning: Some(local_reasoning(&signals, &model.params, overrides)),
-        tool_calls: Some(local_tool_calls(&signals)),
+        reasoning: Some(local_reasoning(
+            &signals,
+            &model.params,
+            &model.args,
+            overrides,
+        )),
+        tool_calls: Some(local_tool_calls(&signals, server_tools)),
         // llama-server backs `response_format` with a GBNF grammar for both
         // shapes, on every chat model it serves.
         structured_output: Some(StructuredOutputCaps {
@@ -300,7 +346,11 @@ pub fn for_local_row(
         languages: Vec::new(),
         multilingual: None,
         speech: None,
-        source: "gguf+config".to_string(),
+        source: match said {
+            Some(_) => "gguf+props+config",
+            None => "gguf+config",
+        }
+        .to_string(),
     };
 
     let notes = notes::notes_for_local(
@@ -310,6 +360,7 @@ pub fn for_local_row(
         max_output_tokens,
         projector_status,
         projector,
+        off_as_none,
     );
     Derived {
         capabilities: Some(caps),
@@ -317,6 +368,61 @@ pub fn for_local_row(
         notes,
         created: None,
     }
+}
+
+/// The template's signals with the server's word folded over the text's
+/// (design §3.7). The server renders the template, so where it spoke it is
+/// right about what came of it; where it did not, the text stands.
+///
+/// - **Tools.** `supports_tools` decides what llama-server itself does with
+///   a request's tools — the template's own syntax, parsed back into
+///   `tool_calls`, or its generic prompt-injected format — so it wins both
+///   ways, and `supports_parallel_tool_calls` with it.
+/// - **Effort.** A yes (`supports_reasoning_effort`, or a level the
+///   template took) means a request's `reasoning_effort` reaches the
+///   template, and the levels it took are added to the ones the text names.
+///   Added, not put in their place: the server lists two levels that render
+///   alike once (`LlamaFacts::effort_levels`), so Qwen3.8's `high` and
+///   Inkling 2's `xhigh` are only in the text. A level the template raised
+///   on is taken out. A no takes nothing away: the boolean decides nothing
+///   in llama-server, which hands the variable to the template either way,
+///   and what the text saw compared against it stands. A default of the
+///   text's that the template raised on is dropped with it.
+fn with_server(mut s: TemplateSignals, said: &TemplateSaid) -> TemplateSignals {
+    if let Some(tools) = said.cap("supports_tools") {
+        s.tools_var = tools;
+    }
+    if let Some(parallel) = said.cap("supports_parallel_tool_calls") {
+        s.parallel_tool_calls = parallel;
+    }
+    let took: Vec<&str> = crate::gguf::EFFORT_ORDER
+        .iter()
+        .copied()
+        .filter(|l| said.took_effort(l))
+        .collect();
+    if said.cap("supports_reasoning_effort") == Some(true) || !took.is_empty() {
+        if !reads_settable_effort(&s) {
+            s.effort_var_names
+                .insert(0, SETTABLE_EFFORT_VARS[0].to_string());
+        }
+        s.reasoning_effort_var = true;
+        s.effort_levels = crate::gguf::EFFORT_ORDER
+            .iter()
+            .filter(|l| took.contains(l) || s.effort_levels.iter().any(|x| x == *l))
+            .map(|l| (*l).to_string())
+            .collect();
+    }
+    s.effort_levels.retain(|l| !said.refused_effort(l));
+    // A default the template falls back to and raised on when handed it is
+    // no default a request gets: none is published (the row's own setting
+    // still is).
+    if s.effort_default
+        .as_deref()
+        .is_some_and(|d| said.refused_effort(d))
+    {
+        s.effort_default = None;
+    }
+    s
 }
 
 /// `(input, output)` modalities of a local row (design §3.3). Text is always
@@ -361,32 +467,44 @@ fn local_modalities(
 
 /// Reasoning kind, state and controls of a local row — design §3.2's table,
 /// with the alias' `param_overrides.reasoning` folded over the row's defaults
-/// (§3.6).
+/// (§3.6). The default state is what the engine does: the row's own
+/// setting, else on wherever the template can think.
 fn local_reasoning(
     s: &TemplateSignals,
     p: &LlamaParams,
+    args: &[String],
     overrides: Option<&Params>,
 ) -> ReasoningCaps {
     let markers = s.thinking_markers || s.enable_thinking_var || s.reasoning_effort_var;
 
-    let kwargs_on = p
-        .chat_template_kwargs
-        .get("enable_thinking")
-        .and_then(serde_json::Value::as_bool);
-    let budget_off = p.reasoning_budget == Some(0);
-    let configured_on = if budget_off {
-        Some(false)
-    } else {
-        match p.reasoning.as_deref() {
-            Some("on") => Some(true),
-            Some("off") => Some(false),
-            _ => None,
-        }
-        .or(kwargs_on)
-    };
-    let effective_on = configured_on
-        .or(s.enable_thinking_default)
-        .unwrap_or(markers);
+    // The row's own switch, typed or freeform, as llama-server ends up with
+    // it: the last of `--reasoning` and the `enable_thinking` kwarg on the
+    // argv lmgw renders (`row_switches`, design §3.2). A zero budget stops
+    // the trace whatever they say.
+    let sw = row_switches::row_switches(p, args);
+    let budget_off = sw.budget_off;
+    let configured_on = if budget_off { Some(false) } else { sw.thinking };
+    // With nothing configured, what llama-server does (design §3.2): it
+    // computes `enable_thinking = params_base.enable_reasoning != 0 &&
+    // use_jinja && common_chat_templates_support_enable_thinking(tmpls)`
+    // (`tools/server/server-context.cpp`, read at b12648 and b12767, the same
+    // since b8287) and hands that value to every render, so a template's own
+    // `enable_thinking | default(false)` never applies: Gemma 4 thinks.
+    // `enable_thinking_default` stays a template signal and decides nothing
+    // here. The engine's support test is its template analysis (a
+    // specialised parser per family, or rendering the template with and
+    // without a reasoning trace and with `enable_thinking` false and true);
+    // `markers` is lmgw's text-level stand-in for it, and where they differ
+    // is listed in §3.2. `/props` states neither the support test's answer
+    // nor the value (`chat_template_caps` has no thinking field at those
+    // tags), so a remembered answer reaches this only through the effort
+    // signals [`with_server`] folds in. ik_llama.cpp computes the same expression with the
+    // same test (`examples/server/server-context.cpp`, 7ff619c to 479a41aa),
+    // but its `use_jinja` is off unless the row passes `--jinja`; this
+    // builder does not know a row's engine yet, so an ik row without
+    // `--jinja` is published as if its template were rendered, as its tools
+    // are (§3.4).
+    let effective_on = configured_on.unwrap_or(markers);
 
     // `fold_reasoning_effort()` normally moves a `reasoning_effort` kwarg into
     // the field on load; replicated (field wins) so a hand-built row that
@@ -410,7 +528,10 @@ fn local_reasoning(
     let settable_effort = reads_settable_effort(s);
     let controllable = s.enable_thinking_var || settable_effort;
 
-    let mut caps = if !markers {
+    // `--no-jinja` in the freeform args: llama-server formats the turns from
+    // its built-in list and renders no chat template, so its support test is
+    // false and no switch reaches the model (`use_jinja` in the rule above).
+    let mut caps = if !markers || sw.no_jinja {
         ReasoningCaps {
             kind: "fixed".to_string(),
             enabled: Some(false),
@@ -450,7 +571,7 @@ fn local_reasoning(
         }
     };
 
-    caps.budget_tokens = p.reasoning_budget.filter(|b| *b > 0);
+    caps.budget_tokens = sw.budget.filter(|b| *b > 0);
     // Stated beats inferred: the flag, then the kwarg that reaches the same
     // template variable, then the template's mere mention of it.
     caps.preserve_history = p
@@ -489,16 +610,19 @@ fn local_reasoning(
 }
 
 /// Tool-calling of a local row (design §3.4): the template renders `tools` or
-/// it does not — `--jinja` is on in the shipped build and lmgw never emits
-/// `--no-jinja`, so no param enters this.
+/// it does not — `--jinja` is on in the shipped build and lmgw's typed params
+/// never emit `--no-jinja`, so no param enters this. A freeform `--no-jinja`
+/// or `--chat-template` is not read here yet (reasoning reads them).
 ///
 /// A template that renders tools in a syntax matching none of the known
 /// markers is `text`, not `native`: llama-server has no parser for it, so the
 /// calls may come back as prose in `content` that the caller has to read
 /// itself. That is exactly what the consuming spec means by `text`, and
 /// calling it `native` would promise structured `tool_calls` lmgw cannot
-/// deliver.
-fn local_tool_calls(s: &TemplateSignals) -> ToolCallCaps {
+/// deliver. Unless the row's llama-server said it renders them (`server`,
+/// `supports_tools` of its `/props`, design §3.7): then it has the parser
+/// lmgw's marker table lacks.
+fn local_tool_calls(s: &TemplateSignals, server: Option<bool>) -> ToolCallCaps {
     match (s.tools_var, s.tool_call_format.as_deref()) {
         (false, _) => ToolCallCaps {
             kind: "none".to_string(),
@@ -509,6 +633,13 @@ fn local_tool_calls(s: &TemplateSignals) -> ToolCallCaps {
             kind: "native".to_string(),
             parallel: Some(s.parallel_tool_calls),
             format: Some(format.to_string()),
+        },
+        // The server said it renders this template's tools (design §3.7):
+        // it parses the calls back, in a syntax lmgw has no name for.
+        (true, None) if server == Some(true) => ToolCallCaps {
+            kind: "native".to_string(),
+            parallel: Some(s.parallel_tool_calls),
+            format: Some("unknown".to_string()),
         },
         (true, None) => ToolCallCaps {
             kind: "text".to_string(),
@@ -750,14 +881,19 @@ pub fn for_audio_with(model: &AudioModel, facts: Option<&AudioFacts>) -> Derived
 /// it, and a capability field that came and went with a container would be a
 /// worse contract than no field at all.
 pub fn for_image(model: &ImageModel, probed: Option<&ImageCapabilities>) -> Derived {
-    let modes = model.modes();
-    // A row that only does video is not an image generator — it is published
-    // as what it is, with `video` out. Its routes are still the image ones:
-    // §13 leaves the video contract unbuilt, and inventing a `/v1/videos`
-    // endpoint here would advertise something no build serves.
-    let video_only = modes.iter().all(|m| m == "vid_gen");
+    // What the row's `modes` say its pipeline makes (video-generation design
+    // §3). A row that only does video is not an image generator: it is
+    // published as what it is, with `video` out and **no route**, because
+    // the image routes refuse it — sd-server answers a still asked of such a
+    // pipeline with "current model does not support img_gen" — and no `/v1`
+    // route serves video yet. Its notes say where it is made. A row that
+    // does both keeps the image task and routes, and adds `video` out; so
+    // does a row whose modes name neither word, which is an image row as it
+    // always was.
+    let images = !model.video_only();
+    let video = model.makes_video();
 
-    let task = if video_only {
+    let task = if !images {
         "video_generation"
     } else if model.edit {
         "image_edit"
@@ -765,23 +901,32 @@ pub fn for_image(model: &ImageModel, probed: Option<&ImageCapabilities>) -> Deri
         "image_generation"
     };
 
-    let mut endpoints = vec![IMAGE_GENERATIONS_ENDPOINT.to_string()];
+    let mut endpoints = Vec::new();
     let mut input = vec!["text".to_string()];
-    // The `edit` column, not the pipeline's self-reported `ref_images`: a
-    // pipeline that cannot take a reference image **segfaults** on one
-    // (§12.8), so this list is also the gate `/v1/images/edits` enforces.
-    if model.edit {
-        endpoints.push(IMAGE_EDITS_ENDPOINT.to_string());
-        input.push("image".to_string());
+    if images {
+        endpoints.push(IMAGE_GENERATIONS_ENDPOINT.to_string());
+        // The `edit` column, not the pipeline's self-reported `ref_images`: a
+        // pipeline that cannot take a reference image **segfaults** on one
+        // (§12.8), so this list is also the gate `/v1/images/edits` enforces.
+        if model.edit {
+            endpoints.push(IMAGE_EDITS_ENDPOINT.to_string());
+            input.push("image".to_string());
+        }
     }
-    let output = if video_only { "video" } else { "image" };
+    let mut output = Vec::new();
+    if images {
+        output.push("image".to_string());
+    }
+    if video {
+        output.push("video".to_string());
+    }
 
     let caps = ModelCapabilities {
         task: task.to_string(),
         endpoints,
         vision: Some(input.iter().any(|m| m == "image")),
         input_modalities: Some(input),
-        output_modalities: Some(vec![output.to_string()]),
+        output_modalities: Some(output),
         reasoning: None,
         tool_calls: None,
         structured_output: None,

@@ -1,0 +1,41 @@
+[
+ {
+  "js": "'Pair a device: Enter in the name goes to the review; where pairing would also turn on or widen the device listener, the review step starts on Back, so Enter goes back and never changes the listener (with a listener that already serves, it starts on Pair the device). It presses nothing that pairs or changes a setting: safe on a dev copy, whose listener is off. Run: scripts/ui-drive.py scripts/drive/pair-review-focus.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+ },
+ {"nav": "/apps"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {"until": "[...document.querySelectorAll('.prow.action')].some(r => r.textContent.startsWith('Pair a device'))", "timeout": 10},
+ {"js": "[...document.querySelectorAll('.prow.action')].find(r => r.textContent.startsWith('Pair a device')).click(); 'pair'"},
+ {"until": "document.querySelector(\"dialog[open] input[aria-label='Device name']\")", "timeout": 5},
+ {"focus": "dialog[open] input[aria-label='Device name']"},
+ {"type": "focus-check"},
+ {"key": "Enter"},
+ {
+  "until": "document.querySelector('dialog[open] .pair-review') && document.activeElement?.closest('.modal-foot')",
+  "timeout": 5,
+  "label": "Enter in the name: the review, the focus in the foot"
+ },
+ {
+  "js": "'review foot: ' + [...document.querySelectorAll('dialog[open] .modal-foot .btn')].map(b => b.textContent).join(' | ') + ' | focus=' + document.activeElement.textContent"
+ },
+ {
+  "expect": "(() => { const p = document.querySelector('dialog[open] .modal-foot .btn.primary'); const plain = p.textContent === 'Pair the device'; return document.activeElement === (plain ? p : [...document.querySelectorAll('dialog[open] .modal-foot .btn')].find(b => b.textContent === 'Back')); })()",
+  "label": "the review starts on its primary only where it pairs and nothing else; else on Back"
+ },
+ {"shot": "pair-review"},
+ {
+  "js": "(() => { const p = document.querySelector('dialog[open] .modal-foot .btn.primary'); return p.textContent === 'Pair the device' ? 'plain: Enter would pair, stopping here' : (document.activeElement.textContent === 'Back' ? 'on Back' : 'unexpected'); })()"
+ },
+ {
+  "js": "document.querySelector('dialog[open] .modal-foot .btn.primary').textContent === 'Pair the device' ? 'skip' : (document.activeElement.click(), 'Back pressed')"
+ },
+ {
+  "until": "document.querySelector(\"dialog[open] input[aria-label='Device name']\") || document.querySelector('dialog[open] .modal-foot .btn.primary')?.textContent === 'Pair the device'",
+  "timeout": 5,
+  "label": "Back: the form again, nothing changed"
+ },
+ {"key": "Escape"},
+ {"wait": 0.4},
+ {"js": "[...document.querySelectorAll('dialog[open] .btn')].find(b => /^(Discard|Leave|Close)/.test(b.textContent))?.click(); 'answered'"},
+ {"until": "!document.querySelector('dialog[open]')", "timeout": 5, "label": "the dialog closes, its typed name discarded"}
+]

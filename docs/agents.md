@@ -2561,7 +2561,7 @@ nothing to run it with.
 **One token per agent, not per run.** It is `lmgw-agent-` followed by 32 random
 bytes in hex, stored as a real `api_keys` row of kind `agent` named
 `agent:<id>`, so it authenticates `/v1`, `/mcp` and the ledger whether or not
-**Require API key** is on — which is the point: `auth_enabled` is off by default
+**Require a client key on /v1** is on — which is the point: `auth_enabled` is off by default
 and the agent's authority must not be.
 
 It is minted **the first time something actually needs to hand it over**, and
@@ -2675,16 +2675,16 @@ Be clear about this before you install an agent someone else wrote:
   main frame only. The browser's own origin isolation does the rest — but a
   different site can still be navigated to or form-posted at; see the
   publicness paragraph under §7.
-- **That confinement is advisory while *Require API key* (`auth_enabled`) is
+- **That confinement is advisory while *Require a client key on /v1* (`auth_enabled`) is
   off**, which is the default. A container that simply omits its token
   resolves to the anonymous principal on `/v1` and `/mcp`, and anonymous holds
   `Inference` there — so the token's model scope, tool allow-list and budget
   bind only a container that actually presents it. A container agent's
-  Definition tab names it: `token_scope_advisory` — *"**Require API key** is
-  off, so this token's model scope, tool allow-list and budget bind only a
+  Definition tab names it: `token_scope_advisory` — *"\"Require a client key on /v1\" is
+  off, so this agent key's model scope, tool allow-list and budget bind only a
   container that presents it; switch it on under Settings → Network & access
-  to make them binding"* — non-blocking, recomputed per page load. Switching **Require API
-  key** on is the fix, and it is one checkbox.
+  to make them binding"* — non-blocking, recomputed per page load. Switching **Require a client
+  key on /v1** on is the fix, and it is one checkbox.
 - **Every cookie-authenticated request is Origin-checked**, not just the
   credential-handing ops. A request whose principal came from the session
   cookie has to carry this gateway's own `Origin` — or, where the browser sent

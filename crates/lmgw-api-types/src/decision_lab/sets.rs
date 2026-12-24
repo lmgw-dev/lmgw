@@ -57,7 +57,9 @@ impl QuestionSet {
         check_questions(&self.questions)?;
         for (id, t) in self.thresholds.iter() {
             if !self.questions.iter().any(|q| q.id == id) {
-                return Err(format!("thresholds: '{id}' is not a question of the set"));
+                return Err(format!(
+                    "A threshold names '{id}', which is not a question of the set"
+                ));
             }
             if !(0.0..=1.0).contains(&t.value) {
                 return Err(format!(
@@ -143,9 +145,9 @@ mod tests {
         assert!(s
             .check()
             .unwrap_err()
-            .contains("'urgency' is not a question"));
+            .contains("'urgency', which is not a question"));
         s.questions.clear();
-        assert_eq!(s.check().unwrap_err(), "questions: add at least one");
+        assert_eq!(s.check().unwrap_err(), "At least one question is needed");
     }
 
     #[test]

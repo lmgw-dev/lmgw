@@ -103,10 +103,20 @@ pub(super) fn chip(fit: &FileFit, who: &str, checked: Checked) -> (String, &'sta
                 (format!("fits by size{on}{tail}"), "off")
             }
         }
-        FitMark::DoesNotFit | FitMark::DoesNotFitBySize => match card {
+        FitMark::DoesNotFit => match card {
             Some(c) => (format!("doesn't fit on {c}"), "off"),
             None => ("doesn't fit your graphics card".into(), "off"),
         },
+        // A size only bounds what a file puts on the card from above: over
+        // it by size is no "doesn't fit" (find-a-model design D17 revised).
+        FitMark::DoesNotFitBySize => {
+            let on = card.unwrap_or_else(|| "your graphics card".into());
+            let tail = match checked {
+                Checked::Checking => " · checking…",
+                _ => " · not checked",
+            };
+            (format!("over {on} by its size{tail}"), "off")
+        }
         FitMark::Unknown => ("size unknown · not checked".into(), "off"),
         FitMark::NoCard => ("can't measure your graphics card yet".into(), "off"),
     }
@@ -154,7 +164,19 @@ pub(super) fn uses_line(fit: &FileFit) -> Option<String> {
         .card
         .as_ref()
         .map_or_else(|| "your graphics card".to_string(), |c| c.named());
-    if matches!(fit.mark, FitMark::DoesNotFit | FitMark::DoesNotFitBySize) {
+    if fit.mark == FitMark::DoesNotFitBySize {
+        return Some(match fit.measure {
+            FitMeasure::Beside => format!(
+                "{uses} if all of it went on {place}, more than the {room} free beside what runs \
+                 now; only its header says how much of it stays off the card"
+            ),
+            FitMeasure::WholeCard => format!(
+                "{uses} if all of it went on {place}, more than the {room} it has; only its \
+                 header says how much of it stays off the card"
+            ),
+        });
+    }
+    if fit.mark == FitMark::DoesNotFit {
         return Some(match fit.measure {
             FitMeasure::Beside => {
                 format!("Needs {uses} on {place}, more than the {room} free beside what runs now")
@@ -183,6 +205,22 @@ pub(super) fn uses_line(fit: &FileFit) -> Option<String> {
         }
         FitMeasure::WholeCard => format!("{what} {uses} of the {room} {place} has"),
     })
+}
+
+/// Get it's tooltip for a file that doesn't fit: refused when it loads by
+/// its header's word; by its size alone, not checked. `None` for any other
+/// mark.
+pub(super) fn get_tip(mark: FitMark) -> Option<&'static str> {
+    match mark {
+        FitMark::DoesNotFit => {
+            Some("It doesn't fit your graphics card: it would be refused when it loads")
+        }
+        FitMark::DoesNotFitBySize => Some(
+            "By its size it is over your graphics card if all of it went on the card; lmgw \
+             hasn't checked its header, which says how much of it stays off the card",
+        ),
+        _ => None,
+    }
 }
 
 /// "Q5_K_M, 262 144 tokens": the other measure's pick in a few words.
@@ -471,6 +509,29 @@ mod tests {
         assert_eq!(chip(&on, who, Checked::Header).0, "fits on card 2");
         on.mark = FitMark::DoesNotFit;
         assert_eq!(chip(&on, who, Checked::Header).0, "doesn't fit on card 2");
+        // Over the card by its size is no "doesn't fit".
+        on.mark = FitMark::DoesNotFitBySize;
+        assert_eq!(
+            chip(&on, who, Checked::BySize),
+            ("over card 2 by its size · not checked".into(), "off")
+        );
+        on.card = None;
+        assert_eq!(
+            chip(&on, who, Checked::Checking).0,
+            "over your graphics card by its size · checking…"
+        );
+    }
+
+    #[test]
+    fn get_its_tip_says_doesnt_fit_only_for_a_headers_mark() {
+        assert!(get_tip(FitMark::DoesNotFit)
+            .unwrap()
+            .starts_with("It doesn't fit your graphics card"));
+        let by_size = get_tip(FitMark::DoesNotFitBySize).unwrap();
+        assert!(!by_size.contains("doesn't fit"), "{by_size}");
+        assert!(by_size.contains("hasn't checked its header"), "{by_size}");
+        assert!(get_tip(FitMark::FitsBySize).is_none());
+        assert!(get_tip(FitMark::Fits).is_none());
     }
 
     #[test]
@@ -518,11 +579,24 @@ mod tests {
             "Needs about 17.0 GiB of the 18.0 GiB your graphics card has"
         );
         assert!(uses_line(&fit(FitMark::NoCard, FitMeasure::Beside)).is_none());
-        f.mark = FitMark::DoesNotFitBySize;
+        f.mark = FitMark::DoesNotFit;
         assert_eq!(
             uses_line(&f).unwrap(),
             "Needs 17.0 GiB on your graphics card, more than the 18.0 GiB it has"
         );
+        // By its size alone it is an upper bound, never what it needs.
+        f.mark = FitMark::DoesNotFitBySize;
+        assert_eq!(
+            uses_line(&f).unwrap(),
+            "17.0 GiB if all of it went on your graphics card, more than the 18.0 GiB it has; \
+             only its header says how much of it stays off the card"
+        );
+        f.measure = FitMeasure::Beside;
+        assert!(uses_line(&f)
+            .unwrap()
+            .contains("more than the 18.0 GiB free beside what runs now"));
+        f.measure = FitMeasure::WholeCard;
+        f.mark = FitMark::DoesNotFit;
         // D9's "24" is GiB, as the question asks: the card then says 24.0 GiB.
         f.capacity_bytes = budget_mib(24.0).unwrap() * 1024 * 1024;
         assert!(uses_line(&f).unwrap().ends_with("the 24.0 GiB it has"));

@@ -280,6 +280,32 @@ impl Registry {
         }))
     }
 
+    /// `image`'s labels as `podman image inspect` reads them now (empty for
+    /// an image without any), asked on every read like [`Self::image_facts`]
+    /// and for the same reason: a rebuild retags the reference. `Err` when
+    /// podman cannot be run or the image is not on this box.
+    pub async fn image_labels(
+        &self,
+        image: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let out = self
+            .podman(&["image", "inspect", "--format", "{{json .Labels}}", image])
+            .await
+            .map_err(|e| format!("podman image inspect could not be run: {e}"))?;
+        if !out.ok() {
+            return Err(format!(
+                "podman image inspect '{image}' failed (exit {}): {}",
+                out.status,
+                out.stderr.trim()
+            ));
+        }
+        serde_json::from_str::<Option<std::collections::BTreeMap<String, String>>>(
+            out.stdout.trim(),
+        )
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("podman image inspect '{image}' printed unreadable labels: {e}"))
+    }
+
     /// What `podman image inspect` says about `image` right now: its ID and
     /// the executable its entrypoint names.
     ///

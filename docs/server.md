@@ -150,10 +150,10 @@ openssl rand -hex 32 | podman secret create lmgw-wrap-key -
 systemctl --user start lmgw          # the device CA is unreadable now, which is expected
 ```
 
-Then rotate the device CA on the dashboard: **Usage → Keys & budgets** with no
-key selected, the Device link row under Devices, **Rotate the device CA…**. It
+Then rotate the device CA on the dashboard: **Apps & devices** (under Connect),
+the Device link row under Devices, **Rotate the device CA…**. It
 seals a new key under the new secret. Every paired device has to be paired
-again (**New token…** in its detail). Back up the new secret. The leaked volume also held everything in
+again (**New key…** in its detail). Back up the new secret. The leaked volume also held everything in
 section 6's warning, so revoke those keys too.
 
 ## 5. Installing the unit
@@ -648,7 +648,7 @@ and from then on they are ordinary dashboard settings.
 
 | Variable | Setting | Seeded as |
 | --- | --- | --- |
-| `LMGW_REQUIRE_API_KEY` | Require gateway API keys on /v1 | on: `/v1` and `/mcp` need a key, which you make under **Usage → Keys & budgets** |
+| `LMGW_REQUIRE_API_KEY` | Require a client key on /v1 | on: `/v1` and `/mcp` need a key, which you make under **Usage → Keys & budgets** |
 | `LMGW_DEVICES_LISTEN` | Device listener (`loopback`, `all` or an address) | `all`, so 8788 is reachable through the published port |
 
 Settings that apply at a start on the desktop (the WebRTC calls switch, for
@@ -663,20 +663,16 @@ e-book, e-mail, old Excel file and picture it converts, so that such a file
 is never read inside the server itself) and the optional document tools lmgw
 uses or detects:
 `poppler-utils` (PDF text), `tesseract` with the English and German language
-packs and its orientation data (`tesseract-osd`), and `ffmpeg-free` (the sound of
-videos, for a chosen speech-to-text model). `TESSERACT_LANGS` at build time picks other
-languages (`TESSERACT_LANGS="eng fra" bash ci/build-image.sh`). Pandoc (RTF,
-LaTeX and the other text markups, Word equations as LaTeX) and LibreOffice
-(old Word and PowerPoint files) aren't in the image yet (about 500 MiB
-together); **Settings → Documents** shows the derived image that adds one,
-and [docs/documents.md](documents.md#server-image) covers building it. A
-derived image with both:
-
-```dockerfile
-FROM localhost/lmgw-server:current
-RUN dnf -y install --setopt=install_weak_deps=False pandoc-cli \
-      libreoffice-writer libreoffice-impress && dnf clean all
-```
+packs and its orientation data (`tesseract-osd`), `ffmpeg-free` (the sound of
+videos, for a chosen speech-to-text model), `pandoc-cli` (RTF, LaTeX and the
+other text markups, Word equations as LaTeX) and LibreOffice's Writer and
+Impress (old Word and PowerPoint files). Pandoc and LibreOffice add about
+885 MiB to the image (measured on Fedora 45, 2026-12-07). `TESSERACT_LANGS`
+at build time picks other languages (`TESSERACT_LANGS="eng fra" bash
+ci/build-image.sh`). For an image without one of these tools (one from before
+2026-12-07, or one built with a shorter package list), **Settings → Document
+conversion** shows the derived image that adds it
+([docs/documents.md](documents.md#server-image)).
 
 LibreOffice runs only inside a confinement the kernel enforces (Landlock,
 applied by lmgw's document reader, which is in the image) with its network
@@ -686,7 +682,7 @@ Linux 7.3: Landlock ABI 11). The image uses the host's kernel. Where the
 host kernel has no Landlock (older than 5.13, or not among its security
 modules) or an older ABI (Linux 5.13 to 6.6: RHEL, Alma and Rocky 9,
 Debian 12, Ubuntu 22.04), LibreOffice is not used and **Settings →
-Documents** says why; pandoc, ffmpeg, poppler and tesseract then run with
+Document conversion** says why; pandoc, ffmpeg, poppler and tesseract then run with
 their limits alone (no Landlock) or confined with what that kernel's ABI
 enforces. Each protection the host's kernel lacks (truncating files below
 ABI 3, where a program running hostile code could empty any file lmgw's
@@ -700,7 +696,7 @@ answers in flight may hold together is the container's memory limit
 (`MemoryMax=` in the unit, else the host's memory), and **Storage for
 conversion jobs** is half of what the jobs store and what is free on the data
 volume's file system together, read again at each new job. Both are on
-**Settings → Documents → How much conversions may hold**; the storage can be
+**Settings → Document conversion → How much conversions may hold**; the storage can be
 set there by hand ([docs/documents.md](documents.md#background-conversions)).
 Below 2 GiB of memory a request's output is bounded by half the limit
 instead of `MAX_UNCOMPRESSED_BYTES`, so a small container still converts; only
@@ -827,3 +823,104 @@ the service stopped (`docker run --rm -it -v lmgw-data:/data
 localhost/lmgw-server:current lmgw-server account …`; without the compose
 file's options it runs as the container's plain root, which the account
 commands do not mind).
+
+### Web search for MCP clients
+
+lmgw has no web search of its own. On a Docker host a
+[SearXNG](https://docs.searxng.org) can run beside it, and lmgw serves it to
+its MCP clients as the tools of one MCP server. SearXNG is a metasearch
+engine: it sends a query to the public search engines and merges what comes
+back. **Every query leaves the host for those engines**, from the host's
+address.
+
+There are two parts. SearXNG is a second Compose service, in
+`packaging/server/docker/websearch/`. The MCP side is
+[mcp-searxng](https://github.com/ihor-sokoliuk/mcp-searxng), a bridge (MIT,
+not lmgw's) that lmgw runs as an isolated stdio server in its nested Podman,
+like any other row on the **MCP servers** page.
+
+**SearXNG**, in the directory with `docker-compose.yml`:
+
+```sh
+cp -r /path/to/packaging/server/docker/websearch/. .       # docker-compose.override.yml and searxng/
+(umask 077; echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > secrets/searxng.env)
+docker compose up -d --no-deps --wait searxng
+docker exec lmgw curl -fsS 'http://searxng:8080/search?q=lmgw&format=json' | head -c 300
+```
+
+Compose reads `docker-compose.override.yml` beside `docker-compose.yml` by
+itself, so every later `docker compose up -d` covers both services. The first
+start leaves the `lmgw` container as it is, and the models in it running: the
+override adds a service and changes nothing of lmgw's (`docker compose config
+--hash lmgw` is the hash before and after). Where another account runs
+`docker compose` in that directory, it needs to read the override file and
+`secrets/searxng.env`: Compose reads an `env_file` itself.
+
+The service publishes no port. lmgw and the containers lmgw starts reach it as
+`http://searxng:8080` over the project's network, and nothing else does. It
+runs as the image's `searxng` user with no capabilities; the compose file says
+why at each option. `searxng/settings.yml` holds the two things that differ
+from SearXNG's defaults: JSON answers on (the bridge asks for them, and
+SearXNG answers 403 otherwise) and the bot limiter off (it guards a public
+instance and needs a Valkey).
+
+Two things depend on the host:
+
+- **A contact address for Wikipedia.** SearXNG leaves its Wikipedia, Wikidata
+  and OpenStreetMap engines off until it has one to send them with every
+  request (`wikipedia engine requires general.contact_url` in `docker logs
+  lmgw-searxng`). Add `SEARXNG_CONTACT_URL=mailto:someone@example.com` to
+  `secrets/searxng.env` and run `docker compose up -d --no-deps searxng`.
+  Those sites then see that address.
+- **A proxy that re-signs TLS.** SearXNG then refuses the engines'
+  certificates (`self signed certificate in certificate chain` in its log).
+  The compose file has a commented volume line that mounts a CA bundle with
+  the proxy's CA over the image's. The bridge reads pages over TLS itself and
+  needs the same CA as `NODE_EXTRA_CA_CERTS`, from a file mounted into its
+  container with **Extra podman run args**.
+
+**The bridge**, on **MCP servers → Add server**, or as one `lmgw__mcp_server_set`
+call with `action: "create"`:
+
+| Field | Value |
+|---|---|
+| Transport | `stdio` |
+| Container image | `docker.io/isokoliuk/mcp-searxng:2.12.0` |
+| Environment | `SEARXNG_URL=http://searxng:8080` |
+| Extra podman run args | `--cap-drop=all` and `--security-opt=no-new-privileges` |
+| Tool prefix | `web` |
+
+lmgw pulls the image at the first connect. The row lists four tools on `/mcp`:
+
+| Tool | What it does |
+|---|---|
+| `web__searxng_web_search` | A search: titles, snippets, URLs, the engines that found each. |
+| `web__web_url_read` | Fetches a page a caller names and returns its text. |
+| `web__searxng_search_suggestions` | Completions for a query. |
+| `web__searxng_instance_info` | The instance's categories and engines. |
+
+`web__web_url_read` makes the bridge's container fetch any URL a model asks
+for. The bridge refuses addresses inside the network by default: loopback,
+the private and link-local ranges, a name that resolves into them, and a
+redirect into them. Leave `MCP_HTTP_ALLOW_PRIVATE_URLS` unset unless every
+holder of an lmgw key may read whatever the host can reach.
+
+Which of the four a client gets is its key's tool scope (**Usage → Keys &
+budgets**), as for any MCP server's tools: `deny` with the pattern
+`web__web_url_read` gives a key search without page reading, and `deny` with
+`web__*` gives it no web search at all.
+
+SearXNG has no releases; each commit of its main branch is an image tag. The
+compose file pins one, and the row pins the bridge's version. Update either by
+moving its tag.
+
+Ran 2026-12-03 on Ubuntu 24.04 with Docker 29.9.2 and Compose 5.6.1:
+the service started beside a running lmgw without recreating it;
+a search from the `lmgw` container (Google and DuckDuckGo answered); the row
+connected and listed its four tools; and through a second bridge container in
+the nested Podman, with the row's run arguments, a search, a public page read,
+and the refusal of `http://searxng:8080/config` and of the host's own name.
+The mounted CA bundle ran in a separate test, with SearXNG only.
+With a contact address the Wikidata engine answered.
+Not yet run: a tool call through `/mcp` with a client's key, `NODE_EXTRA_CA_CERTS` in the bridge, and any of this under
+Podman, where the Quadlet unit has no SearXNG beside it.

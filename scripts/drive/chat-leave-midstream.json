@@ -12,6 +12,9 @@
   "js": "(async()=>{const j=(u,b)=>fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const t=await (await j('/chat/api/threads',{model_alias:'fake-echo',kind:'chat'})).json();await (await j(`/chat/api/threads/${t.id}/send`,{content:\"one two three\"})).text();const d=await (await fetch(`/chat/api/threads/${t.id}`)).json();const a=d.messages.find(m=>m.role==='assistant');await j(`/chat/api/threads/${t.id}/messages/${a.id}/edit`,{content:\"OLD\"});localStorage.setItem('lvR',t.id);return t.id})()"
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {
@@ -36,6 +39,9 @@
  },
  {
   "js": "(async()=>{const j=(u,b)=>fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const t=await (await j('/chat/api/threads',{model_alias:'fake-echo',kind:'chat'})).json();await (await j(`/chat/api/threads/${t.id}/send`,{content:\"alpha beta gamma\"})).text();localStorage.setItem('lvE',t.id);return t.id})()"
+ },
+ {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
  },
  {
   "nav": "/chat"
@@ -71,6 +77,9 @@
   "js": "(async()=>{const j=(u,b)=>fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const t=await (await j('/chat/api/threads',{model_alias:'fake-echo',kind:'chat'})).json();await (await j(`/chat/api/threads/${t.id}/send`,{content:\"x y\"})).text();localStorage.setItem('lvC',t.id);return t.id})()"
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {
@@ -89,6 +98,9 @@
   "until": "(async()=>{const id=localStorage.getItem('lvC');const d=await (await fetch('/chat/api/threads/'+id)).json();return d.messages.filter(m=>m.role==='assistant').map(m=>m.content).join('|')})().then(s=>s===\"Echo: x y\\u2026and then some more words.\")",
   "timeout": 60,
   "label": "continue: leaving Chat mid-stream, the stored reply is the prefix plus the full continuation"
+ },
+ {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
  },
  {
   "nav": "/chat"

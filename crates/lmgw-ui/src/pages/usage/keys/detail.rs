@@ -12,11 +12,13 @@ use leptos::task::spawn_local;
 use lmgw_api_types::{KeyRow, KeySecret, KeysResponse};
 use serde_json::json;
 
+use crate::model_ops::upper_first;
+
 use super::super::devices::{DeviceChips, DeviceGroups, Ending};
 use super::super::key_editor::{unsaved, PolicyForm, PolicyGroups};
 use super::super::key_line::{
-    bare_name, expiry_past, kind_icon, kind_tip, kind_word, limits_text, others_door, period_tip,
-    reach, revocable, used_tip, used_words, SpendMeter,
+    bare_name, expiry_past, kind_icon, kind_tip, kind_word, last_used_words, limits_text,
+    others_door, period_tip, reach, revocable, used_tip, SpendMeter,
 };
 use super::super::*;
 use super::list::state_of;
@@ -24,8 +26,8 @@ use super::{Fresh, KeysCtx};
 use crate::fmt::grouped;
 use crate::widgets::nav_split::{track_scroll, DetailHead};
 use crate::widgets::{
-    use_dirty_guard, use_toasts, ActionRow, CopyBtn, Ico, Icon, MenuItem, PrefGroup, StackRow,
-    StateChip,
+    use_dirty_guard, use_toasts, ActionRow, CopyBtn, Ico, Icon, Loading, MenuItem, PrefGroup,
+    StackRow, StateChip, StatusPage,
 };
 
 /// The selected key, built once per id.
@@ -49,6 +51,41 @@ pub(super) fn KeyDetail(
 pub(super) fn FreshNote(page: KeysCtx, fresh: Fresh) -> impl IntoView {
     let kept = fresh.name.starts_with("owner:");
     let key = fresh.key.clone();
+    // After a create its page draws the key at once and again once the list
+    // read after the create has it (the second drawing replaces the first,
+    // and with it the focused Copy): each drawing on the key's page takes the
+    // focus to its Copy as it mounts, while the focus is nowhere else. The
+    // full page's drawing ends the hand-on, and so does a focus the person
+    // put somewhere meanwhile.
+    let line: NodeRef<leptos::html::Div> = NodeRef::new();
+    Effect::new(move |_| {
+        let Some(el) = line.get() else { return };
+        if !page.fresh_focus.get_untracked() || matches!(el.closest(".kstatus"), Ok(Some(_))) {
+            return;
+        }
+        request_animation_frame(move || {
+            if !el.is_connected() {
+                return;
+            }
+            let last = matches!(el.closest(".kdetail"), Ok(Some(_)));
+            if crate::widgets::focus_lost() {
+                use wasm_bindgen::JsCast;
+                if let Some(c) = el
+                    .query_selector(".copy-btn")
+                    .ok()
+                    .flatten()
+                    .and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok())
+                {
+                    crate::widgets::focus_el(&c);
+                }
+            } else if !el.contains(document().active_element().as_ref().map(|a| a.as_ref())) {
+                page.fresh_focus.try_set(false);
+            }
+            if last {
+                page.fresh_focus.try_set(false);
+            }
+        });
+    });
     view! {
         <div class="pref-group fresh-key">
             <div class="boxed">
@@ -63,7 +100,7 @@ pub(super) fn FreshNote(page: KeysCtx, fresh: Fresh) -> impl IntoView {
                             }}
                         </span>
                     </div>
-                    <div class="prow-block fresh-key-line">
+                    <div class="prow-block fresh-key-line" node_ref=line>
                         <span class="mono-sm fresh-key-text">{key.clone()}</span>
                         <CopyBtn text=key title="Copy the key"/>
                         <button class="btn sm" on:click=move |_| page.fresh.set(None)>
@@ -72,6 +109,10 @@ pub(super) fn FreshNote(page: KeysCtx, fresh: Fresh) -> impl IntoView {
                     </div>
                 </div>
             </div>
+        </div>
+        // How to use it, with the key in the snippets while it is shown.
+        <div class="fresh-use">
+            <super::UseIt title="Use it" key=Signal::stored(fresh.key.clone()) scope=fresh.scope.clone()/>
         </div>
     }
 }
@@ -126,20 +167,26 @@ fn KeyPage(page: KeysCtx, id: i64, narrow: Memo<bool>, back: Callback<()>) -> im
         unsaved(form),
         Signal::stored(format!("/usage/keys/{id}")),
     );
-    // A device deleted from here: its page is gone with it.
-    Effect::new(move |_| {
-        if page.devices.deleted.get() == Some(id) {
-            page.devices.deleted.set(None);
-            let q = super::list_query(&window().location().search().unwrap_or_default());
-            page.go_unasked(&format!("/usage/keys{q}"), true);
-        }
-    });
+
     let scrolled = RwSignal::new(false);
+    // The list was read (after a create, again) and has no such key.
+    let gone = Memo::new(move |_| {
+        !present.get()
+            && loaded.get()
+            && !(just_made.get() && !reread.get())
+            && keys.err.with(Option::is_none)
+    });
     let title = Signal::derive(move || {
         row.with(|r| {
             r.as_ref()
                 .map(|r| bare_name(&r.kind, &r.name).to_string())
-                .unwrap_or_default()
+                .unwrap_or_else(|| {
+                    if gone.get() {
+                        "Not here".to_string()
+                    } else {
+                        String::new()
+                    }
+                })
         })
     });
 
@@ -150,8 +197,8 @@ fn KeyPage(page: KeysCtx, id: i64, narrow: Memo<bool>, back: Callback<()>) -> im
             let res =
                 crate::api::post::<KeySecret, _>("/api/op/key_reveal", &json!({ "id": id })).await;
             match res {
-                Ok(v) => crate::widgets::copy_secret(&v.key, toasts, "key copied".into()),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(v) => crate::widgets::copy_secret(&v.key, toasts, "Key copied".into()),
+                Err(e) => toasts.err_for("Copying the key", e),
             }
         });
     };
@@ -185,22 +232,35 @@ fn KeyPage(page: KeysCtx, id: i64, narrow: Memo<bool>, back: Callback<()>) -> im
             return view! {
                 <div class="detail-flow">
                     {fresh_note}
-                    <div class="pref-group">
-                        <div class="boxed">
-                            <div class="prow notice-row">
-                                {move || {
-                                    let waiting = just_made.get() && !reread.get();
-                                    if keys.err.with(Option::is_some) && (waiting || !loaded.get()) {
-                                        "The keys could not be read.".to_string()
-                                    } else if waiting || !loaded.get() {
-                                        "Loading…".to_string()
-                                    } else {
-                                        format!("No key {id}: it was revoked or deleted, or the link is old.")
-                                    }
-                                }}
+                    {move || {
+                        let waiting = just_made.get() && !reread.get();
+                        let line = |text: String| view! {
+                            <div class="pref-group">
+                                <div class="boxed">
+                                    <div class="prow notice-row">{text}</div>
+                                </div>
                             </div>
-                        </div>
-                    </div>
+                        };
+                        if keys.err.with(Option::is_some) && (waiting || !loaded.get()) {
+                            line("The keys could not be read.".to_string()).into_any()
+                        } else if waiting || !loaded.get() {
+                            view! { <Loading what="the key list" retry=Callback::new(move |()| page.reload())/> }
+                                .into_any()
+                        } else {
+                            view! {
+                                <StatusPage
+                                    icon=Ico::Key
+                                    title="Key not found"
+                                    text="This key is not in the gateway's list: it was revoked or deleted, or the link names one that never was."
+                                >
+                                    <button type="button" class="btn" on:click=move |_| back.run(())>
+                                        "Back to the list"
+                                    </button>
+                                </StatusPage>
+                            }
+                            .into_any()
+                        }
+                    }}
                 </div>
             }
             .into_any();
@@ -232,7 +292,7 @@ fn KeyPage(page: KeysCtx, id: i64, narrow: Memo<bool>, back: Callback<()>) -> im
                             <span class="prow-title">"Last used"</span>
                         </div>
                         <span class="prow-value">
-                            {move || row.with(|r| used_words(r.as_ref().and_then(|r| r.last_used.as_deref())))}
+                            {move || row.with(|r| last_used_words(r.as_ref().and_then(|r| r.last_used.as_deref())))}
                         </span>
                     </div>
                     <a class="prow action" href=traffic>
@@ -278,6 +338,7 @@ fn KeyPage(page: KeysCtx, id: i64, narrow: Memo<bool>, back: Callback<()>) -> im
             back=back
             title=title
             scrolled=scrolled
+            // Empty while the list is read and for a key that is gone.
             more=menu
         />
         <div class="detail-scroll mdetail-scroll" tabindex="-1" on:scroll=move |ev| track_scroll(&ev, scrolled)>
@@ -304,7 +365,7 @@ impl Act {
             Self::Copy => "Copy the key",
             Self::Rotate => "Rotate the key…",
             Self::Revoke => "Revoke the key…",
-            Self::NewToken => "New token…",
+            Self::NewToken => "New key…",
             Self::Disable => "Disable the device…",
             Self::Enable => "Enable the device",
             Self::Delete => "Delete the device…",
@@ -316,7 +377,7 @@ impl Act {
             Self::Copy => "Copy key",
             Self::Rotate => "Rotate…",
             Self::Revoke => "Revoke…",
-            Self::NewToken => "New token…",
+            Self::NewToken => "New key…",
             Self::Disable => "Disable…",
             Self::Enable => "Enable",
             Self::Delete => "Delete…",
@@ -410,8 +471,8 @@ fn Hero(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) -> impl IntoView {
             return Some(view! { <span class="chip">"Every capability"</span> }.into_any());
         }
         let mut v = vec![view! {
-            <span class="chip" title="The model aliases it may ask for">
-                {reach(&r.scope_mode, &r.scope_patterns, "alias")}
+            <span class="chip" title="The models it may ask for">
+                {upper_first(&reach(&r.scope_mode, &r.scope_patterns, "model"))}
             </span>
         }
         .into_any()];
@@ -419,14 +480,14 @@ fn Hero(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) -> impl IntoView {
             v.push(
                 view! {
                     <span class="chip" title="The MCP tools it sees on /mcp">
-                        {reach(&r.tool_scope_mode, &r.tool_scope_patterns, "tool")}
+                        {upper_first(&reach(&r.tool_scope_mode, &r.tool_scope_patterns, "tool"))}
                     </span>
                 }
                 .into_any(),
             );
         }
         if r.kind != "internal" {
-            v.push(view! { <span class="chip">{limits_text(&r)}</span> }.into_any());
+            v.push(view! { <span class="chip">{upper_first(&limits_text(&r))}</span> }.into_any());
         }
         if let Some(e) = r.expires_at.clone().filter(|e| !e.is_empty()) {
             v.push(view! { <span class="chip" title="It expires at the end of this day, or at this moment">{format!("Expires {e}")}</span> }.into_any());
@@ -440,7 +501,7 @@ fn Hero(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) -> impl IntoView {
                 <Icon ico=kind_icon(&kind)/>
             </div>
             <div class="hero-text">
-                <h1 title=name>{name}</h1>
+                <h2 title=name>{name}</h2>
                 <div class="sub" title=sub>{sub}</div>
                 <div class="chips">
                     {state}
@@ -475,8 +536,8 @@ fn KindNote(row: Memo<Option<KeyRow>>) -> impl IntoView {
     move || {
         let kind = row.with(|r| r.as_ref().map(|r| r.kind.clone()))?;
         let text = match kind.as_str() {
-            "agent" => "An agent's token. Its scope is derived from the agent's manifest and rewritten on the next save, run or import, its tools are the manifest's tools[], and its enabled flag mirrors the agent: Disable there is the kill switch. Budget, rate limits and expiry are yours to set here, and they are enforced.",
-            "internal" => "An internal identity: work lmgw does on its own behalf. It can never authenticate, so rate limits, expiry and a tool scope, which bind a credential it never presents, are greyed out. Scope and budget are enforced for it, and a budget is the lever that stops an unattended ingest.",
+            "agent" => "An agent's key. Its scope is derived from the agent's manifest and rewritten on the next save, run or import, its tools are the manifest's tools[], and its enabled flag mirrors the agent: Disable there is the kill switch. Budget, rate limits and expiry are yours to set here, and they are enforced.",
+            "internal" => "An internal identity: work lmgw does on its own behalf. It can never authenticate, so rate limits, expiry and a tool scope, which bind a credential it never presents, are greyed out. Scope and budget are enforced for it, and a budget is what stops an unattended ingest.",
             "owner" => "An owner credential: the dashboard's session and the self-admin plane. It holds every capability, so it has no scope, no budget and no rate limit to set: an owner key is not a client.",
             _ => return None,
         };

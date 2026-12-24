@@ -7,7 +7,7 @@ use super::*;
 
 /// An `openai_compatible` alias `alias` whose mock answers a chat unary or
 /// streamed with "from the cloud"; the mock.
-async fn answering(g: &Gpu, alias: &str) -> MockServer {
+pub(super) async fn answering(g: &Gpu, alias: &str) -> MockServer {
     let mock = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))

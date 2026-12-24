@@ -69,10 +69,19 @@ pub(super) const UNSETTLED: &str = "the start ended before it settled";
 
 impl Registry {
     /// What to do once a start has settled `ready`, whoever waits for it:
-    /// learn the new container's PID and tell the dashboard (`state.rs`
-    /// installs it). Set once — a later call is ignored.
+    /// learn the new container's PID, tell the dashboard and remember what
+    /// that container said about its chat template (`state.rs` installs
+    /// it). Set once — a later call is ignored.
     pub fn set_on_started(&self, hook: OnStarted) {
         let _ = self.on_started.set(hook);
+    }
+
+    /// What to do when a start fails, before its entry is removed (and so
+    /// before the `runtime` frame of its going): keep the failure for the
+    /// Models page (`state.rs` installs it). Set once — a later call is
+    /// ignored.
+    pub fn set_on_start_failed(&self, hook: OnStartFailed) {
+        let _ = self.on_start_failed.set(hook);
     }
 
     /// Run `claim`'s start sequence as a task of the registry's, not of the
@@ -96,20 +105,25 @@ impl Registry {
         spec: StartSpec,
         requester: oneshot::Sender<Verdict>,
     ) {
-        let (class, model_id, name) = (
+        let (class, model_id, name, generation) = (
             claim.key.0,
             claim.key.1.clone(),
             claim.container_name.clone(),
+            claim.generation,
         );
         let of = super::start_of::StartOf {
             key: &claim.key,
             phase: &claim.phase,
-            generation: claim.generation,
+            generation,
         };
         let started = self.start_container(&spec.as_spec(), &name, of).await;
         let verdict = match started {
             Ok(started) => claim.ready(started, &requester).await,
             Err(err) => {
+                self.log_failed_start(&name, &err).await;
+                if let Some(hook) = self.on_start_failed.get() {
+                    hook(class, &model_id, &err);
+                }
                 claim.fail(&err);
                 Err(err)
             }
@@ -119,8 +133,9 @@ impl Registry {
         // request path (`vram::queue`'s `cache_pids`).
         if verdict.is_ok() {
             if let Some(hook) = self.on_started.get() {
-                hook();
+                hook(class, &model_id, generation);
             }
+            self.watch_exit_of(&name, Some(generation));
         }
         match verdict {
             // Ready, and nobody to hand a claim to: the request that asked for

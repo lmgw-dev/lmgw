@@ -7,15 +7,14 @@
 //! base says so.
 
 use leptos::prelude::*;
-use serde_json::{json, Value};
 
 use super::{kb_href, status_of, use_kb, use_kb_page, DetailResponse, Kb, KbCtx, KB_TABS};
 use crate::fmt::{fmt_bytes, grouped};
 use crate::scope::Scope;
 use crate::widgets::nav_split::{track_scroll, DetailHead};
 use crate::widgets::{
-    use_toasts, ActionRow, Dot, Ico, Icon, InfoRow, MenuItem, Modal, ModalFooter, NavTab,
-    PrefGroup, StateChip, SubNav, Tone,
+    err_line, fig_or_dash, use_toasts, ActionRow, ConfirmDelete, Dot, Ico, Icon, InfoRow, MenuItem,
+    NavTab, PrefGroup, StateChip, SubNav, Tone,
 };
 
 #[component]
@@ -157,12 +156,15 @@ fn DetailBody(id: i64, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
                     .then(|| {
                         view! {
                             <div class="detail-flow single">
-                                <div class="mdetail-empty">
-                                    <p>"This knowledge base is not here: it was deleted, or the link names one that never was."</p>
+                                <crate::widgets::StatusPage
+                                    icon=Ico::Box
+                                    title="This knowledge base is not here"
+                                    text="It was deleted, or the link names one that never was."
+                                >
                                     <button type="button" class="btn" on:click=move |_| back.run(())>
                                         "Back to the list"
                                     </button>
-                                </div>
+                                </crate::widgets::StatusPage>
                             </div>
                         }
                     })
@@ -183,7 +185,16 @@ fn DetailBody(id: i64, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
                             }
                         })
                 }}
-                <Show when=move || ctx.kb.with(Option::is_some)>
+                <Show
+                    when=move || ctx.kb.with(Option::is_some)
+                    fallback=move || {
+                        move || {
+                            (error.with(Option::is_none) && !missing.get()).then(|| {
+                                view! { <crate::widgets::Loading what="the knowledge base" center=true/> }
+                            })
+                        }
+                    }
+                >
                     <Hero/>
                     {move || match tab.get() {
                         "search" => view! { <crate::pages::knowledge_search::SearchTab/> }.into_any(),
@@ -238,7 +249,7 @@ fn Hero() -> impl IntoView {
                 <Icon ico=Ico::Box/>
             </div>
             <div class="hero-text">
-                <h1>{of(|k| k.name.clone())}</h1>
+                <h2>{of(|k| k.name.clone())}</h2>
                 <div class="sub" title=move || desc.get()>{move || desc.get()}</div>
                 <div class="chips kb-facts">
                     <StateChip dot=dot word=word title=why/>
@@ -256,7 +267,7 @@ fn Hero() -> impl IntoView {
                     <span class="chip">
                         {of(|k| {
                             format!(
-                                "{} chunks · {} resident",
+                                "{} chunks · {} in memory",
                                 grouped(k.counts.chunks.max(0) as u64),
                                 fmt_bytes(k.resident_bytes.max(0) as u64),
                             )
@@ -308,60 +319,72 @@ fn DeleteKbModal() -> impl IntoView {
     let ctx = use_kb();
     let toasts = use_toasts();
     let busy = RwSignal::new(false);
-    let delete = move |_| {
+    let error = RwSignal::new(None::<String>);
+    let delete = Callback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
-        let id = ctx.id;
-        let page = ctx.page;
-        leptos::task::spawn_local(async move {
-            match crate::api::post::<Value, _>(
-                format!("/api/knowledge/bases/{id}/delete"),
-                &json!({}),
-            )
-            .await
-            {
-                Ok(_) => {
-                    toasts.ok("knowledge base deleted");
-                    page.bump();
-                    // Its unsaved settings have no base left to go to.
-                    page.go_unasked("/knowledge", false);
+        ctx.page.delete(ctx.id, move |res| {
+            busy.try_set(false);
+            match res {
+                Ok(()) => {
+                    ctx.deleting.try_set(false);
+                    toasts.ok_for("Deleting the knowledge base", "Knowledge base deleted");
                 }
                 Err(e) => {
-                    toasts.err(e.to_string());
-                    let _ = busy.try_set(false);
+                    error.try_set(Some(err_line("Deleting the knowledge base", e)));
                 }
             }
         });
-    };
+    });
+    let name = Signal::derive(move || {
+        ctx.kb
+            .with(|k| k.as_ref().map(|k| k.name.clone()))
+            .unwrap_or_default()
+    });
+    let consequence = Signal::derive(move || {
+        ctx.kb
+            .with(|k| {
+                k.as_ref()
+                    .map(|k| delete_consequence(k.counts.files, k.counts.chunks))
+            })
+            .unwrap_or_default()
+    });
     view! {
-        <Modal open=ctx.deleting title="Delete knowledge base">
-            <p>
-                {move || {
-                    ctx.kb
-                        .get()
-                        .map(|k| {
-                            format!(
-                                "Delete \u{201c}{}\u{201d} with {} files and {} chunks? Its files, chunks and uploaded originals go. Chats that cited it keep their stored excerpts.",
-                                k.name,
-                                grouped(k.counts.files.max(0) as u64),
-                                grouped(k.counts.chunks.max(0) as u64),
-                            )
-                        })
-                        .unwrap_or_default()
-                }}
-            </p>
-            <ModalFooter>
-                <button class="btn" on:click=move |_| ctx.deleting.set(false)>
-                    "Keep it"
-                </button>
-                <button class="btn destructive pill" disabled=move || busy.get() on:click=delete>
-                    {move || if busy.get() { "Deleting…" } else { "Delete knowledge base" }}
-                </button>
-            </ModalFooter>
-        </Modal>
+        <ConfirmDelete
+            open=ctx.deleting
+            kind="knowledge base"
+            name=name
+            consequence=consequence
+            busy=busy
+            error=error
+            on_confirm=delete
+        />
     }
+}
+
+/// What a base's delete takes with it, as the gateway's delete does it: its
+/// files and chunks, and each uploaded original no other base still uses.
+pub(super) fn delete_consequence(files: i64, chunks: i64) -> String {
+    if files <= 0 {
+        return "It holds no files, so nothing else goes with it.".to_string();
+    }
+    let files_n = crate::fmt::count_of(files as usize, "files");
+    let (what, verb) = if chunks > 0 {
+        let chunks_n = crate::fmt::count_of(chunks as usize, "chunks");
+        (format!("{files_n} and {chunks_n}"), "go")
+    } else if files == 1 {
+        (files_n, "goes")
+    } else {
+        (files_n, "go")
+    };
+    let originals = if files == 1 {
+        "its uploaded original unless another base still uses it"
+    } else {
+        "their uploaded originals unless another base still uses them"
+    };
+    format!("Its {what} {verb}, and {originals}. Chats that cited it keep their stored excerpts.")
 }
 
 /// Nothing selected: what the list holds, and the way to add.
@@ -373,6 +396,8 @@ fn StatusPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
         page.bases
             .with(|b| b.iter().map(f).sum::<i64>().max(0) as u64)
     };
+    // Before the list's first read, and while it fails, nothing is known.
+    let read = move || page.loaded.get();
     view! {
         <DetailHead narrow=narrow back=back title="Knowledge" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll" tabindex="-1" on:scroll=move |ev| track_scroll(&ev, scrolled)>
@@ -382,26 +407,37 @@ fn StatusPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
                         <Icon ico=Ico::Box/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Knowledge"</h1>
+                        <h2>"Knowledge"</h2>
                         <div class="sub">
-                            "Your documents, in collections: searched from Chat and served on /mcp. Pick one in the list, or make one."
+                            "Your documents, in knowledge bases: searched from Chat and served on /mcp. Pick one in the list, or make one."
                         </div>
                     </div>
                 </div>
                 <PrefGroup title="In the list">
-                    <InfoRow title="Knowledge bases" value=move || grouped(page.bases.with(Vec::len) as u64)/>
+                    <InfoRow
+                        title="Knowledge bases"
+                        value=move || fig_or_dash(read().then(|| grouped(page.bases.with(Vec::len) as u64)))
+                    />
                     <InfoRow
                         title="Files"
                         value=move || {
-                            format!(
-                                "{} · {}",
-                                grouped(sum(|k| k.counts.files)),
-                                fmt_bytes(sum(|k| k.counts.bytes)),
-                            )
+                            fig_or_dash(read().then(|| {
+                                format!(
+                                    "{} · {}",
+                                    grouped(sum(|k| k.counts.files)),
+                                    fmt_bytes(sum(|k| k.counts.bytes)),
+                                )
+                            }))
                         }
                     />
-                    <InfoRow title="Chunks" value=move || grouped(sum(|k| k.counts.chunks))/>
-                    <InfoRow title="Resident" value=move || fmt_bytes(sum(|k| k.resident_bytes))/>
+                    <InfoRow
+                        title="Chunks"
+                        value=move || fig_or_dash(read().then(|| grouped(sum(|k| k.counts.chunks))))
+                    />
+                    <InfoRow
+                        title="In memory"
+                        value=move || fig_or_dash(read().then(|| fmt_bytes(sum(|k| k.resident_bytes))))
+                    />
                 </PrefGroup>
                 <PrefGroup title="Add">
                     <ActionRow
@@ -423,12 +459,15 @@ fn Gone(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
     view! {
         <DetailHead narrow=narrow back=back title="Not here" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll">
-            <div class="mdetail-empty">
-                <p>"That is not a knowledge base id."</p>
+            <crate::widgets::StatusPage
+                icon=Ico::Box
+                title="Not a knowledge base"
+                text="That is not a knowledge base id."
+            >
                 <button type="button" class="btn" on:click=move |_| back.run(())>
                     "Back to the list"
                 </button>
-            </div>
+            </crate::widgets::StatusPage>
         </div>
     }
 }

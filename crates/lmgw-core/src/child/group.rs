@@ -26,10 +26,12 @@ pub async fn end_group(
 ) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(target_os = "linux")]
     if let Some(pid) = child.id().and_then(|p| libc::pid_t::try_from(p).ok()) {
-        if let Some(fd) = pidfd(pid) {
-            if let Ok(fd) =
-                tokio::io::unix::AsyncFd::with_interest(fd, tokio::io::Interest::READABLE)
-            {
+        if let Ok(fd) = pidfd(pid) {
+            // SAFETY: the `AsyncFd` takes the `OwnedFd` itself, so the
+            // descriptor stays open and the same until the `AsyncFd` drops.
+            if let Ok(fd) = unsafe {
+                tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
+            } {
                 // Readable once the process has ended.
                 if let Ok(guard) = fd.readable().await {
                     drop(guard);
@@ -46,16 +48,20 @@ pub async fn end_group(
     child.wait().await
 }
 
-/// A pidfd for `pid` (Linux 5.3 and newer), or `None`.
+/// A pidfd for `pid` (Linux 5.3 and newer): readable once the process has
+/// ended, whether or not it is lmgw's child. `ESRCH` when there is no such
+/// process (any more).
 #[cfg(target_os = "linux")]
-fn pidfd(pid: libc::pid_t) -> Option<std::os::fd::OwnedFd> {
+pub fn pidfd(pid: libc::pid_t) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     // SAFETY: `pidfd_open` takes a pid and flags; the descriptor is owned
     // below.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    let fd = i32::try_from(fd).ok().filter(|f| *f >= 0)?;
+    let Some(fd) = i32::try_from(fd).ok().filter(|f| *f >= 0) else {
+        return Err(std::io::Error::last_os_error());
+    };
     // SAFETY: just opened, owned by nothing else.
-    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
 /// Run the child in a process group of its own (a no-op off unix).

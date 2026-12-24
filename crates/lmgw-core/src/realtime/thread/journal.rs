@@ -41,7 +41,9 @@
 //!
 //! **Finalize** (`reply::decide`): nothing saved, no write; heard whole, the
 //! reply's `voice` is annotated (no generation move); heard in part, cut;
-//! heard none, deleted — never a reply with a tool record. A cut, a delete
+//! heard none, deleted — never a reply with a tool record, and one of
+//! several answers with messages under it is cut to nothing heard instead
+//! (`bound::delete_if`). A cut, a delete
 //! and a re-cut are **conditional**: they proceed under the thread's lock
 //! only while its generation is still the one the voice turn left behind
 //! (`web::chat_live::LiveTurns::write_if`), and are skipped with a WARN line
@@ -74,6 +76,8 @@ use crate::store::{MessageVoice, ServedModel};
 mod finalize;
 mod input;
 mod row;
+#[cfg(test)]
+mod unheard_tests;
 mod user;
 
 pub(crate) use input::{Ended, In, RowTx, UserAnswer, UserTurn, Written};

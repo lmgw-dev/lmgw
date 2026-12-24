@@ -32,6 +32,7 @@ use super::sets::{form_set, set_of};
 use crate::api;
 use crate::fmt::grouped;
 use crate::scope::Latest;
+use crate::widgets::Busy;
 use crate::widgets::{Modal, ModalSize};
 
 /// How long the inputs stay still before a preview goes out.
@@ -216,9 +217,12 @@ pub(super) fn format_of(file: Option<&str>, text: &str) -> BatchFormat {
 /// The concurrency field's value: a whole number, at least 1, no maximum.
 pub(super) fn concurrency_of(text: &str) -> Result<u32, String> {
     match text.trim().parse::<u32>() {
-        Ok(0) => Err("concurrency: at least 1".into()),
+        Ok(0) => Err("Concurrency must be at least 1".into()),
         Ok(n) => Ok(n),
-        Err(_) => Err(format!("concurrency: '{}' is no whole number", text.trim())),
+        Err(_) => Err(format!(
+            "Concurrency must be a whole number, not '{}'",
+            text.trim()
+        )),
     }
 }
 
@@ -235,22 +239,22 @@ pub(super) fn start_blocked(
     concurrency: &str,
 ) -> Option<String> {
     if !has_text {
-        return Some("paste the file's text or pick a file".into());
+        return Some("Paste the file's text or pick a file".into());
     }
     if preview_failed {
-        return Some("the file did not read: Retry the preview".into());
+        return Some("The file did not read: Retry the preview".into());
     }
     let Some(p) = preview else {
-        return Some("reading the file…".into());
+        return Some("Reading the file…".into());
     };
     if fresh && p.rows == 0 {
-        return Some("the file holds no row".into());
+        return Some("The file holds no row".into());
     }
     if !mapped {
-        return Some("pick the column that holds each item's state".into());
+        return Some("Pick the column that holds each item's state".into());
     }
     if !fresh {
-        return Some("reading the file…".into());
+        return Some("Reading the file…".into());
     }
     if !p.problems.is_empty() {
         let n = p.problems.len();
@@ -387,7 +391,8 @@ fn start(lab: Lab, go: Callback<String>) {
         match got {
             Ok(v) => {
                 nr.open.set(false);
-                lab.toasts.ok(format!("set run #{} started", v.id));
+                lab.toasts
+                    .ok_for("Starting the set run", format!("Set run #{} started", v.id));
                 batch_list::reload(lab);
                 lab.history.refresh_usage();
                 go.run(format!("/decision-lab/batches/{}", v.id));
@@ -475,8 +480,10 @@ pub(super) fn NewRunModal(lab: Lab) -> impl IntoView {
             </span>
             <button
                 class="btn primary"
-                disabled=move || blocked.get().is_some() || nr.starting.get()
-                on:click=move |_| start(lab, go)
+                disabled=move || blocked.get().is_some()
+                aria-disabled=Busy::new(nr.starting).aria_disabled()
+                aria-busy=Busy::new(nr.starting).aria_busy()
+                on:click=Busy::new(nr.starting).press(move |_| start(lab, go))
             >
                 {move || if nr.starting.get() { "Starting…" } else { "Start set run" }}
             </button>
@@ -565,21 +572,21 @@ mod tests {
         };
         assert!(start_blocked(false, None, false, false, false, "1")
             .unwrap()
-            .contains("paste"));
+            .contains("Paste"));
         assert_eq!(
             blocked(None, false, false, false, "1").unwrap(),
-            "reading the file…"
+            "Reading the file…"
         );
         assert_eq!(
             blocked(Some(&p), false, false, true, "1").unwrap(),
-            "reading the file…"
+            "Reading the file…"
         );
         // Unmapped: asked for even when the last preview is not this one's
         // (a file no column of which is guessed never brings a fresh one).
         for fresh in [true, false] {
             assert!(blocked(Some(&p), false, fresh, false, "1")
                 .unwrap()
-                .contains("pick the column"));
+                .contains("Pick the column"));
         }
         assert!(blocked(Some(&p), true, true, true, "1")
             .unwrap()
@@ -609,7 +616,7 @@ mod tests {
         };
         assert_eq!(
             blocked(Some(&empty), false, true, false, "1").unwrap(),
-            "the file holds no row"
+            "The file holds no row"
         );
     }
 }

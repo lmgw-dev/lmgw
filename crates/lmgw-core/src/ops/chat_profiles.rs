@@ -46,6 +46,15 @@ impl ProfileError {
         }
     }
 
+    /// The request's key the refusal is about ([`ProfileRefusal::field`]).
+    pub fn field(&self) -> Option<String> {
+        match self {
+            Self::Refused(r) => r.field(),
+            Self::Scope(_) => Some("voice.tts_alias".into()),
+            Self::Internal(_) => None,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::Refused(r) => r.code(),
@@ -329,7 +338,7 @@ async fn check_tts_alias(
     }
     super::validate_tts_alias(state, a)
         .await
-        .map_err(|e| ProfileRefusal::Invalid(format!("voice.tts_alias: {e}")).into())
+        .map_err(|e| ProfileRefusal::Invalid("voice.tts_alias".into(), e).into())
 }
 
 /// `alias` within device key `device`'s alias scope, as `snap` says; a key
@@ -355,7 +364,7 @@ fn in_key_scope(snap: &Snapshot, device: i64, alias: &str) -> Result<(), Profile
 pub fn profile_known(snap: &Snapshot, profile_id: Option<i64>) -> Result<(), String> {
     match profile_id {
         Some(id) if snap.chat_profile(id).is_none() => Err(format!(
-            "profile_id: there is no profile with id {id} (GET /chat/api/profiles lists them)"
+            "There is no profile with id {id} (GET /chat/api/profiles lists them)"
         )),
         _ => Ok(()),
     }
@@ -372,17 +381,25 @@ pub enum ProfileChoice {
 
 /// The `chat_profile` a patch's value stores: `None` for `""`, else the id,
 /// refused when no profile has it.
-pub fn validate_chat_profile(snap: &Snapshot, v: &ProfileChoice) -> Result<Option<i64>, String> {
+pub fn validate_chat_profile(
+    snap: &Snapshot,
+    v: &ProfileChoice,
+) -> Result<Option<i64>, crate::principal::Refusal> {
+    use crate::principal::Refusal;
     let id = match v {
         ProfileChoice::Id(id) => *id,
         ProfileChoice::Text(t) if t.trim().is_empty() => return Ok(None),
         ProfileChoice::Text(t) => t.trim().parse().map_err(|_| {
-            format!("chat_profile must be a profile id, or empty for none (got '{t}')")
+            Refusal::invalid(
+                "chat_profile",
+                format!("The profile must be a profile id, or empty for none (got '{t}')"),
+            )
         })?,
     };
     if snap.chat_profile(id).is_none() {
-        return Err(format!(
-            "chat_profile: there is no profile with id {id} (GET /chat/api/profiles lists them)"
+        return Err(Refusal::invalid(
+            "chat_profile",
+            format!("There is no profile with id {id} (GET /chat/api/profiles lists them)"),
         ));
     }
     Ok(Some(id))

@@ -96,9 +96,14 @@ pub(super) async fn changed_at_pin(
             .find(|r| r.file == file && downloaded(r));
         let same = match row {
             Some(row) => {
-                let remote =
-                    crate::hf::remote_etag(&state.http, token, &row.repo, revision, &row.file)
-                        .await;
+                let remote = crate::hf::remote_etag(
+                    &state.fetch_http,
+                    token,
+                    &row.repo,
+                    revision,
+                    &row.file,
+                )
+                .await;
                 matches!((&row.etag, &remote), (Some(l), Ok(Some(r))) if l == r)
             }
             None => false,

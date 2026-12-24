@@ -130,7 +130,7 @@ async fn an_owner_key_is_minted_named_and_listed_as_one() {
     .await;
     assert_eq!(status, 400, "{v}");
     assert!(
-        v["message"].as_str().unwrap().contains("already exists"),
+        v["message"].as_str().unwrap().contains("exists already"),
         "{v}"
     );
     // Including the two the seed owns.
@@ -196,7 +196,7 @@ async fn reveal_hands_back_an_owner_key_and_nothing_else() {
     let (status, v) = op(&gw, "key_reveal", json!({ "id": 9_999 })).await;
     assert_eq!(status, 400, "{v}");
     assert!(
-        v["message"].as_str().unwrap().contains("no key with id"),
+        v["message"].as_str().unwrap().contains("No key with id"),
         "{v}"
     );
 }
@@ -294,7 +294,7 @@ async fn an_owner_row_owns_two_fields_and_the_door_owns_one() {
         assert_eq!(v["code"], json!("refuse_owner"), "{patch}: {v}");
         assert_eq!(
             v["message"],
-            json!("an owner key is not a client; it is not scoped, budgeted or rate-limited"),
+            json!("An owner key is not a client: it is not scoped, budgeted or rate-limited"),
             "{patch}: {v}"
         );
     }
@@ -315,7 +315,7 @@ async fn an_owner_row_owns_two_fields_and_the_door_owns_one() {
     assert_eq!(v["code"], json!("refuse_owner"), "{v}");
     assert_eq!(
         v["message"],
-        json!("the dashboard key is the door; rotate it instead"),
+        json!("The dashboard key is the door: rotate it instead"),
         "{v}"
     );
     assert_eq!(listed(&gw, OWNER_DASHBOARD).await["enabled"], json!(true));
@@ -344,7 +344,7 @@ async fn the_door_cannot_be_deleted_and_the_others_can() {
     assert_eq!(v["code"], json!("refuse_owner"), "{v}");
     assert_eq!(
         v["message"],
-        json!("the dashboard key is the door; rotate it instead"),
+        json!("The dashboard key is the door: rotate it instead"),
         "{v}"
     );
     // And it is still there, and still the session this test is holding.

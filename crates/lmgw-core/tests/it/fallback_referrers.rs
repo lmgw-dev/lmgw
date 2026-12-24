@@ -40,6 +40,7 @@ async fn a_create_whose_name_a_dangling_fallback_holds_is_checked_for_it() {
         ),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(
         e.contains("embedding model 'bge' falls back to 'x', which would be a chat model"),
@@ -74,6 +75,7 @@ async fn a_rename_onto_a_dangling_fallback_that_closes_a_loop_is_refused() {
         patch(json!({"action": "update", "id": id, "alias": "x"})),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(e.contains("would close a loop"), "{e}");
     assert!(e.contains("cloud-mini → x → cloud-mini"), "{e}");
@@ -98,6 +100,7 @@ async fn an_alias_retargeted_to_another_type_is_refused_for_its_referrers() {
                          "input_modalities": ["text"]}}})),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(
         e.contains("chat model 'qwen3' falls back to 'cloud-mini', which would be an embedding model while it is a chat model"),
@@ -115,6 +118,7 @@ async fn an_aux_kind_and_an_audio_task_change_are_refused_for_their_referrers() 
         patch(json!({"action": "update", "id": id, "kind": "rerank"})),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(
         e.contains("alias 'cloud-embed' falls back to 'embed/bge', which would be a reranker while it is an embedding model"),
@@ -128,6 +132,7 @@ async fn an_aux_kind_and_an_audio_task_change_are_refused_for_their_referrers() 
         patch(json!({"action": "update", "id": id, "task": "tts"})),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(
         e.contains("alias 'cloud-asr' falls back to 'audio/whisper', which would be a text-to-speech model while it is a speech-to-text model"),
@@ -156,6 +161,7 @@ async fn an_alias_enabled_over_a_local_name_is_checked_for_who_named_it() {
         patch(json!({"action": "enable", "alias": "embed/bge"})),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(
         e.contains("alias 'cloud-embed' falls back to 'embed/bge', which would be a chat model while it is an embedding model"),
@@ -427,7 +433,7 @@ async fn a_routing_write_waits_for_the_one_in_progress_and_checks_what_it_commit
     // alias.
     names(&w, "local_models", "qwen3", "cloud-mini").await;
     drop(in_progress);
-    let e = retarget.await.unwrap().unwrap_err();
+    let e = String::from(retarget.await.unwrap().unwrap_err());
     assert!(
         e.contains(
             "chat model 'qwen3' falls back to 'cloud-mini', which would be an embedding model"

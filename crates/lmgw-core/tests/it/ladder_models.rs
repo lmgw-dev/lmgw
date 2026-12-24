@@ -108,6 +108,7 @@ async fn a_rule_1_violation_is_refused_and_never_reaches_the_store() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("Max output"), "{err}");
     assert!(
@@ -276,6 +277,7 @@ async fn a_missing_rung_file_never_blocks_disable() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("rung 2"), "{err}");
 }
@@ -350,6 +352,7 @@ async fn a_freeform_spec_type_no_longer_bypasses_rule_6() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("MTP"), "{err}");
     assert!(

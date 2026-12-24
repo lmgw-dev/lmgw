@@ -59,7 +59,7 @@ async fn a_temporary_thread_is_negative_listed_apart_and_never_stored() {
     assert!(tid < 0, "{t}");
     assert_eq!(t["temporary"], true);
     assert_eq!(t["kind"], "chat");
-    assert_eq!(t["title"], "New chat");
+    assert_eq!(t["title"], "New conversation");
 
     let list = get_json(&gw, "/chat/api/threads").await;
     assert_eq!(list["threads"].as_array().unwrap().len(), 0, "{list}");

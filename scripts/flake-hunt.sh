@@ -14,6 +14,9 @@
 #           Prints "N failed of M"; the failing runs' output stays in
 #           target/flake-hunt/<test>/.
 #
+# SUITE (default lmgw-core::it) is the nextest suite the copies' test is in:
+# SUITE=lmgw-core for one of lmgw-core's unit tests.
+#
 # CPUS (default: all but the first quarter of the CPUs, left for
 # the desktop — e.g. 8-31 on a 32-CPU machine) is the taskset CPU list everything runs
 # on; a short list (CPUS=24-27) squeezes the copies onto four cores, which
@@ -69,8 +72,9 @@ PY
   )
   # The gate's selection (--workspace): `-p lmgw-core` resolves some
   # dependencies' features differently and builds the binary cold.
+  export SUITE=${SUITE:-lmgw-core::it}
   bin=$(cargo nextest list --workspace --message-format json 2>/dev/null |
-    python3 -c "import json,sys; print(json.load(sys.stdin)['rust-suites']['lmgw-core::it']['binary-path'])")
+    python3 -c "import json,os,sys; print(json.load(sys.stdin)['rust-suites'][os.environ['SUITE']]['binary-path'])")
   # Beside the original (target/debug/deps): the copy finds lmgw's document
   # reader where the test binary does (`reader::own_dirs`, one level up).
   frozen="$(dirname "$bin")/it-hunt-$$"

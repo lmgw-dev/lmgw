@@ -45,6 +45,15 @@ async fn a_spoken_send_regenerate_and_continue_say_the_language_and_a_typed_send
     .unwrap();
     w.state.reload_snapshot().await.unwrap();
     let tid = thread(&w.gw, "chatty").await;
+    // Named by hand: on a llama-server the first reply would also ask the
+    // model for a title (`chat::model_title`), a request this test does not
+    // count.
+    post(
+        &w.gw,
+        &format!("/chat/api/threads/{tid}/title"),
+        json!({"title": "Languages"}),
+    )
+    .await;
 
     // Typed: nothing is heard, nothing is said about the language.
     w.chat.push(Turn::text(&["Erste Antwort."]));

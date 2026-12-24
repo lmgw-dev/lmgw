@@ -1,4 +1,4 @@
-//! Settings › Documents' model files (document-conversion design §3, WP8):
+//! Settings › Document conversion' model files (document-conversion design §3, WP8):
 //! the models that run on the processor through ONNX Runtime to read a
 //! document's layout. A model file is not shipped and never downloaded
 //! unasked: [`DocCaps::models`](super::DocCaps::models) says for each

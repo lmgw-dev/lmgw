@@ -95,25 +95,120 @@ default applies, like `temperature` today.
   `top_k` are integers; `stop` is one sequence per line). Unsaved-change detection and
   `apply_settings` are extended the same way.
 
-## 3. Message actions (no branching)
+## 3. Message actions
 
-The conversation stays one linear list. **An action that rewrites history is final**: everything
-after the rewrite point is deleted.
+A conversation is a tree of messages, read as **its chosen line** (since 2026-11-26, migration 0122):
+every message names the message before it (`chat_messages.parent_id`, NULL for the first), a message
+answered more than once has one child per answer, exactly one of them `chosen`, and the conversation
+is the line from the first message through each chosen child (`store/chat_tree.rs`; a temporary
+thread keeps the same tree in memory, `web/chat_temp/tree.rs`). The thread's read lists that line,
+a turn sends it (Failed rows still left out), Continue, Edit of a reply and the last-message checks
+(approvals, the feed's waiting replies) work on it, and every append adds at its end (a regenerate
+under its message). The migration gave every stored message the one before it by id order, so
+every older thread reads as before. A message whose parent is not in the thread, or a second one
+without a parent, would be a write that did not say where it goes: the read logs it with its id
+(`chat: messages outside the conversation's tree`) and shows it, and the line under it, after the
+chosen line in the order written, rather than hiding it or failing the read.
+
+**The tree's one model** (settled 2026-11-26). *Nothing the user wrote leaves the shown
+conversation except by a delete the user confirmed with the true count.*
+
+- **Where a regenerated answer hangs:** beside the answer it replaces. For a reply that is its
+  parent (the message it answers). For a user message (or a task result) it is the last of the run
+  of messages that follow it alone before any answer: two quick sends, or a stop before the first
+  token, leave `U → U → R`, and a regenerate of either user message (or of `R`) adds its answer
+  under the second, as a sibling of `R`; the model reads both, as it did for `R`
+  (`chat_tree::answer_point`). So a regenerate never forks a user message or a task result off
+  the line.
+- **What counts as a variant:** every child of a message that has more than one, whatever its
+  role (`chat_tree::variants`): whatever forks is reachable through the pager, and `POST
+  …/variant` chooses any of them. In practice only answers fork.
+- **What the read does at a fork:** it follows the chosen child (the newest chosen, else the
+  newest, logged when not exactly one is chosen); the other children and what follows them are
+  aside, reachable by switching.
+- **Only what the read shows can be acted on.** Regenerate, Edit and a switch on a message that is
+  not in the conversation as it reads now (an answer above it is set aside, e.g. a stale view in
+  another window) are refused with `409 not_on_line` before any model call; for a switch, the
+  message it answers must be on the line. Continue always works on the line's last reply. A
+  delete of a message set aside is allowed.
+- **A waiting reply that leaves the line** (a regenerate's answer saved above it, a switch above
+  it) has its calls declined as a new message declines them (client-apps design §6.3); switching
+  back shows them declined.
 
 | Action | On | Effect |
 |---|---|---|
 | Copy | any | the message's markdown source to the clipboard |
-| Delete | any | removes that one message (its attachments cascade); two-click confirm |
-| Edit | user | replace text; **delete every later message**; resend (one action, "Save & send") |
+| Delete | any | removes it and everything under it (what follows it, and the answers kept aside below it; their attachments cascade); a chosen answer's sibling written just before it (else after it) becomes chosen, with what followed it; the answer reports `deleted` and `ids`; two-click confirm that names the count (the owner's decision of 2026-11-26) |
+| Edit | user | replace text; **delete everything under it**; resend (one action, "Save & send") |
 | Edit | assistant | replace text in place; no resend |
-| Regenerate | assistant | delete it and everything after; answer again from the history before it |
-| Regenerate | user | delete everything after it; answer it again |
+| Regenerate | assistant | one more answer to the message it answers, from the conversation up to that message; the new answer is chosen, the earlier ones stay with what followed them |
+| Regenerate | user | the same for the user message, with the user messages and late task results that followed it before any answer: a sibling of that run's answer |
+| Switch answer | any variant | `POST /chat/api/threads/{tid}/variant {message_id}`: the conversation follows that message from here (with what followed it); answers the thread as `GET` reads it |
 | Continue | last assistant | the model continues that same message (assistant prefill) |
+
+- **Variants on the wire.** A message carries `parent_id` (absent on the first), `variants:
+  {index, count, ids}` (1-based, in the order written) when its parent has more than one child,
+  and `following`, how many messages a delete of it takes along (absent on the line's last
+  message; the delete's `deleted` is `following + 1`); a user message also carries
+  `resend_deletes`, how many an edit and resend of it deletes (`following` less the late task
+  results under it, which the resend keeps). The switch is refused with
+  `409 turn_running` while a reply is being written in the thread (it never throws one away),
+  `409 not_on_line` (above), `400 invalid_input` (`field: message_id`) for a message that is not a
+  reply and has no sibling, `404` for a message of another thread. A regenerate or an edit while
+  a reply streams cancels that turn, as before, and its reply is not saved. A delete cancels it
+  only when it takes a message the turn answers (the turn registers the last message of the
+  history it read, and a delete of anything before it takes that one too; a turn that has not read
+  its history yet counts as answered by any delete): a delete of answers kept aside, which no turn
+  reads, leaves the turn running and its reply saved (`LiveTurns::deleted`). The feed
+  says `message.line` with the line's ids whenever a write moved it other than at its end
+  (client-apps design §2.2).
+- **Delete is the owner's decision of 2026-11-26** (a delete takes what follows the message too):
+  the message and everything under it go. The Chat's confirmation says "Delete this
+  message?" for the line's last message and "Delete this message and everything after it (N
+  messages)?" otherwise, N from the message's `following` (never less than the messages shown
+  after it), and the view drops every id of the answer's `ids`. The delete sends the count the
+  user confirmed (`expect`, the message's `following` as read); when another number is under the
+  message by then (another device wrote a turn, or a task result entered), the server deletes
+  nothing and answers `409 following_changed` with the number now (`following`), the Chat shows
+  the server's sentence ("The conversation changed meanwhile: 4 messages follow this message now,
+  not 2. Nothing was deleted") and its confirmation asks again with the new number. A delete
+  without `expect` (another client) takes what is there. The gateway's own delete of a
+  spoken reply nobody heard is not a user's delete: it takes that reply alone and hangs what
+  entered after it (a late task result) on its parent (`delete_one_chat_message`; not on the
+  API). A one-message delete is refused there when the reply is one of several answers with
+  messages under it, or has no parent and several answers. The reply then stays, **cut to what was
+  heard of it**: nothing, its content empty and its whole text the unheard rest in its `voice`
+  (with its spoken badge, timing and models), in the same hold of the thread as the refused
+  delete. That is the heard-part rule every other spoken reply follows (chat-voice design §8.3),
+  so the next turn sends the model what the user heard; keeping the text whole would hand the
+  model an answer the user never heard as if it were heard, the thing the delete is for. The
+  session hears `lmgw.chat.reply` with `content: ""` and the text in `unheard`.
+- **Per-line and per-thread measures.** A thread's `last_message_at` and an ongoing folder's
+  idleness are the newest message written anywhere in its tree, aside answers included (last
+  written, not the line's end). The realtime session's task results read
+  (`store/mcp_tasks/results.rs`) takes the newest reply by id, not the line's: after a switch to
+  an older answer, a result on the line with an id below an aside answer counts as answered and
+  is not said. Not changed yet. A resend's cut keeps late task results from every answer it
+  deletes, aside ones included, and chains them after the user message (MCP Tasks design T13).
+- **Not built yet:** variants for an edited user message (Edit and resend still deletes what
+  follows it), the Chat's pager over `variants` (the page shows the chosen line), and a search
+  hit's way onto an aside answer. A late MCP task result delivered while a regenerate runs enters
+  after its new answer, at the line's end, unanswered by it.
 
 Details:
 
-- **Truncation warning.** Edit-user and Regenerate say how many later messages go ("discards 4
-  later messages") and confirm when that number is > 0.
+- **Truncation warning.** Edit-user says under the editor how many messages Save & send deletes,
+  from the message's `resend_deletes` (never less than the messages shown after it that are no
+  task result): "Saving deletes everything after it (4 messages)."; with late task results under
+  it, "Saving deletes 3 messages after it. The task result stays." No note when nothing goes.
+  While the new reply streams, the view keeps the task results the cut keeps.
+- **Regenerate asks nothing first**: nothing is lost. Its tooltip says what happens to the answer
+  it replaces: "Answer again — this answer and what follows it are kept as an earlier version" on a
+  reply, "Answer this message again — the earlier answer and what follows it are kept as an
+  earlier version" on a user message (a turn heard as audio: "… from its transcript (the audio is
+  not kept) — …"). While the new answer streams, the page shows the line the server reads: the
+  message before a regenerated reply, or a regenerated user message with the run of user
+  messages and task results after it that the new answer reads (`U U R`: both `U` stay).
 - **The thread's current settings are used.** A regenerate after switching the model is how you
   retry with another model. Attachments of the edited user message stay bound (in-place update,
   never delete + reinsert).
@@ -133,6 +228,7 @@ Details:
   - `POST /chat/api/threads/{tid}/messages/{mid}/edit` `{content}` → JSON for assistant rows,
     and an SSE stream (the send's event set) for user rows
   - `POST /chat/api/threads/{tid}/messages/{mid}/regenerate` → SSE
+  - `POST /chat/api/threads/{tid}/variant` `{message_id}` → the thread's JSON
   - `POST /chat/api/threads/{tid}/continue` → SSE
 - **Refactor.** Everything in `send` from loading the history onward
   (`list_chat_messages` → attachments → `build_messages` → `ChatRequest` → spawn `run_send` /
@@ -169,6 +265,10 @@ Details:
   typing and at least 2 characters, a **Messages** section below lists the server hits with
   snippets. Clicking one opens `?t=<id>&m=<message_id>`, scrolls to the message and flashes it.
   Temporary threads are not indexed.
+- Search reads every stored message, the answers kept aside by a regenerate (§3) included: their
+  text is still the thread's, and an earlier answer is what one may remember. A hit on one names
+  its message id like any other; the page cannot bring an answer kept aside on screen from a hit
+  yet (it opens the thread on its chosen line).
 
 ## 5. Folders
 
@@ -214,7 +314,9 @@ touch its existing threads).
   citations, and attachments listed by name and kind. Attachment bytes are not included, and the
   file says so and names the JSON export.
 - **JSON** is lossless: thread, settings, messages (incl. reasoning, `ir_messages`, context), and
-  attachments with base64 bytes and their extracted text. There is a
+  attachments with base64 bytes and their extracted text. Its `messages` are every message in the
+  order written, the answers kept aside and what follows them included, each with `parent_id` and
+  `chosen`; the Markdown transcript is the chosen line. There is a
   `"format": "lmgw.chat.v1"` marker, so an import can come later.
 - File names are `lmgw-chat-<id>-<slug>.<ext>` and `lmgw-chats-<yyyy-mm-dd>.zip`. The `zip`
   crate comes in with §8.

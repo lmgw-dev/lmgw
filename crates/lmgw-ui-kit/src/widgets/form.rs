@@ -29,7 +29,9 @@ use leptos::wasm_bindgen::closure::Closure;
 use serde_json::{Map, Number, Value};
 use wasm_bindgen::JsCast;
 
+use super::field_ctx::FieldCtx;
 use super::modal::counts_as_edit;
+use leptos::context::Provider;
 
 /// How a field's text becomes JSON. Inferred from the baseline value
 /// ([`Kind::infer`]); declare it with [`FormState::with_kind`] where the
@@ -549,8 +551,8 @@ impl FormState {
     }
 
     /// The SaveBar's detail: changed keys counted per group, by key prefix
-    /// — `[("vram.", "GPU"), ("runtimes.", "Runtimes")]` → "GPU (2) ·
-    /// Runtimes (1)". Keys under no prefix are not listed.
+    /// — `[("vram.", "GPU"), ("runtimes.", "Model containers")]` → "GPU (2) ·
+    /// Model containers (1)". Keys under no prefix are not listed.
     pub fn dirty_by(&self, groups: &'static [(&'static str, &'static str)]) -> Signal<String> {
         let form = *self;
         Signal::derive(move || {
@@ -572,6 +574,23 @@ impl FormState {
 /// state is known by; `error` marks the control red and says why; `warn`
 /// marks it amber and says what is off without blocking anything (Settings:
 /// a stored value no save is judging).
+///
+/// It provides a [`super::FieldCtx`]: its `<label for>` points at the
+/// control's id, so a click on the label focuses the field, and the kit's
+/// controls inside ([`super::Select`], [`super::SpinButton`],
+/// [`super::ModelPicker`]) take the id, the name and `aria-describedby` from
+/// it. Markup of the page's own inside it wires itself the same way
+/// ([`super::use_field`]).
+///
+/// `required`: empty once left (or when a Save is tried) it says "Needed"
+/// and counts as a field to fix in its pane's [`super::SaveToast`] or
+/// [`SaveBar`]; it reads its first `input` or `textarea`.
+///
+/// ```ignore
+/// <Field label="Name" required=true error=err>
+///     <NameInput/>   // reads use_field() for id and aria-describedby
+/// </Field>
+/// ```
 #[component]
 pub fn Field(
     #[prop(into)] label: TextProp,
@@ -593,15 +612,53 @@ pub fn Field(
     #[prop(optional, into)]
     hidden: Option<Signal<bool>>,
     /// Rendered after the hint's text, inside it — a link to where the
-    /// inherited value is set ("Settings → Runtimes → Chat").
+    /// inherited value is set ("Settings → Model containers → Chat").
     #[prop(optional, into)]
     hint_extra: Option<ViewFn>,
+    /// Empty is not a value: "Needed" at the field, Save waits.
+    #[prop(optional)]
+    required: bool,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`super::SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
     children: Children,
 ) -> impl IntoView {
+    let req = required.then(|| super::required::register(false));
+    let fix = super::field_fix::register(field);
     let is_dirty = move || dirty.is_some_and(|d| d.get());
-    let msg = move || error.and_then(|e| e.get());
+    let msg = move || {
+        error
+            .and_then(|e| e.get())
+            .or_else(|| fix.and_then(|f| f.msg.get()))
+            .or_else(|| req.and_then(super::required::Required::message))
+    };
     let note = move || warn.and_then(|w| w.get());
     let gone = move || hidden.is_some_and(|h| h.get());
+    let ctx = FieldCtx::new(label.clone(), Signal::derive(move || msg().is_some()));
+    let (for_id, title_id, hint_id, err_id) = (
+        ctx.id.clone(),
+        ctx.title_id.clone(),
+        ctx.hint_id.clone(),
+        ctx.err_id.clone(),
+    );
+    let hint_id2 = hint_id.clone();
+    // A required field's emptiness, read from its control as it is typed
+    // into and when it is left.
+    let read_empty = move |ev: &web_sys::Event| {
+        let Some(r) = req else { return };
+        let Some(field) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        // Also on the `focusout` of a field taken away with the focus on
+        // it, after its owner went (`try_set`).
+        if let Some(v) = super::required::control_value(&field) {
+            r.empty.try_set(v.trim().is_empty());
+        }
+    };
     view! {
         <div
             class="field"
@@ -611,8 +668,33 @@ pub fn Field(
             class:warned=move || msg().is_none() && note().is_some()
             id=id
             hidden=gone
+            data-req=req.map(|r| r.key.to_string())
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |ev| {
+                read_empty(&ev);
+                if let Some(f) = fix {
+                    f.clear();
+                }
+            }
+            on:change=move |_| fix.map_or((), super::field_fix::Fix::clear)
+            // Enter in its one-line field saves the pane's form (the field
+            // commits as a blur would: its `change`).
+            on:keydown=move |ev| {
+                super::enter_saves::on_key(&ev, |f| {
+                    if let Ok(e) = web_sys::Event::new("change") {
+                        let _ = f.dispatch_event(&e);
+                    }
+                });
+            }
+            on:focusout=move |ev| {
+                read_empty(&ev);
+                if let Some(r) = req {
+                    r.left();
+                }
+            }
         >
-            <label>
+            <label for=for_id id=title_id>
                 {move || label.get()}
                 // An empty unit or hint is no unit or hint: a table-driven
                 // form passes every row's, filled or not.
@@ -625,15 +707,18 @@ pub fn Field(
                         }
                     })}
             </label>
-            {children()}
-            {move || msg().map(|m| view! { <div class="field-err" role="alert">{m}</div> })}
+            <Provider value=ctx>{children()}</Provider>
+            {move || {
+                let id = err_id.clone();
+                msg().map(|m| view! { <div class="field-err" role="alert" id=id>{m}</div> })
+            }}
             {move || note().map(|m| view! { <div class="field-warn" role="note">{m}</div> })}
             {match hint_extra {
                 Some(extra) => {
                     view! {
                         // The space is written out: `view!` drops the one
                         // between two blocks, and the hint ran into its link.
-                        <div class="field-hint">
+                        <div class="field-hint" id=hint_id>
                             {hint.map(|h| move || h.get().to_string())} " " {extra.run()}
                         </div>
                     }
@@ -643,8 +728,9 @@ pub fn Field(
                     hint.map(|h| {
                             move || {
                                 let t = h.get();
+                                let id = hint_id2.clone();
                                 (!t.is_empty())
-                                    .then(|| view! { <div class="field-hint">{t.to_string()}</div> })
+                                    .then(|| view! { <div class="field-hint" id=id>{t.to_string()}</div> })
                             }
                         })
                         .into_any()
@@ -656,13 +742,24 @@ pub fn Field(
 
 /// The page foot of a form page: always rendered, so where Save lives never
 /// moves. Clean it says so, quietly, with both buttons off; dirty it counts
-/// ("3 unsaved · GPU (2) · Runtimes (1)"); a field that does not parse
+/// ("3 unsaved · GPU (2) · Model containers (1)"); a field that does not parse
 /// blocks Save and says how many; a refused save's message stays until the
 /// next save.
 ///
 /// `discard_clean`: Discard stays pressable on a clean form while it is
 /// `true`, for a form whose Discard is its way out (a new item's draft,
 /// which Discard drops rather than empties).
+///
+/// `reason`, required fields and the focus after Save or Discard are as
+/// [`super::SaveToast`]'s: while Save is disabled a non-empty `reason` is
+/// said beside it and is its tooltip and description; an empty required
+/// field in the bar's pane says "Needed" and counts as invalid; a press that
+/// leaves both buttons disabled hands the focus to the pane's scroller.
+///
+/// ```ignore
+/// <SaveBar dirty_count=n saving=saving error=err on_save=save on_discard=discard
+///          reason=Signal::derive(move || missing_reason())/>
+/// ```
 #[component]
 pub fn SaveBar(
     #[prop(into)] dirty_count: Signal<usize>,
@@ -680,15 +777,52 @@ pub fn SaveBar(
     #[prop(optional, into)]
     save_label: Option<TextProp>,
     #[prop(optional, into)] discard_clean: Option<Signal<bool>>,
+    /// Why Save is disabled, said while it is (empty: nothing to say).
+    #[prop(optional, into)]
+    reason: Option<Signal<String>>,
+    /// The request field the shown `error` is about, as [`super::SaveToast`]'s.
+    #[prop(optional, into)]
+    error_field: Option<Signal<Option<String>>>,
+    /// What "N fields invalid" does, as [`super::SaveToast`]'s `on_fix`.
+    #[prop(optional)]
+    on_fix: Option<Callback<()>>,
 ) -> impl IntoView {
+    // A refusal for the missing session is answered by signing in again:
+    // from then on the pending save is simply pressed again.
+    let error =
+        Signal::derive(move || error.get().filter(|e| !crate::http::stale_session_error(e)));
+    let root: NodeRef<html::Div> = NodeRef::new();
+    let reason_id = super::field_ctx::unique_id("save-why");
     let n = move || dirty_count.get();
-    let bad = move || invalid.map_or(0, |i| i.get());
+    let needed = move || {
+        root.get()
+            .and_then(|r| r.parent_element())
+            .map_or(0, |pane| super::required::missing(Some(&pane)))
+    };
+    let bad = move || invalid.map_or(0, |i| i.get()) + needed();
+    // The required fields it waits for, by name.
+    let needed_names = move || {
+        root.get()
+            .and_then(|r| r.parent_element())
+            .map_or_else(Vec::new, |pane| super::required::missing_names(Some(&pane)))
+    };
     let clean = move || n() == 0;
     // Named: a `>` inside a `view!` attribute closure ends the tag.
     let blocked = move || clean() || saving.get() || bad() != 0;
     let no_discard = move || (clean() && !discard_clean.is_some_and(|d| d.get())) || saving.get();
+    let why = move || {
+        reason
+            .map(|r| r.get())
+            .filter(|r| blocked() && !saving.get() && !r.trim().is_empty())
+    };
+    // Save while it saves keeps the focus (`aria-busy`, presses do nothing).
+    let busy = super::Busy::new(saving);
+    let save_off = move || !saving.get() && blocked();
+    // Both buttons off: a pressed one gave its focus away.
+    let live = Memo::new(move |_| !(save_off() && no_discard()));
+    let handing = super::prefs::hand_off_on_hide(root, Signal::derive(move || live.get()));
     view! {
-        <div class="save-bar" class:dirty=move || !clean() role="status">
+        <div class="save-bar" class:dirty=move || !clean() role="status" node_ref=root>
             <span class="save-state">
                 {move || {
                     if clean() {
@@ -708,36 +842,56 @@ pub fn SaveBar(
                 (b > 0)
                     .then(|| {
                         let s = if b == 1 { "field" } else { "fields" };
-                        view! { <span class="save-invalid">{format!("{b} {s} invalid")}</span> }
-                    })
-            }}
-            {move || {
-                error
-                    .get()
-                    .map(|e| {
-                        let tip = e.clone();
+                        let text = match needed_names() {
+                            u if u.is_empty() => format!("{b} {s} invalid"),
+                            u => format!("{b} {s} invalid \u{b7} Needed: {}", u.join(", ")),
+                        };
+                        let tip = text.clone();
                         view! {
-                            <span class="save-err" title=tip>
-                                "Not saved: "
-                                {e}
-                            </span>
+                            <button
+                                type="button"
+                                class="save-invalid save-link"
+                                title=tip
+                                on:click=move |_| super::field_fix::fix_press(root, on_fix)
+                            >
+                                {text}
+                            </button>
                         }
                     })
             }}
+            {
+                let id = reason_id.clone();
+                move || why().map(|r| view! { <span class="save-why dim" id=id.clone()>{r}</span> })
+            }
+            <super::field_fix::SaveErr root=root error=error field=error_field class="save-err"/>
             <span class="spacer"></span>
             <button
                 type="button"
                 class="btn ghost"
                 disabled=no_discard
-                on:click=move |_| on_discard.run(())
+                on:click=move |_| {
+                    handing.set_value(super::prefs::focus_within(root));
+                    on_discard.run(());
+                }
             >
                 "Discard"
             </button>
             <button
                 type="button"
                 class="btn primary"
-                disabled=blocked
-                on:click=move |_| on_save.run(())
+                disabled=save_off
+                aria-disabled=busy.aria_disabled()
+                aria-busy=busy.aria_busy()
+                title=why
+                aria-describedby=move || why().map(|_| reason_id.clone())
+                on:click=busy.press(move |_| {
+                    handing.set_value(super::prefs::focus_within(root));
+                    let pane = root.get_untracked().and_then(|r| r.parent_element());
+                    if super::required::reveal(pane.as_ref()) > 0 {
+                        return;
+                    }
+                    on_save.run(());
+                })
             >
                 {move || {
                     if saving.get() {

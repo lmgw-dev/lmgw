@@ -71,7 +71,7 @@ pub mod code {
     /// not a number never reaches the routes: hyper refuses it first with a
     /// bare 400 and no body.)
     pub const BAD_REQUEST: &str = "bad_request";
-    /// `403`: a plain API key or an agent token on any route, or the owner
+    /// `403`: a plain client key or an agent key on any route, or the owner
     /// on a device's route (targets, offer, upload, download, received,
     /// decline). Only paired devices send and receive.
     pub const TRANSFER_DEVICE_ONLY: &str = "transfer_device_only";

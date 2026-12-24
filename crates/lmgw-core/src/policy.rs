@@ -34,6 +34,9 @@ use crate::pricing::micro_to_units;
 mod unpriced;
 pub use unpriced::check_priced;
 
+#[cfg(test)]
+mod in_scope_tests;
+
 /// Rolling window for the per-minute limits.
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -404,9 +407,7 @@ fn usable(key: &ApiKey, now_utc: chrono::DateTime<chrono::Utc>) -> Result<(), Ga
     // An internal identity is budgetable but must never authenticate
     // anything; it has no usable hash, and this is the backstop.
     if key.kind == ApiKeyKind::Internal {
-        return Err(GatewayError::Unauthorized(
-            "missing or invalid gateway API key",
-        ));
+        return Err(GatewayError::Unauthorized("missing or invalid client key"));
     }
     // One reading of the expiry for `/v1` and `Chat` (review W2-22).
     check_expiry(key, now_utc).map_err(|expired_at| GatewayError::KeyExpired {
@@ -497,11 +498,23 @@ pub fn check_scope(
         alias: alias.to_string(),
         reason: match p.scope_mode {
             crate::config::ScopeMode::Allow => {
-                "its scope lists the aliases it may use and this is not one".into()
+                "its scope lists the models it may use and this is not one".into()
             }
-            _ => "its scope excludes this alias".into(),
+            _ => "its scope excludes this model".into(),
         },
     })
+}
+
+/// Whether the key named `key_name` may ask for `alias`: [`check_scope`]'s
+/// verdict, for the answers that list or describe models rather than call
+/// one (`GET /v1/models`, `GET /v1/models/{id}`).
+///
+/// The same function with the same inputs as the request gate: the key's
+/// name as the request resolved it (`RequestCtx::client_key`) and the name a
+/// client sends as `model`. So a model a key is shown is a model it may ask
+/// for, and the other way round. `None` (no key presented) admits everything.
+pub fn in_scope(snap: &Snapshot, key_name: Option<&str>, alias: &str) -> bool {
+    check_scope(snap, key_name, alias).is_ok()
 }
 
 async fn check_identity(

@@ -101,7 +101,7 @@ requires = [
 provides = []
 # The optional document tools (document-conversion design §6.1, D1, D2): PDF text and text
 # recognition, with tesseract's orientation data (10 MiB) that turns pages scanned on their side
-# upright. Without them lmgw still runs, and Settings > Documents names what is missing.
+# upright. Without them lmgw still runs, and Settings > Document conversion names what is missing.
 recommends = [
   "poppler-utils",
   "tesseract",

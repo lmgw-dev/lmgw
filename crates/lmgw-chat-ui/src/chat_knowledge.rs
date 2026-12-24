@@ -217,11 +217,18 @@ pub(super) fn KbSection(kb: KbDraft) -> impl IntoView {
             .collect::<Vec<_>>()
     });
     let is_tool = move || mode.get() == "tool";
+    let budget_id = lmgw_ui_kit::widgets::field_ctx::unique_id("kb-budget");
     view! {
         <div class="field kb-section">
             <label>"Knowledge"</label>
             {move || match ui.loaded.get() {
-                None => view! { <div class="dim">"Loading…"</div> }.into_any(),
+                None => view! {
+                    <lmgw_ui_kit::widgets::Loading
+                        what="the knowledge base list"
+                        retry=Callback::new(move |()| ui.reload())
+                    />
+                }
+                .into_any(),
                 Some(Err(e)) => {
                     view! { <div class="dim">"Knowledge bases unavailable: " {e}</div> }.into_any()
                 }
@@ -307,9 +314,10 @@ pub(super) fn KbSection(kb: KbDraft) -> impl IntoView {
             <Show when=move || !is_tool()>
                 <div class="field-grid" style="--field-min:140px">
                     <div class="field">
-                        <label>"Excerpt budget (tokens)"</label>
+                        <label for=budget_id.clone()>"Excerpt budget (tokens)"</label>
                         <input
                             class="input mono"
+                            id=budget_id.clone()
                             inputmode="numeric"
                             placeholder=move || {
                                 match default_budget.get() {
@@ -345,7 +353,7 @@ pub(super) fn KbChip(id: i64, #[prop(optional)] on_remove: Option<Callback<i64>>
                 if ui.is_gone(id) { "This knowledge base was deleted".to_string() } else { format!("Knowledge base: {}", label()) }
             }
         >
-            <span class="kb-chip-tag">"kb"</span>
+            <span class="kb-chip-tag">"KB"</span>
             <span class="chip-name">{label}</span>
             <Show when=move || ui.is_gone(id)>
                 <span class="chip-warn-mark">"deleted"</span>
@@ -521,7 +529,12 @@ impl KbPick {
 
     /// Follow the caret: open for a `#` token with something to offer.
     fn follow(&self, ta: &web_sys::HtmlTextAreaElement) {
-        let text = ta.value();
+        self.follow_in(ta, &ta.value());
+    }
+
+    /// [`Self::follow`] on the box's text as already read.
+    fn follow_in(&self, ta: &web_sys::HtmlTextAreaElement, text: &str) {
+        let text = text.to_string();
         let cursor = ta
             .selection_start()
             .ok()
@@ -549,11 +562,26 @@ impl KbPick {
         }
     }
 
-    /// The textarea's `input`.
+    /// The textarea's `input`: the composer takes its text. The caret is
+    /// followed for a `#` token unless the input was plain typing without a
+    /// `#` while no token is open, which cannot open one: a large draft paid
+    /// that walk on every key.
     pub(super) fn on_input(&self, ev: &web_sys::Event) {
         let ta: web_sys::HtmlTextAreaElement = event_target(ev);
-        self.composer.set(ta.value());
-        self.follow(&ta);
+        let text = ta.value();
+        // `inputType` and `data`, read off the event as it came (an
+        // `InputEvent`).
+        let field = |k: &str| {
+            js_sys::Reflect::get(ev, &wasm_bindgen::JsValue::from_str(k))
+                .ok()
+                .and_then(|v| v.as_string())
+        };
+        let plain = field("inputType").as_deref() == Some("insertText")
+            && !field("data").is_some_and(|d| d.contains('#'));
+        if !plain || self.token.with_untracked(Option::is_some) {
+            self.follow_in(&ta, &text);
+        }
+        self.composer.set(text);
     }
 
     /// The caret moved without typing (arrows, a click).

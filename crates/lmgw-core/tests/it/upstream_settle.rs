@@ -294,7 +294,7 @@ fn cases() -> Vec<Case> {
             None,
             Some("llama_cpp"),
             true,
-            Err("supports_responses cannot be on"),
+            Err("Native /v1/responses cannot be on"),
         ),
         Case {
             base_url: PLATFORM,
@@ -390,6 +390,7 @@ async fn via_tool_plane(
     };
     upstream_set(state, patch, RowWriter::Tool)
         .await
+        .map_err(String::from)
         .map(|v| v.message)
 }
 
@@ -463,8 +464,8 @@ async fn both_write_paths_settle_protocol_and_kind_row_by_row() {
             };
             // What each path answers when there is nothing to add.
             let plain = match id {
-                None => format!("upstream '{name}' created"),
-                Some(_) => format!("upstream '{name}' updated"),
+                None => format!("Upstream '{name}' created"),
+                Some(_) => format!("Upstream '{name}' updated"),
             };
             match c.want {
                 Ok((shape, said)) => {

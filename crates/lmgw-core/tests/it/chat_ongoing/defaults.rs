@@ -132,7 +132,7 @@ async fn a_field_the_current_thread_refuses_fails_the_whole_patch() {
         v["message"]
             .as_str()
             .unwrap()
-            .contains("reasoning 'off' contradicts"),
+            .contains("Reasoning 'off' contradicts"),
         "{v}"
     );
     let f = super::folder_of(&w, &owner, folder).await.unwrap();

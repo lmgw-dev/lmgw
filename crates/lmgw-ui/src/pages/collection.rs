@@ -68,13 +68,21 @@ pub(crate) fn CollectionPane(
     loaded: Signal<bool>,
     #[prop(into)] error: Signal<Option<String>>,
     retry: Callback<()>,
-    /// What an empty list says (no search).
-    empty: &'static str,
+    /// What the list holds, in the plural ("upstreams"), for its sentences.
+    things: &'static str,
+    /// What fills an empty list ("add one with +").
+    action: &'static str,
+    /// The list, in the singular ("the upstream list").
+    what: &'static str,
     sel: Memo<Option<String>>,
     narrow: Memo<bool>,
     refs: ListRefs<String>,
     /// Open a row (a click, Enter, or the selection moving in a wide window).
     open_row: Callback<(String, bool)>,
+    /// Where the pane leaves its keys for the page (a delete asks them where
+    /// the selection goes).
+    #[prop(optional)]
+    nav_out: Option<StoredValue<Option<ListNav<String>>>>,
     /// The header's actions (Add).
     actions: ViewFn,
 ) -> impl IntoView {
@@ -86,6 +94,9 @@ pub(crate) fn CollectionPane(
         })
     });
     let nav = ListNav::new(refs, order, sel, narrow, open_row, String::clone);
+    if let Some(out) = nav_out {
+        out.set_value(Some(nav));
+    }
     let render = move |l: Line| -> AnyView {
         match l {
             Line::Head(label, n) => view! { <GroupHead label=label n=n/> }.into_any(),
@@ -118,15 +129,17 @@ pub(crate) fn CollectionPane(
     view! {
         <ListHead scrolled=nav.scrolled narrow=narrow title=title sub=sub actions=actions/>
         <ListSearch nav=nav query=query placeholder=placeholder/>
-        <ListNotice error=error stale=loaded failed="Loading failed: " retry=retry/>
+        <ListNotice error=error what=what retry=retry/>
         <ListBox nav=nav label=label>
             <ListEmpty
                 loaded=loaded
                 error=error
                 empty=Signal::derive(move || order.with(Vec::is_empty))
                 query=query
-                none=empty
-                no_match="Nothing matches"
+                things=things
+                action=action
+                what=what
+                retry=retry
             />
             <For each=move || lines.get() key=|l| format!("{l:?}") let:l>
                 {render(l)}
@@ -145,6 +158,59 @@ pub(crate) fn host_of(url: &str) -> String {
     rest.split('/').next().unwrap_or(rest).to_string()
 }
 
+/// An `http://` or `https://` address with a host, as the gateway takes
+/// it (an upstream's Base URL, an MCP server's URL): the scheme in any case, then a host that is neither empty nor holds
+/// a space.
+pub(crate) fn web_address_ok(raw: &str) -> bool {
+    let raw = raw.trim();
+    let lower = raw.to_ascii_lowercase();
+    let Some(rest) = ["http://", "https://"]
+        .iter()
+        .find(|s| lower.starts_with(*s))
+        .map(|s| &raw[s.len()..])
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split_once(']')
+            .map_or("", |(h, _)| h.trim_start_matches('['))
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    !host.is_empty() && !host.contains(char::is_whitespace)
+}
+
+/// The focus to the shown detail's first field (or the control it marks
+/// `data-autofocus`) once a create moved the page to its row, or a Discard
+/// started a draft over, if the move left it nowhere: the pressed button went with the
+/// form it was in, and the save pill hands its focus to the pane's scroller.
+pub(crate) fn focus_first_field_after_move() {
+    request_animation_frame(|| {
+        request_animation_frame(|| {
+            let on_scroller = document()
+                .active_element()
+                .is_some_and(|a| a.matches(".mdetail-pane .mdetail-scroll").unwrap_or(false));
+            if !on_scroller && !crate::widgets::focus_lost() {
+                return;
+            }
+            use wasm_bindgen::JsCast;
+            // A form's own first mark (a new upstream's first tile), else its
+            // first field.
+            let field = document()
+                .query_selector(".mdetail-pane [data-autofocus], .mdetail-pane .prow-entry")
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+            if let Some(f) = field {
+                crate::widgets::focus_el(&f);
+            }
+        });
+    });
+}
+
 /// Keep the browser's own Ctrl+F away while a narrow window shows a
 /// detail: its list and search are hidden then.
 pub(crate) fn search_off(narrow: Memo<bool>, sel: Memo<Option<String>>) -> Signal<bool> {
@@ -161,6 +227,32 @@ mod tests {
         assert_eq!(host_of("http://127.0.0.1:9393/"), "127.0.0.1:9393");
         assert_eq!(host_of("api.example/v1"), "api.example");
         assert_eq!(host_of(""), "");
+    }
+
+    #[test]
+    fn a_web_address_is_http_or_https_with_a_host() {
+        for ok in [
+            "https://api.openai.com/v1",
+            "http://127.0.0.1:9090",
+            "HTTPS://Example.org",
+            " https://x/ ",
+            "http://user:pw@host:8080/path?q#f",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(web_address_ok(ok), "{ok}");
+        }
+        for bad in [
+            "not a url",
+            "api.openai.com/v1",
+            "ftp://host",
+            "https://",
+            "http:///path",
+            "https://:443",
+            "http://a b/",
+            "",
+        ] {
+            assert!(!web_address_ok(bad), "{bad}");
+        }
     }
 
     #[test]

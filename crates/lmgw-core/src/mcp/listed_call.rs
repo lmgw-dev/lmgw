@@ -57,7 +57,7 @@ impl McpManager {
                     });
                 }
             }
-            self.start_one(server).await;
+            self.start_one(server).await?;
             agg = self.aggregate(snap).await;
         }
         // The name it has now: a collision since the listing may have given

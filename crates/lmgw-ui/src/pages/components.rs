@@ -5,11 +5,18 @@
 
 use leptos::prelude::*;
 
-use crate::widgets::list_pane::{GroupHead, ListBox, ListHead, ListNav, ListRefs, ListSearch};
+/// Forms and dialogs: required fields, number rows, dialog errors and focus.
+mod forms;
+/// A list of links, and the filter bar before its read.
+mod list_more;
+/// The list pane, with a delete.
+mod list_sample;
+
 use crate::widgets::{
-    use_toasts, ActionRow, AudioPlayer, ComboRow, Dot, EntryRow, Ico, Icon, ImageClass,
-    ImagePicker, InfoRow, ListRow, MenuItem, Modal, ModalFooter, ModelPicker, PageFrame, PageMode,
-    PrefGroup, RowMenu, SaveToast, Select, Spin, SpinRow, StateChip, Switch, SwitchRow, WireName,
+    fig_or_dash, use_toasts, ActionRow, AudioPlayer, ComboRow, Dot, EntryRow, Ico, Icon,
+    ImageClass, ImagePicker, InfoRow, ListRow, LoadError, MenuItem, Modal, ModalFooter,
+    ModelPicker, PageFrame, PageMode, PrefGroup, RowMenu, SaveToast, Select, Spin, SpinRow,
+    StateChip, Switch, SwitchRow, WireName,
 };
 
 /// A short quiet sine as an object URL: the audio player's sample needs no
@@ -146,48 +153,21 @@ pub fn Components() -> impl IntoView {
     });
     let dialog_open = RwSignal::new(false);
     let dialog_name = RwSignal::new(String::new());
-    let changed = RwSignal::new(false);
-    let pane_query = RwSignal::new(String::new());
-    let pane_sel = RwSignal::new(Some("gemma-4-12b".to_string()));
-    let refs = ListRefs::<String>::new();
-    let pane_rows = pane_rows();
-    let order = {
-        let pane_rows = pane_rows.clone();
-        Signal::derive(move || {
-            let q = pane_query.get().to_lowercase();
-            pane_rows
-                .iter()
-                .filter(|r| r.name.to_lowercase().contains(&q))
-                .map(|r| r.name.to_string())
-                .collect::<Vec<_>>()
-        })
-    };
-    let pane_nav = ListNav::new(
-        refs,
-        order,
-        pane_sel,
-        Memo::new(|_| false),
-        Callback::new(move |(id, _): (String, bool)| pane_sel.set(Some(id))),
-        String::clone,
-    );
-    let pane_groups = {
-        let pane_rows = pane_rows.clone();
-        move || {
-            let shown = order.get();
-            ["Models", "Aliases"]
-                .into_iter()
-                .filter_map(|g| {
-                    let rows: Vec<PaneRow> = pane_rows
-                        .iter()
-                        .filter(|r| r.group == g && shown.iter().any(|n| n == r.name))
-                        .cloned()
-                        .collect();
-                    (!rows.is_empty()).then_some((g, rows))
-                })
-                .collect::<Vec<_>>()
+    // A required field, and the reason Save then gives.
+    let req_name = RwSignal::new(String::new());
+    let save_reason = Signal::derive(move || {
+        if req_name.with(|n| n.trim().is_empty()) {
+            "Name the sample first".to_string()
+        } else {
+            String::new()
         }
-    };
+    });
+    // A read that failed, once fresh and once under what an earlier read showed.
+    let load_err = Signal::stored(Some("database is locked".to_string()));
+    let read_at = Signal::stored(Some(js_sys::Date::now() / 1000.0 - 300.0));
+    let changed = RwSignal::new(false);
     let model_pick = RwSignal::new(String::new());
+    let fallback_pick = RwSignal::new(String::new());
     let image_pick = RwSignal::new(String::new());
     // What the rows started at: the dirty dots and the toast count from it.
     let base = (true, true, false, 131_072.0, 1.0, "auto".to_string());
@@ -283,7 +263,7 @@ pub fn Components() -> impl IntoView {
             "Running 48%",
         ),
     ];
-    view! {
+    let page = view! {
         <PageFrame
             title="Components"
             sub="The shared widgets of the modern design"
@@ -302,14 +282,14 @@ pub fn Components() -> impl IntoView {
                 }
             }
         >
-            <div class="detail-scroll comp-sample">
+            <div class="detail-scroll comp-sample" tabindex="-1">
                 <div class="detail-flow">
                     <div class="detail-hero">
                         <div class="glyph">
                             <Icon ico=Ico::Download/>
                         </div>
                         <div style="min-width:0">
-                            <h1>"qwen3.8-flash-next"</h1>
+                            <h2>"qwen3.8-flash-next"</h2>
                             <div class="sub">"Qwen3.8-Flash-Next-Q4_K_M.gguf"</div>
                             <div class="chips">
                                 <span class="chip ok">
@@ -341,7 +321,7 @@ pub fn Components() -> impl IntoView {
                             dirty=dirty_listed
                         />
                         <SwitchRow
-                            title="Warm start"
+                            title="Start with lmgw"
                             sub="Loads when lmgw starts"
                             value=warm
                             dirty=dirty_warm
@@ -360,6 +340,7 @@ pub fn Components() -> impl IntoView {
                                 min: Some(0.0),
                                 max: Some(262_144.0),
                                 digits: 0,
+                                money: false,
                             }
                             unit="tokens"
                             dirty=dirty_ctx
@@ -374,6 +355,7 @@ pub fn Components() -> impl IntoView {
                                 min: Some(1.0),
                                 max: None,
                                 digits: 0,
+                                money: false,
                             }
                             dirty=dirty_slots
                             invalid=slots_bad
@@ -467,10 +449,10 @@ pub fn Components() -> impl IntoView {
                             <AudioPlayer src=Some("/dev/no-such-clip.wav".to_string())/>
                         </div>
                     </PrefGroup>
-                    <PrefGroup title="Dialog" desc="Opened with the mouse, the dialog holds the focus itself: no ring on its close button until Tab.">
+                    <PrefGroup title="Dialog" desc="A dialog holding a form opens with the focus on its first field; one without a field holds the focus itself, with no ring on its close button until Tab.">
                         <div class="comp-controls">
                             <div class="row">
-                                <button class="btn" on:click=move |_| dialog_open.set(true)>
+                                <button class="btn" id="cs-dialog-open" on:click=move |_| dialog_open.set(true)>
                                     "Open a dialog"
                                 </button>
                             </div>
@@ -510,54 +492,9 @@ pub fn Components() -> impl IntoView {
                             </div>
                         </div>
                     </PrefGroup>
-                    <PrefGroup title="List pane" desc="The header, the search, the groups with their counts and the rows with every dot; the search filters here.">
-                        <div class="comp-pane">
-                            <ListHead
-                                scrolled=refs.scrolled
-                                narrow=Memo::new(|_| false)
-                                title="Models"
-                                sub=Signal::derive(move || format!("{} shown", order.get().len()))
-                            />
-                            <ListSearch nav=pane_nav query=pane_query placeholder="Search models"/>
-                            <ListBox nav=pane_nav label="Models">
-                                {move || {
-                                    pane_groups()
-                                        .into_iter()
-                                        .map(|(g, rows)| {
-                                            let n = rows.len();
-                                            view! {
-                                                <GroupHead label=g n=Signal::stored(n)/>
-                                                {rows
-                                                    .into_iter()
-                                                    .map(|r| {
-                                                        let id = r.name.to_string();
-                                                        let sel_id = id.clone();
-                                                        view! {
-                                                            <ListRow
-                                                                name=r.name
-                                                                meta=r.meta
-                                                                dot=Signal::stored(r.dot)
-                                                                state=r.state
-                                                                state_ico=r.state_ico.map(|(i, _)| i)
-                                                                state_title=r.state_ico.map(|(_, t)| t).unwrap_or_default()
-                                                                quiet_name=r.quiet
-                                                                key=id.clone()
-                                                                off=Signal::stored(r.dot == Dot::Off)
-                                                                selected=Signal::derive(move || {
-                                                                    pane_sel.with(|s| s.as_deref() == Some(sel_id.as_str()))
-                                                                })
-                                                                on_click=Callback::new(move |()| pane_sel.set(Some(id.clone())))
-                                                            />
-                                                        }
-                                                    })
-                                                    .collect_view()}
-                                            }
-                                        })
-                                        .collect_view()
-                                }}
-                            </ListBox>
-                        </div>
-                    </PrefGroup>
+                    <list_sample::ListSample/>
+                    <list_more::LinkListSample/>
+                    <list_more::FilterBarSample/>
                     <PrefGroup title="Status page" desc="What a detail shows when nothing is open: a hero, then link rows.">
                         <div class="comp-controls">
                             <div class="detail-hero">
@@ -565,8 +502,8 @@ pub fn Components() -> impl IntoView {
                                     <Icon ico=Ico::Search/>
                                 </div>
                                 <div style="min-width:0">
-                                    <h1>"Nothing lives at this URL"</h1>
-                                    <div class="sub">"It may be an old link: these moved."</div>
+                                    <h2>"Nothing at this address"</h2>
+                                    <div class="sub">"An old link, perhaps. These pages moved:"</div>
                                 </div>
                             </div>
                         </div>
@@ -591,9 +528,17 @@ pub fn Components() -> impl IntoView {
                             })
                             .collect_view()}
                     </PrefGroup>
-                    <PrefGroup title="Pickers" desc="Both read the lists only; nothing is written. The image picker lists local images through podman: where that cannot be read it says so and still takes a typed reference.">
+                    <PrefGroup title="Pickers" desc="They read the lists only; nothing is written. The second model picker has an empty choice, set apart above the models. The image picker lists local images through podman: where that cannot be read it says so and still takes a typed reference.">
                         <div class="comp-controls">
-                            <ModelPicker value=model_pick tasks=&["chat"]/>
+                            <ModelPicker value=model_pick tasks=&["chat"] label="A chat model"/>
+                            <span class="cs-empty-pick">
+                                <ModelPicker
+                                    value=fallback_pick
+                                    tasks=&["chat"]
+                                    empty_label="No fallback"
+                                    label="Fallback"
+                                />
+                            </span>
                             <ImagePicker value=image_pick class=ImageClass::Chat clearable=true/>
                         </div>
                     </PrefGroup>
@@ -649,7 +594,7 @@ pub fn Components() -> impl IntoView {
                             </div>
                         </div>
                     </PrefGroup>
-                    <PrefGroup title="Icons" desc="Every icon of the kit, its name as the tooltip.">
+                    <PrefGroup title="Icons" desc="Every icon of the kit, its name as the tooltip; under them the same at 12 px, the `sm` size with its heavier stroke.">
                         <div class="comp-controls">
                             <div class="comp-icons">
                                 {Ico::ALL
@@ -658,6 +603,18 @@ pub fn Components() -> impl IntoView {
                                         view! {
                                             <span class="comp-ico" title=format!("{i:?}")>
                                                 <Icon ico=*i/>
+                                            </span>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                            <div class="comp-icons sm">
+                                {Ico::ALL
+                                    .iter()
+                                    .map(|i| {
+                                        view! {
+                                            <span class="comp-ico" title=format!("{i:?} at 12 px")>
+                                                <Icon ico=*i class="sm"/>
                                             </span>
                                         }
                                     })
@@ -727,6 +684,22 @@ pub fn Components() -> impl IntoView {
                             <div class="empty">"Nothing to show yet"</div>
                         </div>
                     </PrefGroup>
+                    <PrefGroup title="Failed reads" desc="One look for a main read that failed: the reason, Retry, and when what is shown was read. An unread figure is a dash, never 0.">
+                        <div class="comp-controls">
+                            <LoadError what="the price sheet" error=load_err retry=Callback::new(move |()| toasts.ok("Read again."))/>
+                            <LoadError what="the models" error=load_err retry=Callback::new(|()| {}) stale_since=read_at/>
+                            <div class="row">
+                                <span>"Unread: " {fig_or_dash(None::<u32>)} " · read: " {fig_or_dash(Some(12))}</span>
+                                <button class="btn" on:click=move |_| toasts.err_for("Test", "Count must be 1 or more")>
+                                    "A failed action"
+                                </button>
+                            </div>
+                        </div>
+                    </PrefGroup>
+                    <PrefGroup title="Required" desc="Empty once left, or when Save is pressed, it says Needed and Save waits; the save pill says why.">
+                        <EntryRow title="Sample name" value=req_name required=true placeholder="A name"/>
+                    </PrefGroup>
+                    <forms::FormSamples/>
                     <PrefGroup title="Table">
                         <table class="data">
                             <thead>
@@ -776,7 +749,12 @@ pub fn Components() -> impl IntoView {
                 error=Signal::stored(None::<String>)
                 on_save=discard
                 on_discard=discard
+                reason=save_reason
             />
         </PageFrame>
-    }
+    };
+    // The list pane's sample head claims the page as "Models"; this page's
+    // own claim, made after it, is the newest and names it.
+    crate::widgets::use_doc_page(Signal::stored("Components".to_string()));
+    page
 }

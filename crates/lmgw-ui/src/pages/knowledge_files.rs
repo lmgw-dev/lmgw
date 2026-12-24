@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 
 use crate::fmt::{fmt_bytes, grouped};
-use crate::widgets::{use_toasts, ActionRow, Ico, Icon, MenuItem, PrefGroup, RowMenu};
+use crate::widgets::{
+    err_line, use_toasts, ActionRow, ConfirmDelete, Ico, Icon, MenuItem, PrefGroup, RowMenu,
+};
 
 use super::knowledge::{use_kb, KbFile, KbJobRow};
 use lmgw_chat_ui::knowledge_source::{SourceModal, SourceRef};
@@ -75,7 +77,7 @@ pub fn FilesTab() -> impl IntoView {
             return;
         }
         let Ok(form) = web_sys::FormData::new() else {
-            toasts.err("this browser has no FormData");
+            toasts.err("This browser has no FormData");
             return;
         };
         for i in 0..files.length() {
@@ -94,15 +96,15 @@ pub fn FilesTab() -> impl IntoView {
                 Ok(r) => {
                     let s = summary(&r.items);
                     if r.items.iter().any(|i| i.outcome == UploadVerdict::Refused) {
-                        toasts.warn(s);
+                        toasts.warn_for("Uploading the files", s);
                     } else {
-                        toasts.ok(s);
+                        toasts.ok_for("Uploading the files", s);
                     }
                     if ctx.scope.alive() {
                         results.set(r.items);
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Uploading the files", e),
             }
             if ctx.scope.alive() {
                 busy.set(false);
@@ -227,7 +229,7 @@ pub fn FilesTab() -> impl IntoView {
                     <input node_ref=input type="file" multiple hidden on:change=pick/>
                     <button
                         type="button"
-                        class="btn"
+                        class="btn kb-add-files"
                         disabled=move || busy.get()
                         on:click=move |_| {
                             if let Some(i) = input.get() {
@@ -262,7 +264,7 @@ fn FileRow(f: KbFile, source: RwSignal<Option<SourceRef>>) -> impl IntoView {
     let toasts = use_toasts();
     let id = f.id;
     let name = f.name.clone();
-    let post = move |what: &'static str, done: &'static str| {
+    let post = move |what: &'static str, action: &'static str, done: &'static str| {
         leptos::task::spawn_local(async move {
             match crate::api::post::<Value, _>(
                 format!("/api/knowledge/files/{id}/{what}"),
@@ -270,14 +272,59 @@ fn FileRow(f: KbFile, source: RwSignal<Option<SourceRef>>) -> impl IntoView {
             )
             .await
             {
-                Ok(_) => toasts.ok(done),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for(action, done),
+                Err(e) => toasts.err_for(action, e),
             }
             if ctx.scope.alive() {
                 ctx.bump();
             }
         });
     };
+    // Delete asks first (the one dialog); a failure is said in it.
+    let asking = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let del_err = RwSignal::new(None::<String>);
+    let delete = Callback::new(move |()| {
+        if deleting.get_untracked() {
+            return;
+        }
+        deleting.set(true);
+        leptos::task::spawn_local(async move {
+            let res = crate::api::post::<Value, _>(
+                format!("/api/knowledge/files/{id}/delete"),
+                &json!({}),
+            )
+            .await;
+            deleting.try_set(false);
+            match res {
+                Ok(_) => {
+                    // The row goes at once, and the focus its menu had goes on
+                    // to the next row's menu (the one above for the last), or
+                    // to "Choose files…" when none is left.
+                    let next = ctx.files.try_with_untracked(|v| {
+                        let i = v.iter().position(|f| f.id == id)?;
+                        v.get(i + 1)
+                            .or_else(|| i.checked_sub(1).and_then(|j| v.get(j)))
+                            .map(|f| f.id)
+                    });
+                    ctx.files.try_update(|v| v.retain(|f| f.id != id));
+                    asking.try_set(false);
+                    crate::widgets::focus_selector_later(match next.flatten() {
+                        Some(n) => format!(".kb-file[data-file-id=\"{n}\"] .row-menu > button"),
+                        None => ".kb-add-files".to_string(),
+                    });
+                    toasts.ok_for("Deleting the file", "File deleted");
+                }
+                Err(e) => {
+                    del_err.try_set(Some(err_line("Deleting the file", e)));
+                }
+            }
+            if ctx.scope.alive() {
+                ctx.bump();
+            }
+        });
+    });
+    let file_name = StoredValue::new(name.clone());
     let items = {
         let name = name.clone();
         let busy = f.status == "ingesting";
@@ -294,11 +341,11 @@ fn FileRow(f: KbFile, source: RwSignal<Option<SourceRef>>) -> impl IntoView {
                     super::docs::download(&format!("/api/knowledge/files/{id}/original"), &name)
                 }),
                 MenuItem::new("Re-ingest", move || {
-                    post("reingest", "queued for re-ingest")
+                    post("reingest", "Re-ingesting the file", "Queued for re-ingest")
                 })
                 .disabled(busy),
-                MenuItem::new("Delete", move || post("delete", "file deleted"))
-                    .danger()
+                MenuItem::new("Delete…", move || asking.set(true))
+                    .destructive()
                     .disabled(busy),
             ]
         })
@@ -313,7 +360,7 @@ fn FileRow(f: KbFile, source: RwSignal<Option<SourceRef>>) -> impl IntoView {
     let reason = f.error.clone();
     let notes = f.notes.clone();
     view! {
-        <div class="prow kb-file" data-file=f.name.clone()>
+        <div class="prow kb-file" data-file=f.name.clone() data-file-id=id.to_string()>
             <div class="prow-text">
                 <button
                     type="button"
@@ -335,8 +382,21 @@ fn FileRow(f: KbFile, source: RwSignal<Option<SourceRef>>) -> impl IntoView {
                     <span class="dot"></span>
                     {f.status.clone()}
                 </span>
-                <RowMenu items=items/>
+                <RowMenu items=items for_name=f.name.clone()/>
             </div>
+            <ConfirmDelete
+                open=asking
+                kind="file"
+                name=Signal::derive(move || file_name.get_value())
+                consequence=Signal::derive(|| {
+                    "Its chunks leave the knowledge base, and its uploaded original goes unless \
+                     another base still uses it."
+                        .to_string()
+                })
+                busy=deleting
+                error=del_err
+                on_confirm=delete
+            />
         </div>
     }
 }

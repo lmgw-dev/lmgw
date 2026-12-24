@@ -31,6 +31,9 @@ use bytes::Bytes;
 use crate::error::GatewayError;
 use crate::gate::{FallbackReason, OpenFailed, Opened, RouteCheck};
 use crate::ingress::ClientProto;
+use crate::proxy::audio::{multipart_once, AudioUpload, MediaOutcome};
+use crate::proxy::hand_on::{along, Ask};
+use crate::proxy::{Failed, MultipartField};
 use crate::state::SharedState;
 
 use super::{transcribe_labelled, RequestCtx, Upload};
@@ -164,4 +167,38 @@ pub(super) async fn open(
         }
     }
     Ok(opened)
+}
+
+/// The clip's send on `opened`, and on each fallback a hop that could not
+/// be reached or is out of quota hands it to at the send ([`along`]): a
+/// fallback other than the one the gate settled on must transcribe too.
+pub(super) async fn send(
+    state: &SharedState,
+    ask: &Ask<'_>,
+    opened: Opened,
+    fields: &[MultipartField],
+) -> Result<MediaOutcome, Failed> {
+    let settled = opened.headers.fallback().map(str::to_string);
+    let settled = &settled;
+    along(state, ask, opened, move |o| async move {
+        let handed = o
+            .headers
+            .fallback()
+            .filter(|f| Some(*f) != settled.as_deref());
+        if let Some(fallback) = handed {
+            if let Err(e) = transcribes(state, fallback).await {
+                return Err((Some(Box::new(o.route)), o.headers, e));
+            }
+        }
+        multipart_once(
+            state,
+            o,
+            fields,
+            AudioUpload::Transcription,
+            ask.started,
+            ask.stop,
+        )
+        .await
+    })
+    .await
 }

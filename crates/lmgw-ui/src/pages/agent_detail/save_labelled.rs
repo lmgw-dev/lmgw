@@ -11,6 +11,7 @@ use lmgw_api_types::decision_lab::{BatchFromAgentSaved, BatchFromAgentSkip};
 use serde_json::json;
 
 use super::*;
+use crate::widgets::Busy;
 
 /// Where a saved set run's page is.
 pub fn batch_href(id: i64) -> String {
@@ -106,10 +107,13 @@ pub(super) fn SaveLabelled(run: RunState) -> impl IntoView {
             busy.set(false);
             match res {
                 Ok(s) => {
-                    toasts.ok(format!("saved as set run #{}", s.batch.id));
+                    toasts.ok_for(
+                        "Saving the labels",
+                        format!("Saved as set run #{}", s.batch.id),
+                    );
                     saved.set(Some(s));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Saving the labels", e),
             }
         });
     };
@@ -119,8 +123,8 @@ pub(super) fn SaveLabelled(run: RunState) -> impl IntoView {
                 class="btn"
                 title="Keep the rows this apply received, with your edits, as a labelled set run \
                        in the Decision lab: it measures the set's threshold on your own answers"
-                disabled=move || busy.get()
-                on:click=save
+                aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                on:click=Busy::new(busy).press(save)
             >
                 {move || if busy.get() { "Saving…" } else { "Save as labelled set" }}
             </button>

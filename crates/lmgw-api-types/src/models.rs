@@ -25,6 +25,55 @@ pub struct ModelsFull {
     /// Enabled `expose_all` upstreams: (upstream name, request prefix).
     #[serde(default)]
     pub passthrough: Vec<PassthroughUpstream>,
+    /// The local models whose last start failed, each kept until its next
+    /// start succeeds (or until lmgw restarts: it is not stored).
+    #[serde(default)]
+    pub failed_starts: Vec<FailedStart>,
+    /// The local models whose container ended while they were ready,
+    /// without lmgw stopping it (a crash, the kernel's out-of-memory killer,
+    /// `podman kill`): each is stopped, lmgw does not start it again by
+    /// itself (a request may), and it is kept here until its next start (or
+    /// until lmgw restarts: it is not stored).
+    #[serde(default)]
+    pub stopped_by_itself: Vec<StoppedByItself>,
+}
+
+/// A local model whose container ended by itself
+/// ([`ModelsFull::stopped_by_itself`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StoppedByItself {
+    /// `chat | aux | audio | image`.
+    pub class: String,
+    pub model_id: String,
+    /// When lmgw saw it end (UTC, `YYYY-MM-DD HH:MM:SS`).
+    pub at: String,
+    /// "stopped by itself: " and how it ended for an end from outside ("the
+    /// container was killed (exit code 137)", "the container was stopped
+    /// from outside lmgw (exit code 0)", "the container was removed"); for
+    /// any other end the error line its container's output ends with,
+    /// without llama.cpp's prefix, when nothing but shutdown lines follow it,
+    /// else its exit code ("the container exited with code 134").
+    pub line: String,
+}
+
+/// A local model's last start that failed ([`ModelsFull::failed_starts`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FailedStart {
+    /// `chat | aux | audio | image`.
+    pub class: String,
+    pub model_id: String,
+    /// When it failed (UTC, `YYYY-MM-DD HH:MM:SS`).
+    pub at: String,
+    /// The line of what the start said that names its cause: the first
+    /// error line this start's container printed, without llama.cpp's
+    /// timestamp, level and function prefix and never its closing "exiting
+    /// due to …", else the start's own message, a sentence that names no
+    /// internal address ("the container exited with code 137 while the
+    /// model was loading", "the model did not answer within the load
+    /// timeout (300 s, Settings → GPU → Admission → Load timeout)").
+    pub line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +103,16 @@ pub struct AliasView {
     #[serde(default)]
     pub param_overrides: Params,
     pub enabled: bool,
+    /// Whether the upstream it points at is there and switched on (that
+    /// upstream's own `enabled`). An enabled alias on an upstream that is off
+    /// answers nothing itself: a request for it is handed to its fallback,
+    /// as a disabled alias's is. `false` too when no upstream with its
+    /// `upstream_id` is there (the store deletes an upstream's aliases with
+    /// it, so only a snapshot read between the two sees one): the gateway
+    /// reads that alias as on an upstream that is off, and hands it on the
+    /// same way.
+    #[serde(default)]
+    pub upstream_enabled: bool,
     /// An alias's capabilities override for the derived `/v1/models` capability facts: a JSON
     /// object with optional keys `capabilities`, `max_output_tokens`, `notes`. `None` = no
     /// override.
@@ -156,7 +215,8 @@ pub struct LocalModel {
     /// class settings' `extra_run_args`.
     #[serde(default)]
     pub extra_run_args: Option<Vec<String>>,
-    /// Start this model's own container at app launch.
+    /// Start with lmgw: the model loads when lmgw starts, so its first
+    /// request does not wait.
     #[serde(default)]
     pub warm_start: bool,
     /// The model or alias that answers whenever this one cannot (the GPU
@@ -216,6 +276,10 @@ pub struct LlamaParams {
     pub cache_type_k: Option<String>,
     pub cache_type_v: Option<String>,
     pub cache_ram: Option<i64>,
+    /// `--lazy-mode`: `on` / `auto` / `off`, where llama.cpp keeps the
+    /// per-layer embedding tables (resident in host memory, or read from
+    /// disk as a batch needs them). `None` = llama.cpp's default (`auto`).
+    pub lazy_mode: Option<String>,
     pub jinja: bool,
     pub chat_template_file: Option<String>,
     pub reasoning_format: Option<String>,
@@ -313,7 +377,8 @@ pub struct AuxModel {
     /// class settings' `extra_run_args`.
     #[serde(default)]
     pub extra_run_args: Option<Vec<String>>,
-    /// Start this model's own container at app launch.
+    /// Start with lmgw: the model loads when lmgw starts, so its first
+    /// request does not wait.
     #[serde(default)]
     pub warm_start: bool,
     /// The model or alias that answers whenever this one cannot (the GPU
@@ -416,7 +481,8 @@ pub struct AudioModel {
     /// class settings' `extra_run_args`.
     #[serde(default)]
     pub extra_run_args: Option<Vec<String>>,
-    /// Start this model's own container at app launch.
+    /// Start with lmgw: the model loads when lmgw starts, so its first
+    /// request does not wait.
     #[serde(default)]
     pub warm_start: bool,
     /// The model or alias that answers whenever this one cannot (the GPU

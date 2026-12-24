@@ -168,7 +168,7 @@ impl AudioInputResolved {
         } else {
             let mut t = format!("Input: {}", self.verdict_line());
             if self.value == "off" {
-                t.push_str(". Audio input is set in Settings → Chat → Voice or per thread.");
+                t.push_str(". Audio input is set in Settings → Chat → Voice or per conversation.");
             }
             t
         }
@@ -218,17 +218,17 @@ mod tests {
 
         let off = view(json!({
             "value": "off", "source": "thread", "path": "transcript", "model": "gemma4-12b",
-            "why": "audio input is off (this thread)"
+            "why": "audio input is off (this conversation)"
         }));
         assert_eq!(
             off.verdict_line(),
-            "gemma4-12b gets the transcript: audio input is off (this thread)"
+            "gemma4-12b gets the transcript: audio input is off (this conversation)"
         );
         assert_eq!(off.chip_text(), "reads the transcript");
         assert!(off.chip_title().contains("Settings → Chat → Voice"));
         assert_eq!(
             off.effect_line(),
-            "in effect: off: the model reads the transcript · this thread"
+            "in effect: off: the model reads the transcript · this conversation"
         );
         assert_eq!(options()[0], (String::new(), "inherit".to_string()));
         assert_eq!(options().len(), 3);

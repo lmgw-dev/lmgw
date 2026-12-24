@@ -61,7 +61,7 @@ pub(super) const REALTIME: &[Def] = &[
         "rt-cascade",
         "realtime.default_model",
         labels::CHAT_MODEL,
-        Ctl::Model(&["chat"], None, "none — a session must name its model"),
+        Ctl::Model(&["chat"], None, "None: each session names its model"),
     )
     .hint("answers a session that names no model, or an OpenAI realtime one (gpt-realtime…)")
     .terms("llm voice default model brain"),
@@ -82,7 +82,7 @@ pub(super) const REALTIME: &[Def] = &[
         Ctl::Model(
             lmgw_api_types::realtime::SPEECH_TASKS,
             None,
-            "none — audio answers fail",
+            "None: no spoken answers",
         ),
     )
     .hint("speaks each answer; the Chat uses it too while Settings → Chat names none")
@@ -158,7 +158,7 @@ pub(super) const REALTIME: &[Def] = &[
     )
     .unit("client name = alias, one per line")
     .ph("gpt-realtime = my-chat")
-    .hint("checked first: a session's model to a chat alias, a transcription model to an ASR alias")
+    .hint("checked first: a session's model to a chat alias, a transcription model to a speech-to-text alias")
     .terms("model_map mapping gpt-realtime whisper-1 alias"),
     f(
         "realtime",
@@ -335,7 +335,7 @@ pub(super) const REALTIME: &[Def] = &[
         "Word check model",
         Ctl::Model(&["asr"], None, "the session's speech to text"),
     )
-    .hint("an ASR model that hears 200 ms of voice")
+    .hint("a speech-to-text model that hears 200 ms of voice")
     .terms("barge-in asr qwen3"),
     f(
         "realtime",
@@ -410,14 +410,14 @@ pub(super) const REALTIME: &[Def] = &[
         "realtime",
         "rt-output",
         "realtime.warm_on_connect",
-        "Warm the models when a session connects",
+        "Load the models when a session connects",
         Ctl::Bool,
     )
     .hint(
-        "API sessions; off: their first turn pays any cold start. The Chat's voice mode always \
-         loads its models, and may evict idle ones",
+        "API sessions; off: their first turn waits for any model that is not loaded yet. The \
+         Chat's voice mode always loads its models, and may unload idle ones.",
     )
-    .terms("warm start cold voice mode evict"),
+    .terms("warm start cold load voice mode evict"),
     // Connection
     f(
         "realtime",
@@ -496,17 +496,17 @@ pub(super) fn map_error(text: &str) -> Option<String> {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
-            return Some(format!("line {} has no “=”: name = value", n + 1));
+            return Some(format!("line {} has no \"=\": name = value", n + 1));
         };
         let (k, v) = (k.trim(), v.trim());
         if k.is_empty() {
-            return Some(format!("line {} has no name before “=”", n + 1));
+            return Some(format!("line {} has no name before \"=\"", n + 1));
         }
         if v.is_empty() {
-            return Some(format!("“{k}” maps to nothing"));
+            return Some(format!("'{k}' maps to nothing"));
         }
         if !seen.insert(k.to_string()) {
-            return Some(format!("“{k}” is named twice"));
+            return Some(format!("'{k}' is named twice"));
         }
     }
     None
@@ -574,16 +574,25 @@ pub(super) fn WordsField(
             error=error
             id=id
             hidden=hidden
+            field=d.key
         >
             <div class="list-box" node_ref=boxed>
+                {
+                let n = super::prow::named();
+                view! {
                 <textarea
                     class="input ta list-ta"
                     rows="1"
+                    id=n.id
+                    aria-labelledby=n.by
+                    aria-describedby=n.desc
                     spellcheck="false"
                     node_ref=area
                     prop:value=move || form.text(k)
                     on:input=move |ev| form.set_text(k, event_target_value(&ev))
                 ></textarea>
+                }
+                }
             </div>
         </Field>
     }
@@ -847,7 +856,7 @@ pub(super) fn explain(group: &str) -> Option<(&'static str, String, AnyView)> {
                 "A frame is always bounded: with max frame at 0 the message limit bounds it, so "
                 "the two cannot both be 0. With pings off nothing ends a session whose client "
                 "stopped reading, and the key's concurrency slot stays taken. On a call bound to "
-                "a Chat thread a larger event travels as lmgw.event.part messages, which may "
+                "a Chat conversation a larger event travels as lmgw.event.part messages, which may "
                 "join to max message; an unbound call's client gets the event with its largest "
                 "fields emptied and an event_too_large error for each."
             }

@@ -188,6 +188,22 @@ fn every_family_the_list_claims_to_cover_is_reachable_by_key() {
         "qwen-image-2.1",
         "qwen-image-edit-2509",
         "wan2.1-t2v-1.3b",
+        // The video families, added 2026-12-11 (video-generation design §2).
+        "wan2.1-t2v-14b",
+        "wan2.1-i2v-14b-480p",
+        "wan2.1-flf2v-14b-720p",
+        "wan2.1-vace-1.3b",
+        "wan2.1-vace-14b",
+        "wan2.2-ti2v-5b",
+        "wan2.2-t2v-a14b",
+        "wan2.2-i2v-a14b",
+        "wan2.2-s2v-14b",
+        "ltx-2.3-dev",
+        "hunyuan-video-1.5-t2v",
+        "hunyuan-video-1.5-i2v",
+        "minimax-h3-fl2va",
+        "minimax-h3-ref2va",
+        "lingbot-video-dense-1.3b",
     ] {
         assert!(keys.contains(&want), "{want} is missing from {keys:?}");
     }
@@ -204,12 +220,88 @@ fn every_family_the_list_claims_to_cover_is_reachable_by_key() {
         );
     }
 
-    // The one video row is video only: Wan needs sd-server's vid_gen mode even
-    // for a single frame, so claiming `img_gen` would advertise a still this
-    // pipeline does not draw.
+    // A video row is video only: Wan needs sd-server's vid_gen mode even for
+    // a single frame, and so does every other video family, so claiming
+    // `img_gen` would advertise a still the pipeline does not draw. And it is
+    // no edit row: `edit` is the image routes' gate.
     let wan = image_recipes::find("wan2.1-t2v-1.3b").unwrap();
     assert_eq!(wan.modes, &["vid_gen"]);
     assert!(!wan.edit);
+    let video: Vec<_> = image_recipes::all()
+        .iter()
+        .filter(|r| r.modes.contains(&"vid_gen"))
+        .collect();
+    assert_eq!(video.len(), 16, "the 1.3B row and the fifteen beside it");
+    for r in &video {
+        assert_eq!(r.modes, &["vid_gen"], "{}", r.key);
+        assert!(!r.edit, "{}", r.key);
+        // A clip's length is the row's to say: sd-server's own default is a
+        // single frame.
+        assert!(
+            matches!(r.args_json().get("video_frames"), Some(Value::Number(_))),
+            "{} sets no video_frames",
+            r.key
+        );
+    }
+
+    // Wan 2.2 A14B is two transformers, and a row with one of them alone is a
+    // start that fails: both are components.
+    for key in ["wan2.2-t2v-a14b", "wan2.2-i2v-a14b"] {
+        let r = image_recipes::find(key).unwrap();
+        let roles: Vec<&str> = r.components.iter().map(|c| c.role).collect();
+        assert!(
+            roles.contains(&"diffusion_model") && roles.contains(&"high_noise_diffusion_model"),
+            "{key}: {roles:?}"
+        );
+        assert_eq!(r.primary_role(), "diffusion_model");
+    }
+    // What each family needs beside its transformer, VAE and encoder: Wan
+    // 2.1's image models a CLIP vision encoder, S2V its audio encoder, the
+    // audio-video families their audio VAE, LTX-2.3 its connectors.
+    let has = |key: &str, role: &str| {
+        image_recipes::find(key)
+            .unwrap()
+            .components
+            .iter()
+            .any(|c| c.role == role)
+    };
+    assert!(has("wan2.1-i2v-14b-480p", "clip_vision"));
+    assert!(has("wan2.1-flf2v-14b-720p", "clip_vision"));
+    assert!(!has("wan2.2-i2v-a14b", "clip_vision"), "Wan 2.2 uses none");
+    assert!(has("wan2.2-s2v-14b", "audio_encoder"));
+    for key in ["ltx-2.3-dev", "minimax-h3-fl2va", "minimax-h3-ref2va"] {
+        assert!(has(key, "audio_vae"), "{key}");
+    }
+    assert!(has("ltx-2.3-dev", "embeddings_connectors"));
+    // The Wan 2.2 5B model is the one Wan with its own autoencoder.
+    let vae_of = |key: &str| {
+        image_recipes::find(key)
+            .unwrap()
+            .components
+            .iter()
+            .find(|c| c.role == "vae")
+            .map(|c| c.file)
+            .unwrap()
+    };
+    assert!(vae_of("wan2.2-ti2v-5b").contains("wan2.2_vae"));
+    assert!(vae_of("wan2.2-t2v-a14b").contains("wan_2.1_vae"));
+    // The Wan rows share their VAE and encoder, HunyuanVideo its encoder with
+    // the Qwen-Image rows.
+    let wan_vae = wan.components.iter().find(|c| c.role == "vae").unwrap();
+    let shared = image_recipes::shared_with("wan2.1-t2v-1.3b", wan_vae.repo, wan_vae.file);
+    assert!(shared.contains(&"Wan 2.1 T2V 14B"), "{shared:?}");
+    assert!(shared.contains(&"LingBot-Video Dense 1.3B"), "{shared:?}");
+    let llm = image_recipes::find("hunyuan-video-1.5-t2v")
+        .unwrap()
+        .components
+        .iter()
+        .find(|c| c.role == "llm")
+        .unwrap();
+    assert!(
+        image_recipes::shared_with("hunyuan-video-1.5-t2v", llm.repo, llm.file)
+            .contains(&"Qwen-Image"),
+        "the Qwen2.5-VL encoder is the Qwen-Image rows' file"
+    );
 
     // FLUX.2 dev only fits a 24 GiB card because its 19 GB DiT and its 14 GB
     // Mistral encoder are streamed in one at a time rather than held together,
@@ -416,7 +508,7 @@ async fn recipe_add_queues_only_what_is_missing_and_hands_back_a_row() {
         .await
         .unwrap_err();
     assert!(
-        err.contains("Settings → Runtimes → Image → Models dir") && err.contains("not set"),
+        err.contains("Settings → Model containers → Image → Models dir") && err.contains("not set"),
         "{err}"
     );
     let view = wire(lmgw_core::ops::image_recipes(&state).await).unwrap();

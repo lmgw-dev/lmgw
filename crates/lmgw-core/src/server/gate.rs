@@ -329,11 +329,10 @@ fn gate(
             return refuse(&state, &ctx, cap, refusal, req.headers(), label).await;
         }
         if !ctx.principal.holds(cap, &snap) {
-            // `/v1` with **Require API key** on and nothing presented: the
-            // wording every OpenAI-shaped client has read since the first
-            // release, unchanged and in its own dialect (§3.9).
+            // `/v1` with "Require a client key on /v1" on and nothing
+            // presented: one sentence, in the client's own dialect (§3.9).
             if cap == Cap::Inference && matches!(ctx.principal, Principal::Anonymous) {
-                let e = GatewayError::Unauthorized("missing or invalid gateway API key");
+                let e = GatewayError::Unauthorized("missing or invalid client key");
                 return policy_refusal(&state, &ctx, &e, req.headers(), label).await;
             }
             let refusal = match &ctx.principal {
@@ -501,7 +500,7 @@ fn run_header(
     let raw = headers.get("x-lmgw-run")?.to_str().ok()?.trim().to_string();
     let Some(agent) = agent else {
         tracing::debug!(
-            "X-Lmgw-Run '{raw}' ignored: the caller presented no agent token, and only an agent \
+            "X-Lmgw-Run '{raw}' ignored: the caller presented no agent key, and only an agent \
              may bill its own run"
         );
         return None;

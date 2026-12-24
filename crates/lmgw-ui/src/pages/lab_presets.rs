@@ -15,6 +15,7 @@ use lmgw_api_types::lab_store::{
 
 use crate::api;
 use crate::scope::Scope;
+use crate::widgets::Busy;
 use crate::widgets::{use_toasts, ConfirmButton, Ico, Icon, Popover};
 
 /// `/labs/api/{lab}/presets`.
@@ -54,7 +55,7 @@ pub(super) fn PresetsMenu(
         scope.spawn(async move {
             match api::get::<LabPresetList>(href).await {
                 Ok(l) => presets.set(l.presets),
-                Err(e) => toasts.err(format!("the presets did not load: {e}")),
+                Err(e) => toasts.err_for("Loading the presets", e),
             }
         });
     };
@@ -72,7 +73,7 @@ pub(super) fn PresetsMenu(
         if let Some(p) = p {
             pick.set(id);
             on_load.run(p.preset);
-            toasts.ok(format!("loaded '{}'", p.name));
+            toasts.ok_for("Loading the preset", format!("Loaded '{}'", p.name));
             open.set(false);
         }
     };
@@ -84,7 +85,7 @@ pub(super) fn PresetsMenu(
         }
         let n = name.get_untracked().trim().to_string();
         if n.is_empty() {
-            toasts.err("give the preset a name first");
+            toasts.err("Give the preset a name first");
             return;
         }
         let body = LabPresetWrite {
@@ -95,7 +96,7 @@ pub(super) fn PresetsMenu(
         scope.spawn(async move {
             match api::post::<LabPresetView, _>(base(lab), &body).await {
                 Ok(p) => {
-                    toasts.ok(format!("saved '{}'", p.name));
+                    toasts.ok_for("Saving the preset", format!("Saved '{}'", p.name));
                     let id = p.id.to_string();
                     presets.update(|v| {
                         v.push(p);
@@ -104,7 +105,7 @@ pub(super) fn PresetsMenu(
                     pick.set(id);
                     name.set(String::new());
                 }
-                Err(e) => toasts.err(format!("saving failed: {e}")),
+                Err(e) => toasts.err_for("Saving the preset", e),
             }
             busy.set(false);
         });
@@ -121,7 +122,7 @@ pub(super) fn PresetsMenu(
         scope.spawn(async move {
             match api::post::<LabPresetView, _>(format!("{}/{}", base(lab), p.id), &body).await {
                 Ok(fresh) => {
-                    toasts.ok(format!("updated '{}'", fresh.name));
+                    toasts.ok_for("Updating the preset", format!("Updated '{}'", fresh.name));
                     presets.update(|v| {
                         if let Some(slot) = v.iter_mut().find(|x| x.id == fresh.id) {
                             *slot = fresh;
@@ -129,7 +130,7 @@ pub(super) fn PresetsMenu(
                     });
                 }
                 Err(e) => {
-                    toasts.err(format!("updating failed: {e}"));
+                    toasts.err_for("Updating the preset", e);
                     reload();
                 }
             }
@@ -150,9 +151,9 @@ pub(super) fn PresetsMenu(
                             .collect(),
                     );
                     pick.set(String::new());
-                    toasts.ok(format!("deleted '{}'", p.name));
+                    toasts.ok_for("Deleting the preset", format!("Deleted '{}'", p.name));
                 }
-                Err(e) => toasts.err(format!("deleting failed: {e}")),
+                Err(e) => toasts.err_for("Deleting the preset", e),
             }
         });
     };
@@ -194,9 +195,10 @@ pub(super) fn PresetsMenu(
                                     <button
                                         type="button"
                                         class="btn flat sm lp-update"
-                                        disabled=move || busy.get()
+                                        aria-disabled=Busy::new(busy).aria_disabled()
+                                        aria-busy=Busy::new(busy).aria_busy()
                                         title="Overwrite this preset with the form as it is now"
-                                        on:click=move |_| update(u.clone())
+                                        on:click=Busy::new(busy).press(move |_| update(u.clone()))
                                     >
                                         "Update"
                                     </button>
@@ -233,8 +235,10 @@ pub(super) fn PresetsMenu(
                     <button
                         type="button"
                         class="btn suggested lp-save"
-                        disabled=move || busy.get() || name.with(|n| n.trim().is_empty())
-                        on:click=move |_| save(())
+                        disabled=move || name.with(|n| n.trim().is_empty())
+                        aria-disabled=Busy::new(busy).aria_disabled()
+                        aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| save(()))
                     >
                         "Save"
                     </button>

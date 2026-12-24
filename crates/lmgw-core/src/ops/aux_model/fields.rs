@@ -76,7 +76,7 @@ pub(super) fn backend(
         "" => Ok(None),
         v => AuxBackend::parse(v).map(Some).ok_or_else(|| {
             format!(
-                "backend: '{v}' is not a backend an aux row can set — only 'cpu' runs the row on \
+                "The backend '{v}' is not one an aux row can set — only 'cpu' runs the row on \
                  the CPU; leave it out (or clear it) to run on the GPU, which backend the image \
                  decides"
             )
@@ -125,7 +125,7 @@ pub(super) fn mmproj_path(
         return Ok(None);
     }
     let rel = strip_models_prefix(v);
-    check_rel_path(&rel, "aux models dir").map_err(|e| format!("mmproj_path: {e}"))?;
+    check_rel_path(&rel, "aux models dir").map_err(|e| format!("Projector file: {e}"))?;
     Ok(Some(rel))
 }
 
@@ -137,7 +137,7 @@ pub(super) fn mmproj_path(
 pub(super) fn check_decision_flags(pooling: Option<&str>, args: &[String]) -> Result<(), String> {
     if pooling.is_some_and(|p| !p.is_empty()) {
         return Err(
-            "decision models take no pooling — llama-server reads the decision head the file \
+            "Decision models take no pooling — llama-server reads the decision head the file \
              declares, and lmgw renders no --pooling for them"
                 .into(),
         );
@@ -152,7 +152,7 @@ pub(super) fn check_decision_flags(pooling: Option<&str>, args: &[String]) -> Re
     };
     if let Some(flag) = args.iter().find(|a| named(a)) {
         return Err(format!(
-            "remove {flag} from the extra flags: a decision model takes no kind flag and no \
+            "Remove {flag} from the extra flags: a decision model takes no kind flag and no \
              pooling — llama-server turns on what it needs itself, and --reranking crashes it \
              at load"
         ));

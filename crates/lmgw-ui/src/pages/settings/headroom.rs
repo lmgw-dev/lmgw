@@ -60,6 +60,15 @@ pub(super) fn gib_text(mb: u64) -> String {
     format!("{:.1}", mb as f64 / MIB_PER_GIB)
 }
 
+/// The GiB box: tenths of a GiB, a whole GiB a step, above 0.
+const GIB_SPIN: crate::widgets::Spin = crate::widgets::Spin {
+    step: 1.0,
+    min: Some(0.1),
+    max: None,
+    digits: 1,
+    money: false,
+};
+
 /// The GiB box's text as MiB: `None` for what is no amount above 0.
 pub(super) fn mb_of(text: &str) -> Option<u64> {
     let gib: f64 = text.trim().replace(',', ".").parse().ok()?;
@@ -94,10 +103,16 @@ fn mode_of(v: &str) -> KeepFreeMode {
 pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> impl IntoView {
     let toasts = use_toasts();
     let form = page.form;
-    // The card being confirmed: `Some(None)` every card's, `Some(Some(id))`
+    // The readings the dialog asks about: `None` every card's, `Some(id)`
     // one card's.
-    let confirming = RwSignal::new(None::<Option<String>>);
+    let confirming = RwSignal::new(None::<String>);
+    let asking = RwSignal::new(false);
+    let failed = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    let ask = move |card: Option<String>| {
+        confirming.set(card);
+        asking.set(true);
+    };
     let now = move || {
         page.data.with(|d| {
             d.as_ref()
@@ -128,21 +143,26 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                 None => json!({}),
             };
             let res = crate::api::post::<HeadroomNow, _>("/api/op/headroom_forget", &args).await;
-            busy.set(false);
-            confirming.set(None);
+            busy.try_set(false);
             match res {
                 Ok(now) => {
-                    toasts.ok(match card {
-                        Some(_) => "That card's readings forgotten".to_string(),
-                        None => "Readings forgotten".to_string(),
-                    });
+                    asking.try_set(false);
+                    toasts.ok_for(
+                        "Forgetting the readings",
+                        match card {
+                            Some(_) => "That card's readings forgotten".to_string(),
+                            None => "Readings forgotten".to_string(),
+                        },
+                    );
                     page.data.update(|d| {
                         if let Some(d) = d.as_mut() {
                             d["headroom_now"] = json!(now);
                         }
                     });
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    failed.try_set(Some(crate::widgets::err_line("Forgetting the readings", e)));
+                }
             }
         });
     };
@@ -154,10 +174,16 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                     .find(|x| x.id.as_str() == c)
                     .map(card_label)
                     .unwrap_or_else(|| "this card".into());
+                // The other cards are named only where there are some.
+                let others = if several() {
+                    "; the other cards keep theirs"
+                } else {
+                    ""
+                };
                 format!(
                     "The readings of other programs' GPU memory on {label} are deleted. Until \
                      its next reading that card keeps the whole fixed floor free and no learned \
-                     room; the other cards keep theirs."
+                     room{others}."
                 )
             }
             None => "Every card's readings of other programs' GPU memory are deleted. Until \
@@ -191,7 +217,79 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                 set_keep(card_id.get_value(), KeepFree { mode: m, mb });
             }
         });
-        let amount = RwSignal::new(None::<String>);
+        // The GiB box's text, kept in step with the draft both ways: a
+        // number typed counts at once, a change from elsewhere (a
+        // suggestion, Discard) shows; text that is no amount stays, marked,
+        // and is a field to fix of the page's (Save waits, Discard puts the
+        // stored amount back). The box is drawn once per switch to Always,
+        // not again on every change of the amount it edits.
+        let always = Memo::new(move |_| keep.get().mode == KeepFreeMode::Always);
+        let amount = RwSignal::new(gib_text(keep.get_untracked().mb));
+        Effect::new(move |_| {
+            let mb = keep.get().mb;
+            if mb > 0 && amount.with_untracked(|t| mb_of(t)) != Some(mb) {
+                amount.set(gib_text(mb));
+            }
+        });
+        // Discard or a read of the settings: the stored amount, even where
+        // the draft's did not move (the refused text never reached it).
+        Effect::new(move |prev: Option<u64>| {
+            let n = page.reverted.get();
+            if prev.is_some() {
+                let mb = keep.get_untracked().mb;
+                if mb > 0 {
+                    amount.set(gib_text(mb));
+                }
+            }
+            n
+        });
+        let amount_error = Memo::new(move |_| {
+            (always.get() && amount.with(|t| mb_of(t).is_none())).then(|| {
+                amount.with(|t| {
+                    crate::widgets::number_error(&GIB_SPIN, t)
+                        .unwrap_or_else(|| "Needed".to_string())
+                })
+            })
+        });
+        let fix_key = card_id.with_value(|id| format!("{KEY}.{id}"));
+        Effect::new({
+            let fix_key = fix_key.clone();
+            move |_| {
+                let bad = amount_error.with(Option::is_some);
+                let listed = page
+                    .outside_invalid
+                    .with_untracked(|o| o.contains(&fix_key));
+                if bad != listed {
+                    page.outside_invalid.update(|o| {
+                        if bad {
+                            o.insert(fix_key.clone());
+                        } else {
+                            o.remove(&fix_key);
+                        }
+                    });
+                }
+            }
+        });
+        on_cleanup(move || {
+            page.outside_invalid.try_update(|o| {
+                o.remove(&fix_key);
+            });
+        });
+        Effect::new(move |_| {
+            let t = amount.get();
+            if let Some(mb) = mb_of(&t) {
+                let k = keep.get_untracked();
+                if k.mode == KeepFreeMode::Always && k.mb != mb {
+                    set_keep(
+                        card_id.get_value(),
+                        KeepFree {
+                            mode: KeepFreeMode::Always,
+                            mb,
+                        },
+                    );
+                }
+            }
+        });
         let options = Signal::derive(|| {
             MODES
                 .iter()
@@ -200,7 +298,8 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
         });
         let suggest = c.suggest.clone();
         let label = card_label(&c);
-        let aria = format!("Amount kept free on {label}, in GiB");
+        let aria = format!("Amount kept free on {label}");
+        let mode_label = format!("Keep free on {label}");
         view! {
             <div class="set-blocks">
                 <div class="set-line">
@@ -209,48 +308,38 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                 </div>
                 <div class="set-line">
                     <span>"Keep free for other programs"</span>
-                    <crate::widgets::Select value=mode options=options/>
+                    <crate::widgets::Select value=mode options=options label=mode_label/>
                     {move || {
-                        (keep.get().mode == KeepFreeMode::Always)
+                        always.get()
                             .then(|| {
                                 view! {
-                                    <div class="spin">
-                                        <input
-                                            class="spin-field"
-                                            class:invalid=move || {
-                                                amount.get().is_some_and(|t| mb_of(&t).is_none())
-                                            }
-                                            inputmode="decimal"
-                                            spellcheck="false"
-                                            aria-label=aria.clone()
-                                            prop:value=move || {
-                                                amount.get().unwrap_or_else(|| gib_text(keep.get().mb))
-                                            }
-                                            on:input=move |ev| {
-                                                let t = event_target_value(&ev);
-                                                if let Some(mb) = mb_of(&t) {
-                                                    set_keep(
-                                                        card_id.get_value(),
-                                                        KeepFree { mode: KeepFreeMode::Always, mb },
-                                                    );
-                                                }
-                                                amount.set(Some(t));
-                                            }
-                                            on:change=move |_| amount.set(None)
-                                        />
-                                        <span class="spin-unit">"GiB"</span>
-                                    </div>
+                                    <crate::widgets::NumberField
+                                        value=amount
+                                        spin=GIB_SPIN
+                                        unit="GiB"
+                                        error=Signal::derive(move || amount_error.get())
+                                        label=aria.clone()
+                                    />
                                 }
                             })
                     }}
                     <button
                         class="btn"
                         disabled=move || none || busy.get()
-                        on:click=move |_| confirming.set(Some(Some(card_id.get_value())))
+                        on:click=move |_| ask(Some(card_id.get_value()))
                     >
                         "Forget…"
                     </button>
                 </div>
+                {move || {
+                    amount_error
+                        .get()
+                        .map(|e| {
+                            view! {
+                                <span class="prow-err" role="alert">{e}</span>
+                            }
+                        })
+                }}
                 {suggest
                     .map(|s| {
                         let mb = s.mb;
@@ -263,7 +352,6 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                                         keep.get() == KeepFree { mode: KeepFreeMode::Always, mb }
                                     }
                                     on:click=move |_| {
-                                        amount.set(None);
                                         set_keep(
                                             card_id.get_value(),
                                             KeepFree { mode: KeepFreeMode::Always, mb },
@@ -279,7 +367,7 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
         }
     };
     view! {
-        <div class="prow set-row stack" id=id hidden=move || hidden.get()>
+        <div class="prow set-row stack" id=id data-field=KEY hidden=move || hidden.get()>
             <div class="prow-text">
                 <span class="prow-title">"Each card"</span>
                 <span class="prow-sub">
@@ -289,50 +377,41 @@ pub(super) fn HeadroomCards(page: Page, id: String, hidden: Signal<bool>) -> imp
                 </span>
             </div>
             <div class="prow-end">
-                <Show
-                    when=move || confirming.get().is_some()
-                    fallback=move || {
-                        view! {
-                            <For
-                                each=cards
-                                key=|c| format!("{}|{}|{:?}", c.id, c.sentence, c.suggest)
-                                children=line
-                            />
-                            <button
-                                class="btn destructive"
-                                disabled=move || !any_readings() || busy.get()
-                                on:click=move |_| confirming.set(Some(None))
-                            >
-                                {move || match several() {
-                                    true => "Forget all readings…",
-                                    false => "Forget the readings…",
-                                }}
-                            </button>
-                        }
-                    }
+                <For
+                    each=cards
+                    key=|c| format!("{}|{}|{:?}", c.id, c.sentence, c.suggest)
+                    children=line
+                />
+                <button
+                    class="btn destructive"
+                    disabled=move || !any_readings()
+                    on:click=move |_| ask(None)
                 >
-                    <div class="set-confirm">
-                        <div class="notice warn">
-                            {move || confirming.get().map(|c| warning(&c)).unwrap_or_default()}
-                        </div>
-                        <div class="row set-confirm-acts">
-                            <button class="btn" on:click=move |_| confirming.set(None)>
-                                "Cancel"
-                            </button>
-                            <button
-                                class="btn destructive"
-                                disabled=move || busy.get()
-                                on:click=move |_| {
-                                    if let Some(card) = confirming.get_untracked() {
-                                        forget(card);
-                                    }
-                                }
-                            >
-                                "Forget"
-                            </button>
-                        </div>
-                    </div>
-                </Show>
+                    {move || match several() {
+                        true => "Forget all readings…",
+                        false => "Forget the readings…",
+                    }}
+                </button>
+                <crate::widgets::ConfirmDelete
+                    open=asking
+                    kind="readings"
+                    verb="Forget"
+                    name=Signal::derive(move || {
+                        match confirming.get() {
+                            Some(c) => cards()
+                                .iter()
+                                .find(|x| x.id.as_str() == c)
+                                .map(card_label)
+                                .unwrap_or_else(|| "this card".into()),
+                            None if several() => "every card".to_string(),
+                            None => cards().first().map(card_label).unwrap_or_else(|| "this card".into()),
+                        }
+                    })
+                    consequence=Signal::derive(move || warning(&confirming.get()))
+                    busy=busy
+                    error=failed
+                    on_confirm=Callback::new(move |()| forget(confirming.get_untracked()))
+                />
             </div>
         </div>
     }

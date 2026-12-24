@@ -23,8 +23,12 @@ pub fn cost_text(result: &Value, currency: &str) -> Option<String> {
         None => "unpriced".to_string(),
     };
     Some(format!(
-        "{calls} model call(s), {} tool call(s), {tokens_in} in / {tokens_out} out tokens · {cost}",
-        result["tool_calls"].as_u64().unwrap_or(0),
+        "{}, {}, {tokens_in} in / {tokens_out} out tokens · {cost}",
+        crate::fmt::count_of(calls as usize, "model calls"),
+        crate::fmt::count_of(
+            result["tool_calls"].as_u64().unwrap_or(0) as usize,
+            "tool calls"
+        ),
     ))
 }
 
@@ -571,9 +575,12 @@ pub(super) fn ReviewPane(ctx: RunCtx) -> impl IntoView {
         <Modal open=run.confirm_apply title="Apply this run">
             <p>
                 {move || format!(
-                    "This is the only step that writes. {} checked row(s) are handed to the \
-                     apply step, which runs with exactly the tools the manifest names.",
-                    checked.get(),
+                    "This is the only step that writes. {} handed to the apply step, \
+                     which runs with exactly the tools the manifest names.",
+                    match checked.get() {
+                        1 => "1 checked row is".to_string(),
+                        n => format!("{} checked rows are", crate::fmt::grouped(n as u64)),
+                    },
                 )}
             </p>
             {

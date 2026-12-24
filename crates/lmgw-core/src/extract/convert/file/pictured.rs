@@ -120,9 +120,9 @@ pub(super) async fn export(
     let Body::Pictured(_, found) = &mut r.body else {
         return;
     };
-    // An e-mail's attachments exported their own pictures as each was read
+    // A message's attachments exported their own pictures as each was read
     // (`file/more.rs`), so the message's are reserved already.
-    if pictures::needs_bytes(&plan.pictures) && r.format != Format::Email {
+    if pictures::needs_bytes(&plan.pictures) && !r.format.is_mail() {
         if r.format == Format::Pdf {
             let bin = poppler_tool(facts, PDFTOPPM);
             let cutter = super::super::reader::path(facts);
@@ -148,9 +148,9 @@ pub(super) async fn export(
         }
     }
     r.warnings.append(&mut found.warnings);
-    // An e-mail's attachments described their own pictures as each was
+    // A message's attachments described their own pictures as each was
     // read; their calls are in the message's stats already.
-    if let (Some(d), false) = (&plan.describe, r.format == Format::Email) {
+    if let (Some(d), false) = (&plan.describe, r.format.is_mail()) {
         let described = describe::run(d, found).await;
         r.model.absorb(described.calls, described.models);
         r.model.pictures_small = r

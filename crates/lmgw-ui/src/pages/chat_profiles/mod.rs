@@ -24,7 +24,7 @@ use lmgw_ui_kit::profiles::api;
 use serde_json::Value;
 
 use crate::scope::Latest;
-use crate::widgets::list_pane::{ListRefs, Nav};
+use crate::widgets::list_pane::{ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
 use crate::widgets::{use_toasts, Toasts};
 
@@ -36,7 +36,7 @@ mod list;
 const CONF: SplitConf = SplitConf {
     class: "profiles-split",
     width_key: "chat.profiles.list.width",
-    list_width: (240, 32, 360),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 440,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -103,6 +103,9 @@ struct Page {
     ready: RwSignal<bool>,
     /// The profile "New profile" was opened from, for its draft's Discard.
     before_new: StoredValue<Option<i64>>,
+    /// The list pane's keys, once it is drawn: a delete asks it where the
+    /// selection goes.
+    list_nav: StoredValue<Option<ListNav<String>>>,
 }
 
 impl Page {
@@ -175,12 +178,13 @@ impl Page {
                     let id = p.id;
                     let name = p.name.clone();
                     self.stored(p);
-                    self.toasts.ok(format!("Added '{name}'"));
+                    self.toasts
+                        .ok_for("Adding the built-in Concise", format!("Added '{name}'"));
                     if then_open {
                         self.nav.open(&Sel::Row(id).path(), LIST_KEYS, false);
                     }
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for("Adding the built-in Concise", e),
             }
         });
     }
@@ -201,6 +205,7 @@ pub fn ChatProfiles() -> impl IntoView {
         test_model: RwSignal::new(None),
         ready: RwSignal::new(thread.is_none()),
         before_new: StoredValue::new(None),
+        list_nav: StoredValue::new(None),
     };
     page.load();
     // The thread's model, for Test: read once; a thread that is gone just

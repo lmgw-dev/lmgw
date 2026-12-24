@@ -512,9 +512,15 @@ pub fn HfWizard(
                         let warn = match (plan.warnings.len(), aux) {
                             (0, _) => String::new(),
                             (n, false) => {
-                                format!(" · {n} planner warning(s): {}", plan.warnings.join("; "))
+                                format!(
+                                    " · {}: {}",
+                                    crate::fmt::count_of(n, "planner warnings"),
+                                    plan.warnings.join("; ")
+                                )
                             }
-                            (n, true) => format!(" · {n} planner warning(s), below"),
+                            (n, true) => {
+                                format!(" · {}, below", crate::fmt::count_of(n, "planner warnings"))
+                            }
                         };
                         let what = created_name(&plan, &tgt);
                         step.set(Step::Done {
@@ -537,10 +543,11 @@ pub fn HfWizard(
                 // (image-generation §7.2). "Add from recipe" on Models is the
                 // path that fills a row; this one just puts the file on disk.
                 step.set(Step::Done {
-                    summary: "image file downloaded into the image models dir — name it in an \
+                    summary:
+                        "image file downloaded into the image models directory — name it in an \
                               image model's files (Models → Local · image), or use Add from \
                               recipe for a whole pipeline"
-                        .into(),
+                            .into(),
                     edit_id: None,
                 });
             } else {
@@ -588,7 +595,7 @@ pub fn HfWizard(
                     );
                     if !mine.is_empty() && mine.iter().all(|d| d.status == "done") {
                         step.set(Step::Done {
-                            summary: "finalizing…".into(),
+                            summary: "finalising…".into(),
                             edit_id: None,
                         });
                         finish();
@@ -655,7 +662,7 @@ pub fn HfWizard(
                         poll();
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Downloading", e),
             }
         });
     };
@@ -1198,7 +1205,7 @@ fn FileRow(
                     .map(|status| {
                         if status == "done" {
                             view! {
-                                <span class="chip ok" title="Already downloaded into the models dir">
+                                <span class="chip ok" title="Already downloaded into the models directory">
                                     <span class="dot"></span>
                                     "on disk"
                                 </span>
@@ -1230,13 +1237,18 @@ fn FileRow(
                 }
                 mark.get()
                     .map(|m| {
+                        // The chip only where it says more than the signals.
+                        let sig = signals.get();
+                        let same = sig.as_ref().is_some_and(|c| marks::says_the_same(&m, c));
                         view! {
-                            {signals.get().map(|c| view! {
+                            {sig.map(|c| view! {
                                 <crate::widgets::fit_signals::FitSignals c=c compact=true/>
                             })}
-                            <span class=format!("chip {} wiz-mark", m.tone) title=m.tip>
-                                {m.text}
-                            </span>
+                            {(!same).then(|| view! {
+                                <span class=format!("chip {} wiz-mark", m.tone) title=m.tip>
+                                    {m.text}
+                                </span>
+                            })}
                         }
                             .into_any()
                     })

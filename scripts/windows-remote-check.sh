@@ -22,6 +22,16 @@
 # PowerShell 5.1, tar.exe and robocopy (both ship with Windows 10 and later), and Rust's MSVC toolchain on PATH.
 # crates/lmgw-ui/dist/ is gitignored (Trunk's bundle) but rust-embed needs the folder to exist,
 # so an index.html placeholder is seeded there when it is missing: a check never reads it.
+#
+# The command compiles through sccache, as GitLab's `windows-check` job does, so this check fails
+# where that job fails: sccache 0.17.0 to 0.19.0 broke web-sys there with os error 206 while this
+# check, without the wrapper, passed. The tree's ci/windows-sccache.ps1 fetches the release it pins
+# (SHA-256 checked) into the remote user's own tool dir, %LOCALAPPDATA%\lmgw-build-tools (not the
+# runner's D:\cargo-tools), and starts a server of its own: cache %LOCALAPPDATA%\lmgw-remote-check\sccache
+# (20 GiB at most, SCCACHE_CACHE_SIZE below), port 4227 (the CI jobs' server has the default 4226).
+# The server is stopped when the command ends, also when it failed. CARGO_INCREMENTAL stays on (CI
+# turns it off): sccache passes incremental workspace crates through uncached, and the dependencies,
+# web-sys among them, are never built incrementally, so the wrapper sees them as in CI.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -89,11 +99,28 @@ if (-not (Test-Path (Join-Path \$dist 'index.html'))) {
   Set-Content -Path (Join-Path \$dist 'index.html') -Value '<!-- placeholder: a check needs only the folder (scripts/windows-remote-check.sh) -->'
 }
 Set-Location \$dir
+# The CI jobs' wrapper, the release ci/windows-sccache.ps1 pins, with a tool dir, cache and server
+# port of this check's own (the header says why).
+\$env:LMGW_TOOLS_DIR = Join-Path \$env:LOCALAPPDATA 'lmgw-build-tools'
+\$env:SCCACHE_DIR = Join-Path \$env:LOCALAPPDATA 'lmgw-remote-check\sccache'
+\$env:SCCACHE_CACHE_SIZE = '20G'
+\$env:SCCACHE_SERVER_PORT = '4227'
+\$env:RUSTC_WRAPPER = Join-Path \$env:LMGW_TOOLS_DIR 'sccache\sccache.exe'
+& .\ci\windows-sccache.ps1
 \$cmd = @($cmd_list)
-Write-Output "==> \$(\$cmd -join ' ')  (in \$((Get-Location).Path))"
+Write-Output "==> \$(\$cmd -join ' ')  (in \$((Get-Location).Path), RUSTC_WRAPPER=\$env:RUSTC_WRAPPER)"
 \$ErrorActionPreference = 'Continue'
-if (\$cmd.Count -gt 1) { & \$cmd[0] \$cmd[1..(\$cmd.Count - 1)] } else { & \$cmd[0] }
-exit \$LASTEXITCODE
+\$rc = 1
+try {
+  if (\$cmd.Count -gt 1) { & \$cmd[0] \$cmd[1..(\$cmd.Count - 1)] } else { & \$cmd[0] }
+  # A command that is not found leaves LASTEXITCODE at the sccache start's 0; \$? says it failed.
+  \$ok = \$?
+  \$rc = \$LASTEXITCODE
+  if (-not \$ok -and \$rc -eq 0) { \$rc = 1 }
+} finally {
+  & \$env:RUSTC_WRAPPER --stop-server 2>&1 | Out-Null
+}
+exit \$rc
 EOF
 
 # Runs a PowerShell snippet on the remote through -EncodedCommand (base64 of UTF-16LE): no quoting

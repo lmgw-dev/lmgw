@@ -42,7 +42,7 @@ pub(crate) fn alias_for(state: &SharedState, asked: Option<&str>) -> Result<Stri
         .to_string();
     if set.is_empty() {
         return Err(format!(
-            "no transcription model: name a speech-to-text model (alias), or set one under {}",
+            "No transcription model: name a speech-to-text model (alias), or set one under {}",
             lmgw_api_types::settings_labels::CLIP_TRANSCRIPTS_AT
         ));
     }

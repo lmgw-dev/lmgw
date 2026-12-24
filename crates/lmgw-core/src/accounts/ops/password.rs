@@ -27,6 +27,7 @@ pub fn require_secure(t: Transport) -> Result<(), Refusal> {
     }
     Err(Refusal {
         status: axum::http::StatusCode::FORBIDDEN,
+        field: None,
         code: "login_insecure",
         message: "a password is only taken over https or from this machine itself: open the \
                   dashboard on its TLS listener (Settings → Network & access → TLS) or behind \
@@ -101,9 +102,15 @@ pub async fn password_set(
     let who = login.as_deref().unwrap_or(&account.login).to_string();
     Ok(dto::AccountDone {
         message: if Some(id) == me {
-            format!("your password is set; {ended} other session(s) of '{who}' ended")
+            format!(
+                "Your password is set, and {} of '{who}' ended",
+                crate::ops::counted(ended, "other session", "other sessions")
+            )
         } else {
-            format!("the password of '{who}' is set; its {ended} session(s) ended")
+            format!(
+                "The password of '{who}' is set, and its {} ended",
+                crate::ops::counted(ended, "session", "sessions")
+            )
         },
         sessions_ended: ended as u64,
     })
@@ -225,6 +232,7 @@ async fn check_current(
         // The reservation stays counted: a failure.
         return Err(Refusal {
             status: axum::http::StatusCode::UNAUTHORIZED,
+            field: None,
             code: "password_wrong",
             message: "the current password is wrong".into(),
         }

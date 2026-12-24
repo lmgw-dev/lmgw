@@ -496,7 +496,7 @@ fn notes(
             format!(
                 "a figure caption with no picture found beside it on {}: probably a drawing \
                  or chart made of lines and shapes, which poppler does not list; the layout \
-                 model (Settings › Documents › Layout model) finds those on the pages it reads; \
+                 model (Settings › Document conversion › Layout model) finds those on the pages it reads; \
                  the figure's text, if any, is in the text",
                 pages_said(&vector_pages)
             ),

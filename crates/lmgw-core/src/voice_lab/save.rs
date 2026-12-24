@@ -182,30 +182,41 @@ fn write(
         std::fs::remove_file(voices.join(f))
             .map_err(|e| LabFail::internal(format!("replacing {f}: {e}")))?;
     }
+    let c = round.candidates.iter().find(|c| c.index == candidate);
+    // The model that spoke this candidate: the round's, or the fallback a
+    // later candidate was handed to (`VoiceCandidate::spoken_by`).
+    let by = c.and_then(|c| c.spoken_by.as_ref());
+    let sent_text = match by {
+        Some(b) => b.sent_text.as_ref(),
+        None => round.sent_text.as_ref(),
+    };
     // One line per clip in the index: what the engine was sent.
-    let sent = round.sent_text.as_deref().unwrap_or(&round.text);
+    let sent = sent_text.map_or(round.text.as_str(), String::as_str);
     let transcript = sent.replace(['\n', '\r'], " ").trim().to_string();
     let mut texts = read_prompt_text(voices);
     texts.insert(voice.to_string(), transcript.clone());
     write_prompt_text(voices, &texts)
         .map_err(|e| LabFail::internal(format!("writing the transcript: {e}")))?;
-    let c = round.candidates.iter().find(|c| c.index == candidate);
     let p = VoiceProvenance {
         alias: round.alias.clone(),
-        answered_by: round.answered_by.clone(),
-        fallback_reason: round.fallback_reason.clone(),
-        upstream: round.upstream.clone(),
-        upstream_model: round.upstream_model.clone(),
-        row: round.row.clone(),
+        answered_by: by.map_or(&round.answered_by, |b| &b.answered_by).clone(),
+        fallback_reason: by
+            .map_or(&round.fallback_reason, |b| &b.fallback_reason)
+            .clone(),
+        upstream: by.map_or(&round.upstream, |b| &b.upstream).clone(),
+        upstream_model: by
+            .map_or(&round.upstream_model, |b| &b.upstream_model)
+            .clone(),
+        row: by.map_or(&round.row, |b| &b.row).clone(),
         description: round.description.clone(),
         voice: round.voice.clone(),
         seed: c.and_then(|c| c.seed),
         language: round.language.clone(),
         text: transcript,
-        asked_text: round.sent_text.as_ref().map(|_| round.text.clone()),
+        asked_text: sent_text.map(|_| round.text.clone()),
         generated_at: round.created_at.clone(),
         saved_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        licence: round.licence.clone(),
+        licence: by.map_or(&round.licence, |b| &b.licence).clone(),
         round: round.id.clone(),
         candidate,
         trim,

@@ -201,8 +201,8 @@ pub(super) fn AudioCard(lab: Lab, id: i64) -> impl IntoView {
                 } else {
                     "Nothing came back to save"
                 }),
-            MenuItem::new("Delete", move || lab.history.delete(id))
-                .danger()
+            MenuItem::new("Delete…", move || lab.history.ask_delete(id))
+                .destructive()
                 .disabled(flying)
                 .title(if flying {
                     "In flight: stop it, or delete it once its answer is in"
@@ -423,7 +423,7 @@ fn KeptRun(lab: Lab, run: LabRunView, form: AudioLabForm) -> impl IntoView {
                     Err(e) => Err(e.to_string()),
                 };
                 match got {
-                    Err(e) => fetch_error.set(format!("the kept answer did not load: {e}")),
+                    Err(e) => fetch_error.set(format!("Could not load the kept answer: {e}")),
                     Ok(bytes) if ty.starts_with("text/event-stream") => {
                         let text = String::from_utf8_lossy(&bytes);
                         keep(result::from_stream(&result::fold_sse(&text), pcm, &model));

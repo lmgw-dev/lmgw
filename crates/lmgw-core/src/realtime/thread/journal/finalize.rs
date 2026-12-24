@@ -8,7 +8,7 @@ use super::super::super::protocol::ServerEvent;
 use super::super::reply::{decide, Heard, Write};
 use super::{Done, Slot, Task};
 use crate::store::{MessageVoice, VoiceTiming, VIA_REALTIME};
-use crate::web::chat_voice::bound::{self, Guarded};
+use crate::web::chat_voice::bound::{self, Guarded, Unheard};
 use crate::web::chat_wire::{message_voice, timing_of};
 
 impl Task {
@@ -143,22 +143,28 @@ impl Task {
                         .skipped(done, first, "the turn's generation is not known")
                         .await;
                 };
-                match bound::delete_if(&self.state, tid, generation, id, &self.caller).await {
-                    Guarded::Written(written) => {
+                // Where it may not go alone, it is cut to what was heard of
+                // it: nothing, its whole text the unheard rest.
+                let unheard = done.original.trim().to_string();
+                let mut kept = done.voice.clone();
+                kept.unheard = Some(unheard.clone());
+                match bound::delete_if(&self.state, tid, generation, id, &kept, &self.caller).await
+                {
+                    Unheard::Deleted => {
                         done.gone = true;
-                        if written {
-                            tracing::info!(
-                                "{}: reply {id} was heard by nobody and ran no tools; deleted",
-                                self.label
-                            );
-                            self.event(reply_event(ChatReply {
-                                message_id: id,
-                                removed: true,
-                                ..Default::default()
-                            }));
-                        }
+                        tracing::info!(
+                            "{}: reply {id} was heard by nobody and ran no tools; deleted",
+                            self.label
+                        );
+                        self.event(reply_event(ChatReply {
+                            message_id: id,
+                            removed: true,
+                            ..Default::default()
+                        }));
                     }
-                    Guarded::Moved => self.skipped(done, first, "another turn started").await,
+                    Unheard::Cut => self.reply(id, "", Some(&unheard), &kept),
+                    Unheard::Gone => done.gone = true,
+                    Unheard::Moved => self.skipped(done, first, "another turn started").await,
                 }
             }
         }

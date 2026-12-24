@@ -293,12 +293,12 @@ pub(super) fn AliasScopeEditor(
         match scope_mode.get().as_str() {
             "allow" => "Only the models picked below",
             "deny" => "Every model but those picked below",
-            _ => "Every model alias the gateway serves",
+            _ => "Every model the gateway serves",
         }
         .to_string()
     });
     view! {
-        <ModeRow title="Model aliases" sub=sub mode=scope_mode disabled=disabled dirty=dirty/>
+        <ModeRow title="Models" sub=sub mode=scope_mode disabled=disabled dirty=dirty/>
         <Show when=move || scope_mode.get() != "all">
             <div class="prow stack block scope-pick">
             <div class="prow-block">
@@ -331,7 +331,7 @@ pub(super) fn AliasScopeEditor(
                     </span>
                 </Show>
             </div>
-            <ModelPicker value=add empty_label="Add a model…" allow_custom=true disabled=disabled/>
+            <ModelPicker value=add placeholder="Add a model…" allow_custom=true disabled=disabled/>
             <Advanced text=alias_adv placeholder="one glob per line — claude-*, qwen*" disabled=disabled/>
             </div>
             </div>

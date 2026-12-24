@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/chat-actions-setup.sh <owner token>, plus two more aliases on the same upstream: fake-novision and fake-vision, model_set with capabilities_override {capabilities:{task:chat,vision:false|true,input_modalities:[text] | [text,image]}} (vision is its own key, not derived from the modalities), and settings_set chat_pdf_mode=ask. Run: scripts/ui-drive.py scripts/drive/chat-attachments.json --token <token> --base http://127.0.0.1:8899. Needs pdftotext (poppler-utils). Wipes every chat thread of that instance first.'"
+  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir>, plus two more aliases on the same upstream: fake-novision and fake-vision, model_set with capabilities_override {capabilities:{task:chat,vision:false|true,input_modalities:[text] | [text,image]}} (vision is its own key, not derived from the modalities), and settings_set chat_pdf_mode=ask. Run: scripts/ui-drive.py scripts/drive/chat-attachments.json --token <token> --base http://127.0.0.1:8899. Needs pdftotext (poppler-utils). Wipes every chat thread of that instance first.'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();await j('/api/op/settings_set',{chat_pdf_mode:'ask'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});return 'wiped '+t.threads.length})()"
@@ -23,7 +23,7 @@
   "js": "__up('letter.pdf',__pdf,'application/pdf')"
  },
  {
-  "until": "[...document.querySelectorAll('.draft-chips .attach-chip')].some(c=>c.textContent.includes('2 pages')&&c.querySelector('.seg-mini'))",
+  "until": "[...document.querySelectorAll('.draft-chips .attach-chip')].some(c=>c.textContent.includes('2 pages')&&c.querySelector('.seg.sm'))",
   "label": "the PDF chip shows its pages and the Text | Pages switch",
   "timeout": 20
  },
@@ -32,7 +32,7 @@
   "label": "the PDF chip shows a token estimate"
  },
  {
-  "expect": "document.querySelectorAll('.seg-mini .seg-btn.on').length===0",
+  "expect": "document.querySelectorAll('.seg.sm .seg-btn[aria-pressed=true]').length===0",
   "label": "ask mode: neither Text nor Pages is selected"
  },
  {
@@ -47,11 +47,11 @@
   "shot": "attach-pdf-ask"
  },
  {
-  "click": ".seg-mini .seg-btn",
+  "click": ".seg.sm .seg-btn",
   "nth": 0
  },
  {
-  "until": "!!document.querySelector('.seg-mini .seg-btn.on')&&document.querySelector('.seg-mini .seg-btn.on').textContent==='Text'&&!document.querySelector('.attach-blocker')",
+  "until": "!!document.querySelector('.seg.sm .seg-btn[aria-pressed=true]')&&document.querySelector('.seg.sm .seg-btn[aria-pressed=true]').textContent==='Text'&&!document.querySelector('.attach-blocker')",
   "label": "Text selects and the blocker clears",
   "timeout": 10
  },
@@ -146,12 +146,12 @@
   "js": "__up('letter.pdf',__pdf,'application/pdf')"
  },
  {
-  "until": "[...document.querySelectorAll('.draft-chips .attach-chip')].some(c=>c.querySelector('.seg-mini'))",
+  "until": "[...document.querySelectorAll('.draft-chips .attach-chip')].some(c=>c.querySelector('.seg.sm'))",
   "label": "PDF chip on the non-vision alias",
   "timeout": 20
  },
  {
-  "click": ".seg-mini .seg-btn",
+  "click": ".seg.sm .seg-btn",
   "nth": 1
  },
  {
@@ -164,7 +164,7 @@
   "label": "Send disabled for Pages without vision"
  },
  {
-  "click": ".seg-mini .seg-btn",
+  "click": ".seg.sm .seg-btn",
   "nth": 0
  },
  {
@@ -173,7 +173,7 @@
   "timeout": 10
  },
  {
-  "click": ".seg-mini .seg-btn",
+  "click": ".seg.sm .seg-btn",
   "nth": 1
  },
  {

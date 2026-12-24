@@ -456,7 +456,9 @@ impl McpManager {
         if !server.enabled {
             return None;
         }
-        self.start_one(server).await;
+        // A server still connecting past its timeout_ms, or let go of
+        // meanwhile, is no session to follow over.
+        self.start_one(server).await.ok()?;
         ready(&*self.conns.read().await)
     }
 }

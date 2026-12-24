@@ -1,9 +1,9 @@
-//! New token… (device link design §5.2): re-pairing a device. On a row with a
+//! New key… (device link design §5.2): re-pairing a device. On a row with a
 //! working key it asks the two choices — keep the current key until the new
 //! one is used and confirmed (a move to a new phone, or a certificate
 //! renewed before it lapses), or end it now (a lost or stolen device) — and
 //! the second says what it closes before it does it. A row with no working
-//! key just gets its new token.
+//! key just gets its new pairing link.
 
 use leptos::task::spawn_local;
 use lmgw_api_types::device_link::DevicePairingState;
@@ -13,7 +13,7 @@ use serde_json::json;
 use super::logic;
 use super::qr_card::QrSession;
 use super::*;
-use crate::widgets::{use_toasts, Modal, ModalFooter};
+use crate::widgets::{use_toasts, Busy, Modal, ModalFooter};
 
 #[component]
 pub(super) fn TokenDialog(
@@ -58,15 +58,18 @@ pub(super) fn TokenDialog(
                 Ok(v) => {
                     session.set(Some(QrSession::from_answer(v, true)));
                     card_open.set(true);
-                    toasts.ok(format!("device '{}' has a new pairing link", bare(&r.name)));
+                    toasts.ok_for(
+                        "Making a new pairing link",
+                        format!("Device '{}' has a new pairing link", bare(&r.name)),
+                    );
                     refresh.update(|n| *n = n.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Making a new pairing link", e),
             }
         });
     };
     view! {
-        <Modal open=open title="New pairing token">
+        <Modal open=open title="New key">
             {move || {
                 target
                     .get()
@@ -83,15 +86,15 @@ pub(super) fn TokenDialog(
                                 "It was paired before TLS: its old key opens nothing, so there is no key to end. The new link pairs it again."
                             }
                             Some(DevicePairingState::Enrolled) => {
-                                "The key it enrolled was never confirmed; whatever enrols with the new token replaces it, and you confirm that one's code."
+                                "The key it enrolled was never confirmed; whatever enrols with the new link replaces it, and you confirm that one's code."
                             }
                             _ => {
-                                "The new link pairs it; its earlier token ends, and you confirm the code it shows."
+                                "The new link pairs it; its earlier link ends, and you confirm the code it shows."
                             }
                         };
                         view! {
                             <p>
-                                <b>{format!("A new pairing token for device '{name}'?")}</b>
+                                <b>{format!("A new key for device '{name}'?")}</b>
                             </p>
                             {if keyed {
                                 view! {
@@ -132,7 +135,7 @@ pub(super) fn TokenDialog(
                             }}
                             <Show when=ends>
                                 <p class="notice warn">
-                                    "Its Chat feed, voice sessions and tool link close now, and its requests are refused until the new token enrols."
+                                    "Its Chat feed, voice sessions and tool link close now, and its requests are refused until the new link enrols it."
                                 </p>
                             </Show>
                             {disabled.map(|d| view! { <p class="notice warn">{d}</p> })}
@@ -150,10 +153,11 @@ pub(super) fn TokenDialog(
                     class="btn"
                     class:danger=ends
                     class:primary=move || !ends()
-                    disabled=move || busy.get()
-                    on:click=make
+                    aria-disabled=Busy::new(busy).aria_disabled()
+                    aria-busy=Busy::new(busy).aria_busy()
+                    on:click=Busy::new(busy).press(make)
                 >
-                    {move || if ends() { "End its key and make the token" } else { "Make the token" }}
+                    {move || if ends() { "End its key and make the link" } else { "Make the link" }}
                 </button>
             </ModalFooter>
         </Modal>

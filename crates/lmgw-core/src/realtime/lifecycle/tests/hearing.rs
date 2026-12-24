@@ -64,7 +64,7 @@ pub(super) async fn bound() -> (
     let (responder_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let (asr_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let (score_tx, _) = tokio::sync::mpsc::unbounded_channel();
-    let speech = crate::realtime::session::speech::initial(&state)
+    let speech = crate::realtime::session::speech::initial(&state, None)
         .await
         .unwrap();
     let init = SessionInit {

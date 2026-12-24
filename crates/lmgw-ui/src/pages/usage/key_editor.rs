@@ -173,6 +173,8 @@ pub(super) struct PolicyForm {
     stored: RwSignal<Option<Stored>>,
     saving: RwSignal<bool>,
     error: RwSignal<Option<String>>,
+    /// The field a refusal names: the pill's message goes to its row.
+    error_field: RwSignal<Option<String>>,
     toasts: Toasts,
     /// Read the keys again after a save.
     reload: Callback<()>,
@@ -234,6 +236,7 @@ impl PolicyForm {
             stored: RwSignal::new(None),
             saving: RwSignal::new(false),
             error: RwSignal::new(None),
+            error_field: RwSignal::new(None),
         }
     }
 
@@ -370,6 +373,7 @@ impl PolicyForm {
             return;
         }
         self.error.set(None);
+        self.error_field.set(None);
         // What this save sends, taken as the body is: what the form is
         // measured against once it is stored. Typing while the save is out
         // stays a change.
@@ -451,18 +455,21 @@ impl PolicyForm {
             if self.saving.try_set(false).is_some() {
                 // A disposed signal hands the value back.
                 match res {
-                    Ok(v) => toasts.ok(v.message),
-                    Err(e) => toasts.err(e.to_string()),
+                    Ok(v) => toasts.ok_for("Saving the key", v.message),
+                    Err(e) => toasts.err_for("Saving the key", e),
                 }
                 return;
             }
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Saving the key", v.message);
                     self.mark_saved(sent);
                     self.reload.run(());
                 }
-                Err(e) => self.error.set(Some(e.to_string())),
+                Err(e) => {
+                    self.error_field.set(e.field().map(str::to_string));
+                    self.error.set(Some(e.to_string()));
+                }
             }
         });
     }
@@ -586,7 +593,7 @@ pub(super) fn PolicyGroups(
     });
     let limits_desc = move || {
         if inert.get() {
-            "A budget is enforced for it, and is the lever that stops an unattended ingest. Rate limits bind a credential it never presents, so they are greyed out."
+            "A budget is enforced for it, and is what stops an unattended ingest. Rate limits bind a credential it never presents, so they are greyed out."
         } else {
             "A rate limit answers 429 with a real Retry-After; a budget answers 403, because a monthly budget will not clear inside a retry window. Empty or 0 is none."
         }
@@ -620,6 +627,7 @@ pub(super) fn PolicyGroups(
                     value=form.expiry
                     placeholder="never"
                     mono=true
+                    field="expires_at"
                     disabled=Signal::derive(move || inert.get())
                     dirty=dirty(|f, s| f.expiry.with(|x| x.trim() != s.expiry.trim()))
                 />
@@ -635,6 +643,7 @@ pub(super) fn PolicyGroups(
                 title="Note"
                 value=form.note
                 placeholder="what it is for"
+                field="note"
                 dirty=dirty(|f, s| f.note.with(|n| n != &s.note))
             />
         </PrefGroup>
@@ -684,7 +693,7 @@ pub(super) fn PolicyGroups(
                                 format!("Sees {} of {of} tools on /mcp: {}.", seen.len(), seen.join(", "))
                             }
                         }}
-                        " The lmgw__* self-admin tools need an owner key and are never in reach of a client key. A caller with no key sees everything until Require API key is on."
+                        " The lmgw__* self-admin tools need an owner key and are never in reach of a client key. A caller with no key sees everything until Require a client key on /v1 is on."
                     </div>
                     <DeviceToolsEditor
                         state=form.device_tools
@@ -720,6 +729,7 @@ pub(super) fn PolicyGroups(
                         sub="One https URL a line, in the order the device tries them. The device learns a change at its next connection; a name or address new to the list goes into the server certificates."
                         value=form.urls
                         placeholder="https://…"
+                        field="urls"
                         dirty=dirty(|f, s| f.urls.with(|u| u.trim() != s.urls.trim()))
                     />
                     <EntryRow
@@ -728,6 +738,7 @@ pub(super) fn PolicyGroups(
                         value=form.hosts
                         placeholder="no grant"
                         mono=true
+                        field="hosts_label"
                         dirty=dirty(|f, s| f.hosts.with(|h| h.trim() != s.hosts.trim()))
                     />
                 </PrefGroup>
@@ -738,6 +749,7 @@ pub(super) fn PolicyGroups(
                     value=form.budget
                     placeholder="none"
                     mono=true
+                    field="budget_micro"
                     error=budget_err
                     dirty=dirty(|f, s| f.budget.with(|b| b.trim() != s.budget))
                 />
@@ -745,6 +757,7 @@ pub(super) fn PolicyGroups(
                     title="Budget period"
                     value=form.period
                     options=period_opts
+                    field="budget_period"
                     dirty=dirty(|f, s| f.period.with(|p| p != &s.period))
                 />
                 <EntryRow
@@ -753,6 +766,7 @@ pub(super) fn PolicyGroups(
                     value=form.rpm
                     placeholder="none"
                     mono=true
+                    field="rpm_limit"
                     error=rpm_err
                     disabled=Signal::derive(move || inert.get())
                     dirty=dirty(|f, s| f.rpm.with(|x| x.trim() != s.rpm))
@@ -762,6 +776,7 @@ pub(super) fn PolicyGroups(
                     value=form.tpm
                     placeholder="none"
                     mono=true
+                    field="tpm_limit"
                     error=tpm_err
                     disabled=Signal::derive(move || inert.get())
                     dirty=dirty(|f, s| f.tpm.with(|x| x.trim() != s.tpm))
@@ -771,6 +786,7 @@ pub(super) fn PolicyGroups(
                     value=form.conc
                     placeholder="none"
                     mono=true
+                    field="concurrency_limit"
                     error=conc_err
                     disabled=Signal::derive(move || inert.get())
                     dirty=dirty(|f, s| f.conc.with(|x| x.trim() != s.conc))
@@ -782,6 +798,7 @@ pub(super) fn PolicyGroups(
             invalid=Signal::derive(move || invalid.get())
             saving=form.saving
             error=form.error
+            error_field=Signal::derive(move || form.error_field.get())
             on_save=Callback::new(move |()| form.save())
             on_discard=Callback::new(move |()| form.discard(&hosted.get_untracked()))
         />

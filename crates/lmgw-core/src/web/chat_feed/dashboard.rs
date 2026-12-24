@@ -169,7 +169,10 @@ impl Changes {
                     | kind::FOLDER_CURRENT => {
                         folders.extend(r.folder_id);
                     }
-                    kind::MESSAGE_ADDED | kind::MESSAGE_UPDATED | kind::MESSAGE_DELETED => {
+                    kind::MESSAGE_ADDED
+                    | kind::MESSAGE_UPDATED
+                    | kind::MESSAGE_DELETED
+                    | kind::MESSAGE_LINE => {
                         messages.extend(r.thread_id);
                     }
                     // A device's or the gateway's admin level: what a

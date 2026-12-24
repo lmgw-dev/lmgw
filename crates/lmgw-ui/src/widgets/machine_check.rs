@@ -128,6 +128,10 @@ pub fn MachineCheck(
     };
     let set_up = Callback::new(move |hash: String| st.set_up(hash));
     let waits = Signal::derive(move || st.busy.get() || st.checking.get());
+    // While a check or a setup runs "Check again" keeps the focus it had.
+    let again_busy = crate::widgets::Busy::new(Signal::derive(move || {
+        st.checking.get() || st.busy.get() || slot.busy.get()
+    }));
 
     let head = move || {
         let failed = st.error.with(Option::is_some);
@@ -289,8 +293,9 @@ pub fn MachineCheck(
                 {head}
                 <button
                     class="btn sm"
-                    disabled=move || st.checking.get() || st.busy.get() || slot.busy.get()
-                    on:click=again
+                    aria-disabled=again_busy.aria_disabled()
+                    aria-busy=again_busy.aria_busy()
+                    on:click=again_busy.press(again)
                 >
                     "Check again"
                 </button>

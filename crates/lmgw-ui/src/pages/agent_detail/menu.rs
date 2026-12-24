@@ -1,20 +1,20 @@
 //! The agent's own acts, apart from any tab: the header's menu (Enable or
-//! Disable, the two exports, Duplicate, the agent's token, Reset to shipped,
+//! Disable, the two exports, Duplicate, the agent's key, Reset to shipped,
 //! Delete last) and the dialogs it opens. Delete is never next to a Save:
 //! it is the menu's last item and the Run tab's danger row.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use lmgw_api_types::{
-    AgentDeleted, AgentDetail, AgentDuplicated, AgentEnabled, AgentReset, AgentTokenIssued,
-    AgentTokenRead,
+    AgentDetail, AgentDuplicated, AgentEnabled, AgentReset, AgentTokenIssued, AgentTokenRead,
 };
 use serde_json::json;
 
 use super::*;
 use crate::pages::agents::AgentsCtx;
 use crate::pages::docs::download;
-use crate::widgets::{use_toasts, MenuItem, Modal, ModalFooter};
+use crate::widgets::Busy;
+use crate::widgets::{err_line, use_toasts, ConfirmDelete, MenuItem, Modal, ModalFooter};
 
 /// The dialogs the menu opens, and whether an op it started is out. Owned
 /// by the detail, so a re-read of the agent does not close a dialog.
@@ -55,10 +55,24 @@ impl AgentActs {
             busy.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for(
+                        if want {
+                            "Enabling the agent"
+                        } else {
+                            "Disabling the agent"
+                        },
+                        v.message,
+                    );
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for(
+                    if want {
+                        "Enabling the agent"
+                    } else {
+                        "Disabling the agent"
+                    },
+                    e,
+                ),
             }
         });
     }
@@ -88,13 +102,13 @@ pub(super) fn menu_items(d: &AgentDetail, acts: AgentActs, reload: Callback<()>)
             match res {
                 Ok(v) => {
                     let ok = if v.scope_note.is_empty() {
-                        "token copied".to_string()
+                        "Agent key copied".to_string()
                     } else {
-                        format!("Token copied. {}", v.scope_note)
+                        format!("Agent key copied. {}", v.scope_note)
                     };
                     crate::widgets::copy_secret(&v.token, toasts, ok);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Copying the agent key", e),
             }
         });
     };
@@ -113,10 +127,10 @@ pub(super) fn menu_items(d: &AgentDetail, acts: AgentActs, reload: Callback<()>)
             acts.busy.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Restoring the agent", v.message);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Restoring the agent", e),
             }
         });
     };
@@ -134,17 +148,17 @@ pub(super) fn menu_items(d: &AgentDetail, acts: AgentActs, reload: Callback<()>)
         MenuItem::new("Export manifest", move || {
             download(&export_href(&id.get_value(), false), &file)
         })
-        .title("the manifest only — never the token, the provenance or the dev_url"),
+        .title("The manifest only — never the key, the provenance or the dev server"),
         MenuItem::new("Export with config values", move || {
             download(&export_href(&id.get_value(), true), &with_config)
         })
-        .title("the manifest plus the non-secret config values; secrets never leave"),
+        .title("The manifest plus the non-secret config values; secrets never leave"),
         MenuItem::new("Duplicate…", move || acts.dup_open.set(true)),
-        MenuItem::new("Copy agent token", copy_token).title(format!(
-            "the agent's own bearer token, for a container or a dev process. {scope_note}"
+        MenuItem::new("Copy agent key", copy_token).title(format!(
+            "The key this agent calls lmgw with, for a container or a dev process. {scope_note}"
         )),
-        MenuItem::new("Rotate token…", move || acts.rotate_open.set(true))
-            .title("replace the token; the old one stops working at once"),
+        MenuItem::new("Rotate agent key…", move || acts.rotate_open.set(true))
+            .title("Replace the key; the old one stops working at once"),
     ];
     if d.resettable {
         // Any edit made to the manifest is gone after this, so it takes the
@@ -153,14 +167,14 @@ pub(super) fn menu_items(d: &AgentDetail, acts: AgentActs, reload: Callback<()>)
             MenuItem::new("Reset to shipped", reset)
                 .danger()
                 .disabled(acts.busy.get_untracked())
-                .title("put the shipped manifest back, keeping the config"),
+                .title("Put the shipped manifest back, keeping the config"),
         );
     }
     v.push(
         // Not armed like Reset: it opens a dialog that asks.
         MenuItem::new("Delete agent…", move || acts.del_open.set(true))
             .destructive()
-            .title("remove it from the catalog; its chat threads are kept"),
+            .title("Remove it from the catalog; its conversations are kept"),
     );
     v
 }
@@ -178,13 +192,12 @@ pub(super) fn AgentDialogs(
     let toasts = use_toasts();
     let page = use_context::<AgentsCtx>();
     let id = StoredValue::new(d.with_untracked(|d| d.id.clone()));
-    let resettable = move || d.with(|d| d.resettable);
     // What is holding the token right now, for the rotate confirm.
     let live_run = move || {
         d.with(|d| {
             d.live_job.as_ref().map(|j| {
                 format!(
-                    "Run #{} is in flight. It was handed the current token in its secrets.json \
+                    "Run #{} is in flight. It was handed the current key in its secrets.json \
                      and cannot be given the new one, so its next gateway call fails.",
                     j.job_id
                 )
@@ -195,7 +208,7 @@ pub(super) fn AgentDialogs(
         d.with(|d| {
             d.service.as_ref().filter(|s| s.running).map(|s| {
                 format!(
-                    "The app container {} is running and holding the current token. Rotating \
+                    "The app container {} is running and holding the current key. Rotating \
                      stops it; the next request to the App tab starts it again with the new one.",
                     s.container
                 )
@@ -219,37 +232,37 @@ pub(super) fn AgentDialogs(
             .await;
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Rotating the agent key", v.message);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Rotating the agent key", e),
             }
         });
     };
 
-    let delete = move || {
-        spawn_local(async move {
-            let res = crate::api::post::<AgentDeleted, _>(
-                "/api/op/agent_delete",
-                &json!({ "id": id.get_value() }),
-            )
-            .await;
+    // A failed delete is said in its dialog, which stays open.
+    let del_err = RwSignal::new(None::<String>);
+    let deleting = RwSignal::new(false);
+    let delete = Callback::new(move |()| {
+        let Some(p) = page else { return };
+        if deleting.get_untracked() {
+            return;
+        }
+        deleting.set(true);
+        p.delete(id.get_value(), move |res| {
+            deleting.try_set(false);
             match res {
-                Ok(deleted) => {
-                    toasts.ok(deleted.message);
-                    acts.del_open.set(false);
-                    // Its unsaved edits have no agent left to go to: back to
-                    // the list without asking about them.
-                    if let Some(p) = page {
-                        p.reload.run(());
-                        p.go_unasked("/agents", true);
-                    }
+                Ok(message) => {
+                    acts.del_open.try_set(false);
+                    toasts.ok_for("Deleting the agent", message);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    del_err.try_set(Some(err_line("Deleting the agent", e)));
+                }
             }
         });
-    };
-
+    });
+    let consequence = Signal::derive(move || d.with(delete_consequence));
     view! {
         <DuplicateModal open=acts.dup_open id=id.get_value()/>
 
@@ -257,9 +270,9 @@ pub(super) fn AgentDialogs(
         // (container-runtime §12): rotation has no grace window, and a live run
         // or a running app container is what will start failing the moment this
         // button is pressed.
-        <Modal open=acts.rotate_open title="Rotate this agent's token">
+        <Modal open=acts.rotate_open title="Rotate agent key">
             <p class="dim">
-                "There is one token per agent and rotating replaces it in one write — there is "
+                "There is one key per agent and rotating replaces it in one write — there is "
                 "no grace window. Anything holding the old one starts getting 401s at once."
             </p>
             {move || live_run().map(|t| view! { <p class="notice warn">{t}</p> })}
@@ -269,39 +282,61 @@ pub(super) fn AgentDialogs(
                     "Cancel"
                 </button>
                 <button class="btn destructive" on:click=rotate>
-                    "Rotate the token"
+                    "Rotate agent key"
                 </button>
             </ModalFooter>
         </Modal>
 
-        <Modal open=acts.del_open title="Delete this agent">
-            <p class="dim">
-                {format!(
-                    "'{}' is removed from the catalog. Its chat threads are kept and stay on the \
-                     Chat page — a conversation is yours, the agent is only the preset it was had \
-                     through.",
-                    id.get_value(),
-                )}
-            </p>
-            {move || resettable()
-                .then(|| {
-                    view! {
-                        <p class="dim mini-note">
-                            "This is one of the shipped agents. It stays deleted across restarts; "
-                            "\"Restore shipped agents\" in the list's add menu is the way back."
-                        </p>
-                    }
-                })}
-            <ModalFooter>
-                <button class="btn" on:click=move |_| acts.del_open.set(false)>
-                    "Cancel"
-                </button>
-                <button class="btn destructive" on:click=move |_| delete()>
-                    "Delete"
-                </button>
-            </ModalFooter>
-        </Modal>
+        <ConfirmDelete
+            open=acts.del_open
+            kind="agent"
+            name=Signal::derive(move || id.get_value())
+            consequence=consequence
+            busy=deleting
+            error=del_err
+            on_confirm=delete
+        />
     }
+}
+
+/// What the delete question says goes with the agent and what stays, as
+/// the gateway's delete does it: the agent's key (once one was minted), the
+/// `agent:<id>` server row its tools are on at /mcp, and its app container
+/// while one runs go; its conversations stay, unlinked, on the Chat page.
+pub(super) fn delete_consequence(d: &AgentDetail) -> String {
+    let mut with = Vec::new();
+    if d.token.has_value {
+        with.push("its agent key");
+    }
+    if d.service.as_ref().is_some_and(|s| s.provides_mcp.is_some()) {
+        with.push("the tools it offers on /mcp");
+    }
+    let mut s = if with.is_empty() {
+        "It is removed from the catalog.".to_string()
+    } else {
+        format!(
+            "It is removed from the catalog with {}.",
+            with.join(" and ")
+        )
+    };
+    if d.service.as_ref().is_some_and(|s| s.running || s.starting) {
+        s.push_str(" Its app container, running now, is stopped.");
+    }
+    match d.threads {
+        n if n <= 0 => {}
+        1 => s.push_str(" Its conversation stays on the Chat page."),
+        n => s.push_str(&format!(
+            " Its {} conversations stay on the Chat page.",
+            crate::fmt::grouped(n as u64)
+        )),
+    }
+    if d.resettable {
+        s.push_str(
+            " It is one of the shipped agents: it stays deleted across restarts, and \
+             \"Restore shipped agents\" in the list's add menu is the way back.",
+        );
+    }
+    s
 }
 
 #[component]
@@ -330,16 +365,19 @@ fn DuplicateModal(open: RwSignal<bool>, id: String) -> impl IntoView {
             match res {
                 Ok(v) => {
                     open.set(false);
-                    toasts.ok(v.message);
+                    toasts.ok_for("Duplicating the agent", v.message);
+                    // A page that is gone is not brought back.
                     if let Some(p) = page {
-                        p.reload.run(());
-                        p.go(&format!("/agents/{target}"), false);
+                        if p.reload.try_run(()).is_some() {
+                            p.go(&format!("/agents/{target}"), false);
+                        }
                     }
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(err_line("Duplicating the agent", e))),
             }
         });
     };
+    let id_field = crate::widgets::field_ctx::unique_id("agent-dup");
 
     view! {
         <Modal open=open title="Duplicate this agent">
@@ -348,8 +386,9 @@ fn DuplicateModal(open: RwSignal<bool>, id: String) -> impl IntoView {
                 "field, which a copy must not silently inherit."
             </p>
             <div class="field">
-                <label>"New id"</label>
+                <label for=id_field.clone()>"New id"</label>
                 <input
+                    id=id_field.clone()
                     class="input mono w-md"
                     prop:value=move || new_id.get()
                     on:input=move |ev| new_id.set(event_target_value(&ev))
@@ -360,7 +399,7 @@ fn DuplicateModal(open: RwSignal<bool>, id: String) -> impl IntoView {
                 <button class="btn" on:click=move |_| open.set(false)>
                     "Cancel"
                 </button>
-                <button class="btn suggested" disabled=move || busy.get() on:click=create>
+                <button class="btn suggested" aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy() on:click=Busy::new(busy).press(create)>
                     "Duplicate"
                 </button>
             </ModalFooter>

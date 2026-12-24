@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::fmt::fmt_bytes;
-use crate::widgets::list_pane::{ListRefs, Nav};
+use crate::widgets::list_pane::{ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
 use crate::widgets::{use_toasts, Dot, Ico, Icon, NavTab, PageFrame, PageMode, SubNav, Tone};
 
@@ -140,6 +140,9 @@ pub struct DocsState {
     /// The jobs running against the corpora, by corpus id: one pass over
     /// the jobs feed per tick, read by every row and view.
     pub jobs: Memo<BTreeMap<i64, JobRow>>,
+    /// The corpus list's keys and rows, once its pane is built: a delete
+    /// plans the row that is selected after it from them.
+    pub list: StoredValue<Option<ListNav<i64>>>,
 }
 
 impl DocsState {
@@ -203,9 +206,12 @@ pub fn start_job(path: String, body: Value, then: impl Fn() + 'static) {
     let toasts = use_toasts();
     spawn_local(async move {
         match crate::api::post::<DocsJobStarted, _>(path, &body).await {
-            Ok(r) if r.already_running => toasts.ok("a job is already running for this corpus"),
-            Ok(_) => toasts.ok("job queued"),
-            Err(e) => toasts.err(e.to_string()),
+            Ok(r) if r.already_running => toasts.ok_for(
+                "Starting the job",
+                "A job is already running for this corpus",
+            ),
+            Ok(_) => toasts.ok_for("Starting the job", "Job queued"),
+            Err(e) => toasts.err_for("Starting the job", e),
         }
         then();
     });
@@ -252,6 +258,7 @@ pub fn Docs() -> impl IntoView {
         export_open: RwSignal::new(false),
         import_open: RwSignal::new(false),
         jobs: corpus_jobs(),
+        list: StoredValue::new(None),
     };
     provide_context(state);
     let pending = use_docs_pending();
@@ -338,6 +345,9 @@ pub fn Docs() -> impl IntoView {
     // What the rerank stage calls and what the corpora cost resident, on
     // every tab.
     let sub = move || {
+        if !state.loaded.get() {
+            return crate::widgets::fig_or_dash(None::<String>);
+        }
         let resident = fmt_bytes(state.corpora.with(|cs| {
             cs.iter()
                 .map(|c| c.resident_bytes.max(0) as u64)
@@ -422,7 +432,7 @@ pub fn Docs() -> impl IntoView {
 const CONF: SplitConf = SplitConf {
     class: "docs-split",
     width_key: "docs.list.width",
-    list_width: (240, 30, 380),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 440,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -572,8 +582,8 @@ pub fn CorpusJobRow(id: i64) -> impl IntoView {
             match crate::api::post::<MessageAck, _>("/api/op/job_cancel", &json!({ "id": j.id }))
                 .await
             {
-                Ok(_) => toasts.ok("cancel requested"),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for("Cancelling the job", "Cancel requested"),
+                Err(e) => toasts.err_for("Cancelling the job", e),
             }
         });
     };

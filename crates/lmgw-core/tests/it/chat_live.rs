@@ -462,6 +462,15 @@ async fn a_stopped_platform_turn_is_unpriced_not_standard() {
         .expect("the stopped turn hung up on the upstream");
     let row = crate::stream_usage::row_after(&state, 0).await;
     assert_eq!(row.error_kind.as_deref(), Some("canceled"), "{row:?}");
+    // The page that stopped reading is what ended it, and the row says so.
+    assert_eq!(
+        row.error_msg.as_deref(),
+        Some(
+            "stopped because the page reading the reply stopped reading it (its Stop, a reload \
+             or the page closing) before the upstream answered (the request had gone out)"
+        ),
+        "{row:?}"
+    );
     assert_eq!((row.prompt_tokens, row.cost_micro), (None, None), "{row:?}");
     assert!(
         row.price_note.as_deref().is_some_and(|n| n.starts_with(

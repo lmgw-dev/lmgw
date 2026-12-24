@@ -38,6 +38,9 @@ if [ -z "${LMGW_DATA_DIR:-}" ]; then
 fi
 echo "LMGW_DATA_DIR=$LMGW_DATA_DIR"
 export LMGW_DEV=1
+# No container image download it begins by itself (lmgw-core state/auto_pull.rs): it shares
+# production's image store and network. An explicit Pull on the Engines page still runs.
+export LMGW_AUTO_PULL=off
 
 # lmgw's document reader (crates/lmgw-doc-reader): the gateway starts it as a child for web
 # pages, e-books, e-mail, old Excel files and pictures, and looks for it one directory above

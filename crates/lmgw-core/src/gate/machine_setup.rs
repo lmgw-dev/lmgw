@@ -96,10 +96,7 @@ pub(super) async fn hand_on(
     let chain = f.headers.chain().clone();
     let mut tried = chain.clone();
     tried.leave(f.alias, key.clone());
-    let walk = Walk {
-        check: f.check,
-        origin: f.origin,
-    };
+    let walk = Walk::new(f.check, f.origin);
     match chain::fall_back(state, walk, chain, (f.alias, key), next, reason).await {
         Next::Opened(opened) => {
             tracing::info!(

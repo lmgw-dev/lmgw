@@ -624,7 +624,7 @@ pub(crate) async fn register_mcp(state: &SharedState, prefix: &str, url: &str) {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 pub(crate) async fn patch_settings(base: &Gw, tid: i64, body: Value) {

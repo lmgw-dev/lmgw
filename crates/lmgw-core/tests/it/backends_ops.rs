@@ -238,7 +238,7 @@ async fn a_build_is_created_listed_read_updated_duplicated_and_deleted() {
     let list = op_ok(&gw, "builds", json!({})).await;
     assert_eq!(list["builds"].as_array().unwrap().len(), 1);
     let err = op_err(&gw, "build_get", json!({"id": copy_id})).await;
-    assert_eq!(err, format!("no build with id {copy_id}"));
+    assert_eq!(err, format!("No build with id {copy_id}"));
 }
 
 #[tokio::test]
@@ -271,9 +271,9 @@ async fn a_refused_definition_names_the_field() {
     );
 
     let err = op_err(&gw, "build_set", json!({"action": "update", "id": 1})).await;
-    assert!(err.starts_with("update needs spec"), "{err}");
+    assert!(err.starts_with("An update needs spec"), "{err}");
     let err = op_err(&gw, "build_set", json!({"action": "rename"})).await;
-    assert!(err.starts_with("invalid arguments"), "{err}");
+    assert!(err.starts_with("Invalid arguments"), "{err}");
 }
 
 /// `cpus` is `--cpuset-cpus`, which a rootless podman without the `cpuset`

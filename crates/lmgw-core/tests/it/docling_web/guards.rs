@@ -1,5 +1,5 @@
 //! The security review round's cases (WP5b): a request without a key is
-//! refused for web sources whatever "Require gateway API keys on /v1" says
+//! refused for web sources whatever "Require a client key on /v1" says
 //! (also with a cross-site `Origin`), while its uploads keep working; the
 //! options are judged before anything is downloaded; `max_body_mb` at 0 and
 //! too many headers are named; a refused redirect is a refusal in the

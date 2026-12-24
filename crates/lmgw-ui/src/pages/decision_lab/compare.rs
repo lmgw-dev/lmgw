@@ -66,7 +66,7 @@ pub(super) fn CompareCard(lab: Lab) -> impl IntoView {
     };
     view! {
         <section class="pref-group lab-card dl-compare">
-            <h3 class="lab-h3">"Compare and perturb"</h3>
+            <h2 class="lab-h3">"Compare and perturb"</h2>
             <div class="boxed lab-box">
                 <div class="dl-also">
                     <span class="lab-label">"Also ask on"</span>
@@ -90,7 +90,7 @@ pub(super) fn CompareCard(lab: Lab) -> impl IntoView {
                         }
                     </For>
                     <span class="dl-add-model">
-                        <ModelPicker value=add entries=list status=status empty_label="Add model"/>
+                        <ModelPicker value=add entries=list status=status placeholder="Add model"/>
                     </span>
                 </div>
                 <div class="dl-perturb">

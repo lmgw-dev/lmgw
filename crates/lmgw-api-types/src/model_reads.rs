@@ -228,6 +228,20 @@ pub struct VramEstimate {
     pub kv_cache_bytes_at_full_ctx_f16: Option<u64>,
     /// The same at q8_0.
     pub kv_cache_bytes_at_full_ctx_q8_0: Option<u64>,
+    /// The bytes of the file llama.cpp keeps in host memory whatever
+    /// `--n-gpu-layers` says, so never on the card: the input embeddings
+    /// (`token_embd.weight` beside an untied output head) and the per-layer
+    /// table, over every part of a split file. Left out of `weights_bytes`.
+    /// 0 for a file whose row keeps nothing there, and for an aux file,
+    /// whose estimate counts the whole file.
+    pub host_kept_bytes: u64,
+    /// Of `host_kept_bytes`, the per-layer table's (`per_layer_token_embd.
+    /// weight`: Qwen4's n-gram table, Gemma 4 E-models' per-layer
+    /// embeddings), where llama.cpp's `--lazy-mode` decides whether it stays
+    /// resident or is read from disk; null when the file has none, and for
+    /// an aux file even where it has one (its estimate counts the whole
+    /// file, as for `host_kept_bytes`).
+    pub per_layer_table_bytes: Option<u64>,
     /// What the figures leave out.
     pub note: String,
 }

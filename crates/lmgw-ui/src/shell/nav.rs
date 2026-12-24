@@ -66,11 +66,19 @@ pub(super) fn NavItem(
                 .map(|n| {
                     view! {
                         <Show when=move || { n.get() > 0 }>
+                            // Read as "4 updates": the arrow is a mark for the
+                            // eye, the number's kind is in the name.
                             <span
                                 class="nav-badge news"
+                                role="img"
+                                aria-label=move || match n.get() {
+                                    1 => "1 update".to_string(),
+                                    n => format!("{n} updates"),
+                                }
                                 title=move || news_title.map(|t| t.get()).unwrap_or_default()
                             >
-                                {move || format!("\u{2191}{}", n.get())}
+                                <span aria-hidden="true">"\u{2191}"</span>
+                                {move || n.get()}
                             </span>
                         </Show>
                     }
@@ -257,7 +265,7 @@ pub(super) fn NavBranch(branch: Branch) -> impl IntoView {
         if prev == Some(true) && !now && refocus.get_value() {
             refocus.set_value(false);
             request_animation_frame(move || {
-                if let Some(a) = anchor.get_untracked() {
+                if let Some(a) = anchor.try_get_untracked().flatten() {
                     focus(&a);
                 }
             });

@@ -127,7 +127,7 @@ async fn the_response_ops_answer_a_message() {
 
     let live = op(&gw, "responses_gc", json!({})).await;
     let none = common::round_trips::<dto::MessageAck>("responses_gc, empty", &live);
-    assert_eq!(live, json!({"ok": true, "message": "nothing to evict"}));
+    assert_eq!(live, json!({"ok": true, "message": "Nothing to evict"}));
     assert!(none.ok);
 
     // Three conversations; the store keeps two by the rules, the oldest goes.
@@ -140,25 +140,25 @@ async fn the_response_ops_answer_a_message() {
     .await;
     let live = op(&gw, "responses_gc", json!({"scope": "rules"})).await;
     let evicted = common::round_trips::<dto::MessageAck>("responses_gc, rules", &live);
-    assert_eq!(evicted.message, "evicted 1 response(s)");
+    assert_eq!(evicted.message, "Evicted 1 stored response");
     assert_eq!(keys(&live), ["message", "ok"]);
 
     let live = op(&gw, "response_chain_delete", json!({"chain_id": "old1"})).await;
     let deleted = common::round_trips::<dto::MessageAck>("response_chain_delete", &live);
-    assert_eq!(deleted.message, "deleted 1 response(s)");
+    assert_eq!(deleted.message, "Deleted 1 stored response");
     assert_eq!(keys(&live), ["message", "ok"]);
     // A chain that is not there is nothing deleted, not a refusal.
     let live = op(&gw, "response_chain_delete", json!({"chain_id": "old1"})).await;
-    assert_eq!(live["message"], "deleted 0 response(s)", "{live}");
+    assert_eq!(live["message"], "Deleted 0 stored responses", "{live}");
 
     let live = op(&gw, "responses_gc", json!({"scope": "all"})).await;
     let cleared = common::round_trips::<dto::MessageAck>("responses_gc, all", &live);
-    assert_eq!(cleared.message, "cleared 1 stored response(s)");
+    assert_eq!(cleared.message, "Cleared 1 stored response");
     assert_eq!(store::count_responses(&state.db).await.unwrap(), (0, 0));
 
     assert_eq!(
         refused(&gw, "response_chain_delete", json!({})).await,
-        "pass chain_id"
+        "Pass chain_id"
     );
 }
 
@@ -206,12 +206,15 @@ async fn an_upstream_test_answers_that_it_connected() {
     let id = upstream(&state, "refusing", down.uri()).await;
     assert_eq!(
         refused(&gw, "upstream_test", json!({"id": id})).await,
-        "connection test failed — 401 Unauthorized: no key"
+        "The connection test failed: 401 Unauthorized: no key"
     );
-    assert_eq!(refused(&gw, "upstream_test", json!({})).await, "pass id");
+    assert_eq!(
+        refused(&gw, "upstream_test", json!({})).await,
+        "An id is needed"
+    );
     assert_eq!(
         refused(&gw, "upstream_test", json!({"id": 999})).await,
-        "no upstream with id 999"
+        "No upstream with id 999"
     );
 }
 
@@ -231,7 +234,7 @@ async fn an_upstream_or_alias_save_names_the_row() {
     let made = common::round_trips::<dto::RowSaved>("upstream_set_full, create", &live);
     assert_eq!(keys(&live), ["id", "message", "ok"]);
     assert!(made.ok && made.id > 0);
-    assert_eq!(made.message, "upstream 'cloud' created");
+    assert_eq!(made.message, "Upstream 'cloud' created");
 
     let live = op(
         &gw,
@@ -242,7 +245,7 @@ async fn an_upstream_or_alias_save_names_the_row() {
     let again = common::round_trips::<dto::RowSaved>("upstream_set_full, update", &live);
     assert_eq!(
         (again.id, again.message.as_str()),
-        (made.id, "upstream 'cloud' updated")
+        (made.id, "Upstream 'cloud' updated")
     );
 
     // What the save settled is said after the sentence.
@@ -255,12 +258,12 @@ async fn an_upstream_or_alias_save_names_the_row() {
     let local = common::round_trips::<dto::RowSaved>("upstream_set_full, settled", &live);
     assert_eq!(
         local.message,
-        "upstream 'local' created (kind set to llama_server, the only kind protocol llama_cpp \
+        "Upstream 'local' created (kind set to llama_server, the only kind protocol llama_cpp \
          goes with)"
     );
     assert_eq!(
         refused(&gw, "upstream_set_full", json!({"action": "update"})).await,
-        "pass id"
+        "An id is needed"
     );
 
     let live = op(
@@ -272,7 +275,7 @@ async fn an_upstream_or_alias_save_names_the_row() {
     .await;
     let alias = common::round_trips::<dto::RowSaved>("alias_set, create", &live);
     assert_eq!(keys(&live), ["id", "message", "ok"]);
-    assert_eq!(alias.message, "alias 'fast' created");
+    assert_eq!(alias.message, "Alias 'fast' created");
 
     let live = op(
         &gw,
@@ -283,11 +286,11 @@ async fn an_upstream_or_alias_save_names_the_row() {
     let again = common::round_trips::<dto::RowSaved>("alias_set, update", &live);
     assert_eq!(
         (again.id, again.message.as_str()),
-        (alias.id, "alias 'fast' updated")
+        (alias.id, "Alias 'fast' updated")
     );
     assert_eq!(
         refused(&gw, "alias_set", json!({"action": "update", "id": 999})).await,
-        "no alias with id 999"
+        "No alias with id 999"
     );
 }
 
@@ -349,7 +352,7 @@ async fn model_visibility_answers_how_many_it_named() {
 
     assert_eq!(
         refused(&gw, "model_visibility", call("hide", json!({}))).await,
-        "pass model_id or model_ids"
+        "Pass model_id or model_ids"
     );
     assert_eq!(
         refused(
@@ -358,7 +361,7 @@ async fn model_visibility_answers_how_many_it_named() {
             call("nope", json!({"model_id": "a"}))
         )
         .await,
-        "unknown action 'nope' (hide, unhide)"
+        "Unknown action 'nope' (hide, unhide)"
     );
 }
 

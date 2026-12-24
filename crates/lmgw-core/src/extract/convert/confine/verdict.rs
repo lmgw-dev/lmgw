@@ -1,6 +1,6 @@
 //! Whether poppler, tesseract, pandoc and ffmpeg run confined as they are
 //! installed here (performance round review S5): each is run once under the
-//! rules its conversions get, at its probe (at start, on Settings › Documents' "Check
+//! rules its conversions get, at its probe (at start, on Settings › Document conversion' "Check
 //! again", after it changed), and a tool that fails only when confined is
 //! found then, not by a conversion. Such a tool runs with its limits alone
 //! from then on (as where Landlock is missing), and the page says so with
@@ -236,7 +236,7 @@ pub(super) async fn run(
 }
 
 /// Whether the reader can confine here, as its probe said ([`Confinement`]
-/// on Settings › Documents).
+/// on Settings › Document conversion).
 pub fn confinement(facts: &ToolFacts) -> Confinement {
     match super::super::reader::path(facts) {
         None => Confinement {

@@ -251,15 +251,44 @@ impl KbForm {
         sig.with(|t| Self::int_of(t, label).err())
     }
 
-    /// How many fields do not parse. Tracked.
+    /// The name is empty (its row is `required`: the kit says "Needed" at
+    /// it and counts it for a save pill). Tracked.
+    pub fn name_missing(&self) -> bool {
+        self.name.with(|n| n.trim().is_empty())
+    }
+
+    /// Why the base has no embedding model yet, or `None`. Tracked.
+    pub fn embed_error(&self) -> Option<String> {
+        self.embed
+            .with(|e| e.trim().is_empty())
+            .then(|| "Pick an embedding model".to_string())
+    }
+
+    /// What is still missing before the base can be saved, by its rows'
+    /// titles ("Name", "Embedding model"). Tracked.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.name_missing() {
+            out.push("Name");
+        }
+        if self.embed_error().is_some() {
+            out.push("Embedding model");
+        }
+        out
+    }
+
+    /// How many fields are missing or do not parse, the required name
+    /// left out (the kit counts it where a save pill or a dialog waits for
+    /// it). Tracked.
     pub fn invalid(&self) -> usize {
-        [
-            Self::int_error(self.chunk_tokens, "Chunk size"),
-            Self::int_error(self.chunk_overlap, "Chunk overlap"),
-        ]
-        .iter()
-        .filter(|e| e.is_some())
-        .count()
+        usize::from(self.embed_error().is_some())
+            + [
+                Self::int_error(self.chunk_tokens, "Chunk size"),
+                Self::int_error(self.chunk_overlap, "Chunk overlap"),
+            ]
+            .iter()
+            .filter(|e| e.is_some())
+            .count()
     }
 
     /// The request body. Every field is sent, so a create and an edit read
@@ -293,6 +322,10 @@ pub fn KbFields(
     #[prop(optional, into)]
     limit: Option<Signal<(Option<u64>, String)>>,
     #[prop(optional, into)] dirty: Option<Signal<KbDirty>>,
+    /// A missing name or embedding model is said once this is true (a new
+    /// base's Create was pressed); without it, at once (an existing base).
+    #[prop(optional, into)]
+    tried: Option<Signal<bool>>,
 ) -> impl IntoView {
     let catalog = use_model_catalog();
     let ctx_of = move || {
@@ -323,7 +356,14 @@ pub fn KbFields(
     };
     view! {
         <PrefGroup title="Knowledge base">
-            <EntryRow title="Name" value=form.name placeholder="Taxes" dirty=d(|d| d.name)/>
+            <EntryRow
+                title="Name"
+                value=form.name
+                placeholder="Taxes"
+                dirty=d(|d| d.name)
+                field="name"
+                required=true
+            />
             <EntryRow
                 title="Description"
                 sub="Models read it to pick a base"
@@ -341,21 +381,35 @@ pub fn KbFields(
         </PrefGroup>
         <PrefGroup title="Models">
             <StackRow title="Embedding model" sub="Pinned when the base is made: its identity is probed" dirty=d(|d| d.embed) class="kb-picker">
-                <ModelPicker value=form.embed tasks=&["embedding"] recent_key="knowledge.embed"/>
+                <ModelPicker
+                    value=form.embed
+                    tasks=&["embedding"]
+                    recent_key="knowledge.embed"
+                    label="Embedding model"
+                />
+                {move || {
+                    tried
+                        .is_none_or(|t| t.get())
+                        .then(|| form.embed_error())
+                        .flatten()
+                        .map(|e| view! { <p class="field-err" role="alert">{e}</p> })
+                }}
             </StackRow>
             <StackRow title="Reranker" sub="Optional" dirty=d(|d| d.rerank) class="kb-picker">
                 <ModelPicker
                     value=form.rerank
+                    label="Reranker"
                     tasks=&["rerank"]
-                    empty_label="none — ranked by keyword + vector fusion"
+                    empty_label="No reranker: keyword and vector ranking"
                     recent_key="knowledge.rerank"
                 />
             </StackRow>
             <StackRow title="Vision model" sub="Optional: reads PDF pages that have no text" dirty=d(|d| d.vision) class="kb-picker">
                 <ModelPicker
                     value=form.vision
+                    label="Vision model"
                     tasks=&["chat"]
-                    empty_label="none — PDF pages without text are skipped and counted"
+                    empty_label="No vision model: pages without text are skipped and counted"
                     disallow=(Callback::new(cannot_see), "does not take images")
                     recent_key="knowledge.vision"
                 />

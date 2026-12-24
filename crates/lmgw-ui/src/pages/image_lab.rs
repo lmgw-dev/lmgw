@@ -42,7 +42,9 @@ use lmgw_api_types::ImageCapabilities;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::lab_frame::{Check, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt};
+use super::lab_frame::{
+    on_reconnect, Check, FactsMenu, LabFrame, LabView, TaskGroup, TaskMenu, TaskOpt,
+};
 use super::lab_history::{ExportMenu, HistoryList, LabHistory};
 use super::lab_presets::PresetsMenu;
 use super::lab_rows::{FilePick, PromptField};
@@ -50,8 +52,8 @@ use crate::catalog::CatalogEntry;
 use crate::scope::Scope;
 use crate::widgets::model_picker::ListStatus;
 use crate::widgets::{
-    ActionRow, ComboRow, EntryRow, Explain, Ico, Icon, InfoRow, ModelPicker, PrefGroup, Select,
-    StackRow,
+    ActionRow, ComboRow, EntryRow, Explain, Ico, Icon, InfoRow, LoadError, ModelPicker, PrefGroup,
+    Select, StackRow,
 };
 
 /// A kept generation's or edit's card.
@@ -75,41 +77,20 @@ type ModelsResp = ImageLabModels;
 // Fetch helpers
 //
 // The `/image-lab/api/*` plane answers failures with the *gateway's* envelope
-// (`{"error": {"message", "type", "code"}}`), not the admin plane's
-// `{code, message}` — so `crate::api` would swallow the message.
+// (`{"error": {"message", "type", "code"}}`), and with the admin plane's
+// `{code, message}` where the shared middleware refuses (the session): the
+// kit's `checked` reads each of them as its message, and a
+// `401 session_required` raises the sign-in.
 // ---------------------------------------------------------------------------
 
-/// The message and code out of an error body, falling back to the raw text and
-/// finally the status line.
-fn error_parts(text: &str, status: u16) -> (String, String) {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        let code = v["error"]["code"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_default();
-        if let Some(m) = v["error"]["message"].as_str().filter(|s| !s.is_empty()) {
-            return (m.to_string(), code);
-        }
-        if let Some(m) = v["error"].as_str().filter(|s| !s.is_empty()) {
-            return (m.to_string(), code);
-        }
-    }
-    if text.trim().is_empty() {
-        (format!("HTTP {status}"), String::new())
-    } else {
-        (text.to_string(), String::new())
-    }
-}
-
 async fn lab_get<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    let resp = Request::get(url).send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if (200..300).contains(&status) {
-        serde_json::from_str(&text).map_err(|e| format!("bad response body: {e}"))
-    } else {
-        Err(error_parts(&text, status).0)
-    }
+    let resp = Request::get(url)
+        .send()
+        .await
+        .map_err(super::lab_rows::unanswered)?;
+    let resp = crate::api::checked(resp).await.map_err(|e| e.to_string())?;
+    let text = resp.text().await.map_err(super::lab_rows::unanswered)?;
+    serde_json::from_str(&text).map_err(|e| format!("bad response body: {e}"))
 }
 
 fn now_hms() -> String {
@@ -343,22 +324,22 @@ impl Lab {
     fn check(&self) -> Check {
         if self.models.with(Vec::is_empty) {
             return Check::Needs(match self.list.get() {
-                ListStatus::Loading => "loading the models that draw…".into(),
-                _ => "no model here can draw".into(),
+                ListStatus::Loading => "Loading the models that draw…".into(),
+                _ => "No model here can draw".into(),
             });
         }
         let spec = self.spec();
         if spec.model.trim().is_empty() {
-            return Check::Needs("pick a model".into());
+            return Check::Needs("A model is needed".into());
         }
         if spec.prompt.trim().is_empty() {
-            return Check::Needs("a prompt is required".into());
+            return Check::Needs("A prompt is needed".into());
         }
         if let Err(e) = spec.generation_body() {
             return Check::Invalid(e);
         }
         if self.editing.get() && self.form.image_name.with(String::is_empty) {
-            return Check::Needs("pick an image to edit".into());
+            return Check::Needs("An image to edit is needed".into());
         }
         let local = self.model().is_some_and(|m| m.local);
         let mut line = self.endpoint().to_string();
@@ -494,6 +475,7 @@ pub fn ImageLab() -> impl IntoView {
         });
     };
     load_models();
+    on_reconnect(load_models);
 
     // Model change → adopt the defaults its row already carries. One-way (the
     // picker never writes the alias back), so no notify-on-equal ping-pong.
@@ -553,11 +535,11 @@ pub fn ImageLab() -> impl IntoView {
         // The same refusals the action bar shows, before a container is
         // started for a request that cannot be made.
         let refusal = if spec.model.trim().is_empty() {
-            Some("pick a model first".to_string())
+            Some("A model is needed".to_string())
         } else if let Err(e) = spec.generation_body() {
             Some(e)
         } else if editing && image.0.is_none() && image.1.is_none() {
-            Some("pick an image to edit".to_string())
+            Some("An image to edit is needed".to_string())
         } else {
             None
         };
@@ -588,7 +570,7 @@ pub fn ImageLab() -> impl IntoView {
                     load_models();
                 }
                 Err(e) if kept::is_abort(&e) => {}
-                Err(e) => lab.toasts.err(e),
+                Err(e) => lab.toasts.err_for("Keeping the ask", e),
             }
             lab.history.refresh_usage();
             lab.live.set(None);
@@ -670,6 +652,53 @@ pub fn ImageLab() -> impl IntoView {
             .with(|v| v.iter().map(|m| m.name.clone()).collect::<Vec<_>>())
     });
     let card = Callback::new(move |id: i64| view! { <ImageCard lab=lab id=id/> }.into_any());
+    // The pills the header bar shows (folded into its Facts popover in a
+    // narrow pane): the model's modes and its container's state.
+    let modes_badge = move || {
+        lab.model().map(|m| {
+            // The modes in the words of the model's editor ("Images").
+            let modes = m.modes.clone().filter(|v| !v.is_empty()).map(|v| {
+                v.iter()
+                    .map(|m| crate::labels::image_mode_label(m))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            });
+            modes.map(|s| {
+                view! { <span class="type-badge" title="What the model makes">{s}</span> }
+            })
+        })
+    };
+    let state_pill = move || {
+        // A start waiting for its download (machine-check
+        // design §5): no container yet, so that is its state.
+        if downloading.get() {
+            return view! {
+                <crate::gpu_download::DlChip dl=Signal::derive(move || {
+                    download.get().unwrap_or_default()
+                })/>
+            }
+            .into_any();
+        }
+        let (cls, label) = match lab.state().as_deref() {
+            Some("ready") => ("chip ok", "container ready"),
+            Some("starting") => ("chip info", "starting…"),
+            Some("stopping") => ("chip info", "stopping…"),
+            Some(_) => ("chip off", "stopped"),
+            // A cloud alias has no container of ours.
+            None if lab.model().map(|m| m.local) == Some(false) => ("chip off", "remote"),
+            None => ("chip off", "not loaded"),
+        };
+        view! {
+                            <span
+                                class=cls
+                                title="The first render of a stopped pipeline starts its own container and uploads the weights, so it pays a cold start"
+                            >
+                                <i class="dot"></i>
+                                {label}
+                            </span>
+                        }
+                        .into_any()
+    };
     let preset_now =
         Callback::new(move |()| LabPresetBody::ImagePrompt(Box::new(untrack(|| lab.spec()))));
     let preset_load = Callback::new(move |b: LabPresetBody| {
@@ -678,6 +707,13 @@ pub fn ImageLab() -> impl IntoView {
         }
     });
 
+    // A typed prompt or a picked picture: "Sign in again" keeps the page.
+    crate::session::use_unsaved_input(Signal::derive(move || {
+        let f = lab.form;
+        [f.prompt, f.negative_prompt, f.image_name, f.mask_name]
+            .iter()
+            .any(|s| s.with(|t| !t.trim().is_empty()))
+    }));
     view! {
         <LabFrame
             title="Image lab"
@@ -697,54 +733,21 @@ pub fn ImageLab() -> impl IntoView {
                         groups=routes
                         on_pick=Callback::new(move |t: String| lab.editing.set(t == "edit"))
                     />
-                    {move || {
-                        lab.model()
-                            .map(|m| {
-                                let modes = m
-                                    .modes
-                                    .clone()
-                                    .filter(|v| !v.is_empty())
-                                    .map(|v| v.join(" · "));
-                                modes.map(|s| view! { <span class="type-badge">{s}</span> })
-                            })
-                    }}
+                    <span class="lab-fold">{modes_badge}</span>
                 }
             }
             actions=move || {
                 view! {
-                    {move || {
-                        // A start waiting for its download (machine-check
-                        // design §5): no container yet, so that is its state.
-                        if downloading.get() {
-                            return view! {
-                                <crate::gpu_download::DlChip dl=Signal::derive(move || {
-                                    download.get().unwrap_or_default()
-                                })/>
-                            }
-                            .into_any();
-                        }
-                        let (cls, label) = match lab.state().as_deref() {
-                            Some("ready") => ("chip ok", "container ready"),
-                            Some("starting") => ("chip info", "starting…"),
-                            Some("stopping") => ("chip info", "stopping…"),
-                            Some(_) => ("chip off", "stopped"),
-                            // A cloud alias has no container of ours.
-                            None if lab.model().map(|m| m.local) == Some(false) => {
-                                ("chip off", "remote")
-                            }
-                            None => ("chip off", "not loaded"),
-                        };
-                        view! {
-                            <span
-                                class=cls
-                                title="The first render of a stopped pipeline starts its own container and uploads the weights, so it pays a cold start"
-                            >
-                                <i class="dot"></i>
-                                {label}
-                            </span>
-                        }
-                        .into_any()
-                    }}
+                    <span class="lab-fold">{state_pill}</span>
+                    <FactsMenu
+                        n=Signal::derive(move || {
+                            usize::from(lab.model().is_some_and(|m| m.modes.as_ref().is_some_and(|v| !v.is_empty()))) + 1
+                        })
+                        tone=Signal::derive(|| "")
+                        btn_class="lab-facts-btn"
+                        title="The picked model's facts and its state"
+                        pills=move || view! { {modes_badge} {state_pill} }
+                    />
                     <PresetsMenu
                         lab=LabKind::Image
                         kind=LabPresetKind::ImagePrompt
@@ -811,6 +814,10 @@ pub fn ImageLab() -> impl IntoView {
                 }
             }
             results_n=Signal::derive(move || lab.history.total.get() as usize)
+            also_shown=Signal::derive(move || {
+                lab.pending.with(Option::is_some) || lab.stray.with(Option::is_some)
+            })
+            results_read=lab.history.read()
             check=check
             run_label=Signal::derive(move || {
                 if lab.editing.get() { "Edit image" } else { "Generate" }.to_string()
@@ -819,6 +826,7 @@ pub fn ImageLab() -> impl IntoView {
             on_run=Callback::new(move |()| run())
             on_stop=Callback::new(move |()| stop())
             on_clear=Callback::new(move |()| lab.history.clear())
+            clear=lab.history.clearing
             view=lab.view
             kept=Signal::derive(move || lab.history.usage.get())
             results_tools=move || view! { <ExportMenu history=lab.history models=filter_models/> }
@@ -836,13 +844,11 @@ fn Notices(lab: Lab, on_retry: impl Fn() + Copy + Send + Sync + 'static) -> impl
         {move || match lab.list.get() {
             ListStatus::Failed(e) => {
                 view! {
-                    <div class="notice err">
-                        {format!("The image model list did not load: {e}")}
-                        " "
-                        <button class="btn ghost sm" on:click=move |_| on_retry()>
-                            "Retry"
-                        </button>
-                    </div>
+                    <LoadError
+                        what="the image model list"
+                        error=Signal::derive(move || Some(e.clone()))
+                        retry=Callback::new(move |()| on_retry())
+                    />
                 }
                     .into_any()
             }
@@ -941,14 +947,15 @@ fn SizeCard(lab: Lab) -> impl IntoView {
     let desc = move || {
         match limits() {
         Some(l) if l.max_width.is_some() => format!(
-            "This pipeline accepts {}–{} × {}–{} px and up to {} image(s) per request — its own numbers, read from its capabilities.",
+            "This pipeline accepts {}–{} × {}–{} px and up to {} per request — its own numbers, read from its capabilities.",
             l.min_width.unwrap_or_default(),
             l.max_width.unwrap_or_default(),
             l.min_height.unwrap_or_default(),
             l.max_height.unwrap_or_default(),
-            l.max_batch_count
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "?".into()),
+            l.max_batch_count.map_or_else(
+                || "? images".to_string(),
+                |v| crate::fmt::count_of(usize::try_from(v).unwrap_or_default(), "images"),
+            ),
         ),
         _ => "Empty means the server's own default. No bounds are known until this model has run once and reported its capabilities — an out-of-range value comes back as the server's own refusal.".to_string(),
     }
@@ -1405,19 +1412,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_bodies_render_their_message_and_code() {
-        assert_eq!(
-            error_parts(
-                r#"{"error": {"message": "model not served", "code": "unsupported"}}"#,
-                400
-            ),
-            ("model not served".to_string(), "unsupported".to_string())
+    fn every_shape_the_lab_plane_answers_reads_as_its_message() {
+        let e = crate::api::parse_error_body(
+            400,
+            r#"{"error": {"message": "model not served", "code": "unsupported"}}"#,
         );
         assert_eq!(
-            error_parts(r#"{"error": "prompt required"}"#, 400).0,
+            (e.message.as_str(), e.code.as_str()),
+            ("model not served", "unsupported")
+        );
+        let msg = |status, body| crate::api::parse_error_body(status, body).message;
+        assert_eq!(
+            msg(400, r#"{"error": "prompt required"}"#),
             "prompt required"
         );
-        assert_eq!(error_parts("", 503).0, "HTTP 503");
+        assert_eq!(
+            msg(
+                500,
+                r#"{"code": "internal", "message": "database is locked"}"#
+            ),
+            "database is locked"
+        );
+        assert_eq!(msg(503, ""), "HTTP 503");
     }
 
     /// A row's own flags are the form's defaults; anything else stays empty,

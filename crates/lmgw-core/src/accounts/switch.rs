@@ -98,6 +98,7 @@ pub async fn switch(
     if state.deployment().is_container() {
         return Err(Refusal {
             status: axum::http::StatusCode::CONFLICT,
+            field: None,
             code: "accounts_always_on",
             message: "accounts are always on in the server image; there is no switch here".into(),
         });

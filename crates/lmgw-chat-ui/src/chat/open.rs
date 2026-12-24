@@ -1,6 +1,7 @@
 //! Opening a thread (review CF-8): a row's click, a search hit, the cold
 //! load's deep link and its Retry, New chat, Keep, the fall-through after a
-//! delete, and the rescued draft's made chat (`chat_sync::gone`). What
+//! delete (to the conversation the list names, or none), and the rescued
+//! draft's made chat (`chat_sync::gone`). What
 //! decides whether an open lands is here and in [`order`]; the page shows
 //! what landed ([`Landed`]).
 //!
@@ -20,6 +21,8 @@
 //!   one the transcript does not hold is dropped with a note.
 
 mod order;
+
+use std::cell::Cell;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -46,6 +49,37 @@ fn seed_thread(param: Option<i64>, threads: &[ChatThread]) -> Option<i64> {
     param.or_else(|| threads.first().map(|t| t.id))
 }
 
+/// What a cold load without a deep link opens: the last stored conversation
+/// opened (`last`), else the first one. The last one may be off the active
+/// list (archived): it is tried, and the first one is the fallback.
+fn seed_last(last: Option<i64>, threads: &[ChatThread]) -> (Option<i64>, Option<i64>) {
+    let first = threads.first().map(|t| t.id);
+    match last {
+        Some(l) if threads.iter().any(|t| t.id == l) => (Some(l), None),
+        Some(l) => (Some(l), first),
+        None => (first, None),
+    }
+}
+
+thread_local! {
+    /// The next open that lands hands the keys to the composer: a New chat,
+    /// a kept temporary chat, Enter on a row of the list (`list_keys`). A
+    /// click on a row keeps the focus in the list.
+    static TO_COMPOSER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The conversation that opens next takes the keyboard in its composer
+/// (Enter on a row of the list).
+pub(crate) fn composer_on_open() {
+    TO_COMPOSER.with(|c| c.set(true));
+}
+
+/// Whether the open that landed takes the keyboard in its composer; asked
+/// once.
+fn take_composer() -> bool {
+    TO_COMPOSER.with(|c| c.replace(false))
+}
+
 /// What a failure's toast adds when it put the rescued draft's new chat
 /// back.
 fn waits_again(back: bool) -> &'static str {
@@ -66,6 +100,8 @@ pub(crate) struct Landed {
     /// The rescued draft's open: the composer's chips and knowledge picks
     /// stay.
     pub keep_draft: bool,
+    /// What a New chat or a Keep made ([`Opener::follow`]).
+    pub made: bool,
 }
 
 /// What the page hands the opener. `Copy`.
@@ -89,6 +125,8 @@ pub(crate) struct OpenEnv {
     pub http: lmgw_ui_kit::http::Http,
     /// The host's address, kept on the open thread.
     pub place: crate::host::Place,
+    /// The new conversations not stored yet (`pending`).
+    pub pending: super::pending::Pending,
     /// Show what an open read: the page's signals.
     pub show: Callback<Landed>,
     /// Read the thread list again.
@@ -103,6 +141,11 @@ pub(crate) struct Opener {
     /// The rescued draft's open of its made chat landing
     /// (`chat_sync::rescued_open`), set once the send it ends in exists.
     rescued: StoredValue<Option<Callback<(u64, Opened)>>>,
+    /// The cold load said what shows: its list read answered with nothing
+    /// to open, or an open answered (or either failed).
+    settled: RwSignal<bool>,
+    /// A cold load is out: its list read, or the open it started.
+    cold: StoredValue<bool>,
 }
 
 /// What an open is for.
@@ -115,6 +158,11 @@ enum Why {
     Reveal,
     /// The chat a rescued draft's Send made, by the Send's ticket.
     Rescued(u64),
+    /// What the owner's New chat or Keep made.
+    Made,
+    /// The last conversation opened, on a cold load: when it is gone, the
+    /// fallback opens without a word.
+    Last(Option<i64>),
 }
 
 impl Opener {
@@ -123,7 +171,15 @@ impl Opener {
             env,
             opens: StoredValue::new(Opens::default()),
             rescued: StoredValue::new(None),
+            settled: RwSignal::new(false),
+            cold: StoredValue::new(false),
         }
+    }
+
+    /// Whether the cold load has said what shows (tracked): until then the
+    /// page claims nothing about an open conversation.
+    pub(crate) fn settled(self) -> Signal<bool> {
+        self.settled.into()
     }
 
     /// Where the rescued draft's open of its made chat lands.
@@ -194,7 +250,9 @@ impl Opener {
             .try_with_value(|o| o.follows(since))
             .unwrap_or(false);
         if goes {
-            self.open_with(id, Why::Show);
+            // What the owner made opens to be written in.
+            composer_on_open();
+            self.open_with(id, Why::Made);
         }
         goes
     }
@@ -204,7 +262,7 @@ impl Opener {
         let landed = self.rescued;
         let rescued = match why {
             Why::Rescued(t) => Some(t),
-            Why::Show | Why::Reveal => None,
+            Why::Show | Why::Reveal | Why::Made | Why::Last(_) => None,
         };
         let tell = move |o: Opened| {
             if let (Some(t), Some(cb)) = (rescued, landed.get_value()) {
@@ -214,7 +272,7 @@ impl Opener {
         // A reveal is the open's that set it: any other drops it as it
         // starts, so a reveal whose open was dropped does not wait for the
         // next one to land (review CF-5).
-        if why != Why::Reveal && env.focus.with_untracked(Option::is_some) {
+        if !matches!(why, Why::Reveal | Why::Last(_)) && env.focus.with_untracked(Option::is_some) {
             env.focus.set(None);
         }
         // Already open: a no-op rather than a re-fetch that would overwrite
@@ -225,6 +283,9 @@ impl Opener {
         // still out is dropped: this one is the newest.
         if self.open_id() == Some(id) {
             self.opens.try_update_value(Opens::stay);
+            if take_composer() {
+                request_animation_frame(super::focus_composer);
+            }
             tell(Opened::Superseded);
             return;
         }
@@ -251,6 +312,9 @@ impl Opener {
                 return;
             }
             let o = Opened::of(&got);
+            self.settled.try_set(true);
+            self.cold.try_set_value(false);
+            let to_composer = take_composer();
             match got {
                 Ok(detail) => {
                     env.show.run(Landed {
@@ -258,12 +322,24 @@ impl Opener {
                         detail,
                         left,
                         keep_draft: rescued.is_some(),
+                        made: why == Why::Made,
                     });
+                    if to_composer {
+                        request_animation_frame(super::focus_composer);
+                    }
                     self.settle_focus();
                     if env.focus.get_untracked().is_none() {
                         scroll_down(true);
                     }
                     tell(o);
+                }
+                Err(_) if matches!(why, Why::Last(_)) => {
+                    // The last conversation opened is gone: the first one
+                    // opens instead, or none.
+                    match why {
+                        Why::Last(Some(first)) => self.open_with(first, Why::Reveal),
+                        _ => env.place.show_thread(None),
+                    }
                 }
                 Err(e) => {
                     // A reveal aimed at this thread has nowhere to land; left
@@ -275,7 +351,10 @@ impl Opener {
                         // The newest open failed: nothing else shows, so a
                         // rescued draft's new chat it left waits again.
                         let back = chat_sync::restore_new_chat(env.rescue);
-                        env.toasts.err(format!("{e}{}", waits_again(back)));
+                        env.toasts.err_for(
+                            "Opening the conversation",
+                            format!("{e}{}", waits_again(back)),
+                        );
                     }
                 }
             }
@@ -293,7 +372,8 @@ impl Opener {
                 .with_untracked(|v| v.iter().any(|m| m.db_id.get_untracked() == Some(mid)));
             if !has {
                 env.focus.set(None);
-                env.toasts.warn("that message no longer exists");
+                env.toasts
+                    .warn_for("Opening the message", "That message no longer exists");
             }
         }
     }
@@ -324,13 +404,18 @@ impl Opener {
     fn first_load(self) {
         let since = self.now();
         let env = self.env;
+        self.cold.set_value(true);
         env.scope.spawn(async move {
             let Some((ticket, got)) = env.list.fetch().await else {
+                self.cold.try_set_value(false);
                 return;
             };
             match got {
                 Ok(r) => {
-                    let open = seed_thread(env.seed, &r.threads);
+                    let (open, fallback) = match env.seed {
+                        Some(_) => (seed_thread(env.seed, &r.threads), None),
+                        None => seed_last(super::pending::last_open(), &r.threads),
+                    };
                     // A newer read landed meanwhile: it is the list.
                     if env.list.latest.is(ticket) {
                         env.list.take(r);
@@ -341,14 +426,22 @@ impl Opener {
                         .try_with_value(|o| o.falls_through(since))
                         .unwrap_or(false)
                     {
+                        self.cold.try_set_value(false);
                         return;
                     }
                     match open {
+                        Some(id) if env.seed.is_none() => self.open_with(id, Why::Last(fallback)),
                         Some(id) => self.open_with(id, Why::Reveal),
-                        None => env.place.show_thread(None),
+                        None => {
+                            self.settled.try_set(true);
+                            self.cold.try_set_value(false);
+                            env.place.show_thread(None);
+                        }
                     }
                 }
                 Err(e) => {
+                    self.settled.try_set(true);
+                    self.cold.try_set_value(false);
                     if env.list.latest.is(ticket) {
                         env.list.state.set(Some(Err(e.to_string())));
                     }
@@ -360,6 +453,16 @@ impl Opener {
     /// The page mounts: the cold load.
     pub(crate) fn mount(self) {
         self.first_load();
+    }
+
+    /// The list read again after the cold load failed (the live updates
+    /// came back after lmgw was away): the cold load runs again, unless one
+    /// is out or a thread shows already.
+    pub(crate) fn list_back(self) {
+        let holds = self.env.rescue.with_untracked(Rescue::holds_page);
+        if self.open_id().is_none() && !holds && !self.cold.get_value() {
+            self.first_load();
+        }
     }
 
     /// Retry: the first read again while nothing is open, else a re-read. A
@@ -376,12 +479,14 @@ impl Opener {
 
     /// New chat on the picker's model, opened once made unless the owner chose
     /// something else meanwhile. `kind` is "chat" | "admin", or "temporary" for a
-    /// chat that is never saved.
+    /// chat that is never saved. A "chat" is a temporary chat marked pending:
+    /// stored with its first message (`pending`).
     pub(crate) fn new_thread(self, kind: &'static str) {
         let env = self.env;
         let since = self.starting();
         let alias = env.model_sel.get_untracked();
-        let body = if kind == "temporary" {
+        let pending = kind == "chat";
+        let body = if kind == "temporary" || pending {
             json!({ "model_alias": alias, "kind": "chat", "temporary": true })
         } else {
             json!({ "model_alias": alias, "kind": kind })
@@ -390,6 +495,9 @@ impl Opener {
             match post_thread(env.http, "/chat/api/threads", &body).await {
                 Ok(t) => {
                     let id = t.id;
+                    if pending {
+                        env.pending.mark(id);
+                    }
                     // The page was left before the answer: nothing will show
                     // the chat, and a temporary one would never be discarded.
                     if !env.scope.alive() {
@@ -409,18 +517,19 @@ impl Opener {
                 }
                 Err(e) => {
                     let back = self.failed(since);
-                    env.toasts.err(format!("{e}{back}"));
+                    env.toasts
+                        .err_for("Starting a new conversation", format!("{e}{back}"));
                 }
             }
         });
     }
 
-    /// The open thread `id` is gone, deleted here or elsewhere (`since`: as
-    /// the delete started, [`Self::now`]): the next one opens (the old app's
-    /// rule), and with none left the URL goes back to bare /chat. Not over
-    /// an open started since, or one still out (review CF-4): that one is
-    /// where the page goes.
-    pub(crate) fn fall_through(self, id: i64, since: Since) {
+    /// The open thread `id` was deleted here (`since`: as the delete
+    /// started, [`Self::now`]): `next` opens, the conversation the list
+    /// put in its place; with none the page shows that none is open and
+    /// the URL goes back to bare /chat. Not over an open started since, or
+    /// one still out (review CF-4): that one is where the page goes.
+    pub(crate) fn fall_through(self, id: i64, since: Since, next: Option<i64>) {
         let env = self.env;
         if self.open_id() != Some(id) {
             return;
@@ -432,16 +541,24 @@ impl Opener {
             .opens
             .try_with_value(|o| o.falls_through(since))
             .unwrap_or(false);
-        let next = env
-            .threads
-            .with_untracked(|v| v.iter().map(|t| t.id).find(|t| *t != id));
-        match next.filter(|_| falls) {
+        match next.filter(|n| falls && *n != id) {
             Some(n) => self.open_with(n, Why::Show),
             None => {
+                self.settled.try_set(true);
                 env.stats.set(None);
                 env.place.show_thread(None);
             }
         }
+    }
+
+    /// The open thread `id` was deleted elsewhere: the first other one
+    /// listed opens (the old app's rule), as [`Self::fall_through`].
+    pub(crate) fn fall_through_first(self, id: i64, since: Since) {
+        let next = self
+            .env
+            .threads
+            .with_untracked(|v| v.iter().map(|t| t.id).find(|t| *t != id));
+        self.fall_through(id, since, next);
     }
 }
 
@@ -469,6 +586,17 @@ mod tests {
         // thread (finding #7).
         let list = vec![thread(7), thread(3)];
         assert_eq!(seed_thread(Some(99), &list), Some(99));
+    }
+
+    #[test]
+    fn the_last_conversation_opened_opens_again_else_the_first() {
+        let list = vec![thread(7), thread(3)];
+        assert_eq!(seed_last(Some(3), &list), (Some(3), None));
+        // Off the active list (archived, or gone): tried, the first after.
+        assert_eq!(seed_last(Some(99), &list), (Some(99), Some(7)));
+        assert_eq!(seed_last(None, &list), (Some(7), None));
+        assert_eq!(seed_last(Some(99), &[]), (Some(99), None));
+        assert_eq!(seed_last(None, &[]), (None, None));
     }
 
     #[test]

@@ -9,9 +9,7 @@ use leptos::prelude::*;
 use super::cues::cue_chips;
 use super::spoken::{MsgVoice, VoiceTiming};
 use crate::chat::md_to_html;
-
-const ICON_MIC: &str = "M8 1.8a2.2 2.2 0 0 1 2.2 2.2v4a2.2 2.2 0 0 1-4.4 0V4A2.2 2.2 0 0 1 8 1.8z M3.8 7.6a4.2 4.2 0 0 0 8.4 0 M8 11.8v2.4";
-const ICON_SPEAKER: &str = "M2.5 6.2h2.4L8.3 3.4v9.2L4.9 9.8H2.5z M10.6 5.6a3.4 3.4 0 0 1 0 4.8";
+use lmgw_ui_kit::widgets::{Ico, Icon};
 
 /// A message's rendered text, its cues as chips when it is a reply spoken
 /// in voice mode (`role` says which: §9.7.5).
@@ -45,7 +43,7 @@ pub(crate) fn MicBadge(voice: RwSignal<Option<MsgVoice>>) -> impl IntoView {
             view! {
                 {note}
                 <span class="voice-badge" title=v.mic_title() data-mic-badge=v.via.clone()>
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_MIC></path></svg>
+                    <Icon ico=Ico::Mic class="sm"/>
                     {label}
                 </span>
             }
@@ -94,7 +92,7 @@ pub(crate) fn SpokenReply(voice: RwSignal<Option<MsgVoice>>) -> impl IntoView {
                                 <span class="voice-note" data-voice-note="">{n}</span>
                             })}
                             <span class="voice-badge" title=title data-speaker-badge="">
-                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_SPEAKER></path></svg>
+                                <Icon ico=Ico::Speaker class="sm"/>
                                 "spoken"
                             </span>
                             {timing.map(|t| {

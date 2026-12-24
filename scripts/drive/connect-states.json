@@ -1,0 +1,65 @@
+[
+ {
+  "js": "'Upstreams, MCP servers and Keys while their reads are slow or fail: a deep link to an upstream or a server says it once (its id as the title, one loading line), a failed read shows the list error with Retry, a good Retry hands the focus to the loaded form (not <body>), and the transfers on Apps & devices do the same. Reads only. Run: scripts/ui-drive.py scripts/drive/connect-states.json --dsf 1.25 --init-script scripts/drive/states-fake.js --token-file <dir>.token --base http://<addr> --var UP=<an upstream id> --var MCP=<an MCP server id>'"
+ },
+ {"nav": "/usage/prices"},
+ {"js": "window.__sf({rules:[{m:'/api/upstreams$', a:'hang'}]}), true"},
+ {"nav": "/upstreams/@UP@"},
+ {
+  "until": "document.querySelector('.mdetail-pane .detail-hero h2')?.textContent === 'Upstream @UP@' && document.querySelectorAll('.mdetail-pane .detail-flow .loading').length === 1",
+  "timeout": 6,
+  "label": "a deep link while the list is read: its id as the title and one loading line"
+ },
+ {
+  "expect": "!document.querySelector('.mdetail-pane .mdetail-empty') && ![...document.querySelectorAll('.mdetail-pane *')].some(e => e.children.length === 0 && /^Loading upstream/.test(e.textContent)) && !document.querySelector('.mdetail-head .actions [aria-label^=\"More actions\"]')",
+  "label": "no second loading line, no empty menu"
+ },
+ {"shot": "upstream-loading"},
+ {"nav": "/usage/prices"},
+ {"js": "window.__sf({rules:[{m:'/api/upstreams$', a:'500'}]}), true"},
+ {"nav": "/upstreams/@UP@"},
+ {
+  "until": "document.querySelector('.mdetail-pane .load-error .btn')",
+  "timeout": 8,
+  "label": "a failed read: the list's error with Retry in the detail"
+ },
+ {"js": "window.__sf({}), true"},
+ {"click": ".mdetail-pane .load-error .btn"},
+ {
+  "until": "document.querySelector('.mdetail-pane [data-field=\"name\"] input') && document.activeElement !== document.body && document.querySelector('.mdetail-pane').contains(document.activeElement)",
+  "timeout": 8,
+  "label": "a good Retry: the form, the focus in it"
+ },
+ {"js": "'focus after Retry: ' + document.activeElement.tagName + '.' + document.activeElement.className"},
+ {"nav": "/usage/prices"},
+ {"js": "window.__sf({rules:[{m:'/api/mcp-servers$', a:'500'}]}), true"},
+ {"nav": "/mcp-servers/@MCP@"},
+ {
+  "until": "document.querySelector('.mdetail-pane .load-error .btn') && document.querySelector('.mdetail-pane .detail-hero h2')?.textContent === 'MCP server @MCP@'",
+  "timeout": 8,
+  "label": "MCP: a failed read, its id as the title"
+ },
+ {"js": "window.__sf({}), true"},
+ {"click": ".mdetail-pane .load-error .btn"},
+ {
+  "until": "document.querySelector('.mdetail-pane [data-field=\"name\"] input') && document.activeElement !== document.body && document.querySelector('.mdetail-pane').contains(document.activeElement)",
+  "timeout": 8,
+  "label": "MCP: a good Retry, the focus in the form"
+ },
+ {"nav": "/usage/prices"},
+ {"js": "window.__sf({rules:[{m:'/transfers/api/transfers', a:'500'}]}), true"},
+ {"nav": "/apps"},
+ {
+  "until": "[...document.querySelectorAll('.load-error')].some(e => e.textContent.includes('the transfers'))",
+  "timeout": 8,
+  "label": "Apps & devices: the transfers' failed read with Retry"
+ },
+ {"js": "window.__sf({}), true"},
+ {"js": "[...document.querySelectorAll('.load-error')].find(e => e.textContent.includes('the transfers')).querySelector('.btn').click(); 'retry'"},
+ {
+  "until": "![...document.querySelectorAll('.load-error')].some(e => e.textContent.includes('the transfers')) && document.activeElement !== document.body",
+  "timeout": 8,
+  "label": "a good Retry: the transfers, the focus not on <body>"
+ },
+ {"js": "'focus after Retry: ' + document.activeElement.tagName + '.' + document.activeElement.className"}
+]

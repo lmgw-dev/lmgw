@@ -195,7 +195,7 @@ where
             record_refused(
                 state,
                 rows.again(),
-                route,
+                (route, RequestClass::Chat),
                 started,
                 stream,
                 status.as_u16(),
@@ -228,7 +228,7 @@ where
             record_refused(
                 state,
                 rows.again(),
-                route,
+                (route, RequestClass::Chat),
                 started,
                 stream,
                 status.as_u16(),
@@ -257,7 +257,7 @@ where
         record_refused(
             state,
             rows.again(),
-            route,
+            (route, RequestClass::Chat),
             started,
             stream,
             status.as_u16(),
@@ -300,7 +300,7 @@ fn carried(ir: &ChatRequest) -> Carried {
 
 impl RowAs<'_> {
     /// The name the request asked for.
-    pub(super) fn alias(&self) -> &str {
+    pub(crate) fn alias(&self) -> &str {
         match self {
             RowAs::Public { alias, .. } | RowAs::InProcess { alias, .. } => alias,
         }
@@ -308,7 +308,7 @@ impl RowAs<'_> {
 
     /// Whether the request came in on `/v1/messages`, whose exhausted quota
     /// is Anthropic's `402`.
-    pub(super) fn anthropic(&self) -> bool {
+    pub(crate) fn anthropic(&self) -> bool {
         matches!(
             self,
             RowAs::Public {
@@ -319,40 +319,55 @@ impl RowAs<'_> {
     }
 
     /// The same identity again, for one more refused attempt's row.
-    pub(super) fn again(&self) -> RowAs<'_> {
+    pub(crate) fn again(&self) -> RowAs<'_> {
+        self.on(self.fallback())
+    }
+
+    /// Why a fallback brought the request to the route this identity's
+    /// rows are on (`None`: the name the client asked for).
+    fn fallback(&self) -> Option<FallbackReason> {
+        match self {
+            RowAs::Public { fallback, .. } | RowAs::InProcess { fallback, .. } => *fallback,
+        }
+    }
+
+    /// The same identity, its rows on a route a fallback brought the
+    /// request to for `fallback` — the attempt's own reason along a chain.
+    pub(crate) fn on(&self, fallback: Option<FallbackReason>) -> RowAs<'_> {
         match self {
             RowAs::Public {
                 proto,
                 ctx,
                 alias,
-                fallback,
+                fallback: _,
             } => RowAs::Public {
                 proto: *proto,
                 ctx,
                 alias,
-                fallback: *fallback,
+                fallback,
             },
             RowAs::InProcess {
                 key,
                 ingress_proto,
                 alias,
-                fallback,
+                fallback: _,
             } => RowAs::InProcess {
                 key: key.clone(),
                 ingress_proto,
                 alias,
-                fallback: *fallback,
+                fallback,
             },
         }
     }
 }
 
-/// The refused attempt's own row, written like the request's final one. Its
-/// own in-flight count too: the request's is closed by its final row.
-pub(super) async fn record_refused(
+/// The refused attempt's own row, written like the request's final one,
+/// under the request's class. Its own in-flight count too: the request's is
+/// closed by its final row.
+pub(crate) async fn record_refused(
     state: &SharedState,
     rows: RowAs<'_>,
-    route: &Route,
+    (route, class): (&Route, RequestClass),
     started: Instant,
     streamed: bool,
     status: u16,
@@ -375,7 +390,7 @@ pub(super) async fn record_refused(
                     route: Some(route),
                     started,
                     streamed,
-                    class: RequestClass::Chat,
+                    class,
                     timings: None,
                     max_tokens_clamped: None,
                     fallback,
@@ -405,7 +420,7 @@ pub(super) async fn record_refused(
                     route,
                     started,
                     streamed,
-                    class: RequestClass::Chat,
+                    class,
                     timings: None,
                     max_tokens_clamped: None,
                     fallback,

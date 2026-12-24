@@ -21,7 +21,8 @@ use super::{
 };
 use crate::fmt::{fmt_bytes, grouped};
 use crate::widgets::nav_split::track_scroll;
-use crate::widgets::{ActionRow, Dot, Ico, Icon, InfoRow, PrefGroup, StateChip};
+use crate::widgets::Loading;
+use crate::widgets::{fig_or_dash, ActionRow, Dot, Ico, Icon, InfoRow, PrefGroup, StateChip};
 
 #[component]
 pub(super) fn DetailPane(
@@ -63,7 +64,7 @@ pub(super) fn DetailPane(
                         } else if docs.loaded.get() {
                             view! { <Gone back=back/> }.into_any()
                         } else {
-                            view! { <div class="mdetail-empty">"Loading…"</div> }.into_any()
+                            view! { <Loading what="the corpus" center=true/> }.into_any()
                         }
                     }
                     (true, None) => view! { <Gone back=back/> }.into_any(),
@@ -305,7 +306,7 @@ fn Hero(corpus: Memo<Option<CorpusView>>, running: Memo<bool>) -> impl IntoView 
                                 <Icon ico=Ico::Book/>
                             </div>
                             <div class="hero-text">
-                                <h1>{c.corpus_id.clone()}</h1>
+                                <h2>{c.corpus_id.clone()}</h2>
                                 <div class="sub mono-sub" title=sources.clone()>{sources.clone()}</div>
                                 <div class="chips">
                                     <StateChip dot=dot word=word title=warn.clone()/>
@@ -318,8 +319,8 @@ fn Hero(corpus: Memo<Option<CorpusView>>, running: Memo<bool>) -> impl IntoView 
                                     {(c.eval_status == "unmeasured")
                                         .then(|| view! { <span class="chip off" title="no golden queries have been run against it">"unmeasured"</span> })}
                                     <span class="chip">{format!("{} chunks", grouped(c.chunk_count.max(0) as u64))}</span>
-                                    <span class="chip" title="what serving it costs once resident">
-                                        {format!("{} resident", fmt_bytes(c.resident_bytes.max(0) as u64))}
+                                    <span class="chip" title="what serving it holds in memory">
+                                        {format!("{} in memory", fmt_bytes(c.resident_bytes.max(0) as u64))}
                                     </span>
                                     <span class="chip">{score}</span>
                                 </div>
@@ -341,6 +342,8 @@ fn StatusPage() -> impl IntoView {
         docs.corpora
             .with(|cs| cs.iter().map(f).sum::<i64>().max(0) as u64)
     };
+    // Before the list's first read, and while it fails, nothing is known.
+    let read = move || docs.loaded.get();
     view! {
         <div class="detail-flow docs-status">
             <div class="detail-hero">
@@ -348,21 +351,31 @@ fn StatusPage() -> impl IntoView {
                     <Icon ico=Ico::Book/>
                 </div>
                 <div class="hero-text">
-                    <h1>"Docs"</h1>
+                    <h2>"Docs"</h2>
                     <div class="sub">
-                        "Library documentation agents look up through docs__query. Pick a corpus in the list, or add one."
+                        "Library documentation that agents look up through lmgw's docs tools. Pick a corpus in the list, or add one."
                     </div>
                 </div>
             </div>
             <PrefGroup title="In the list">
-                <InfoRow title="Corpora" value=move || grouped(docs.corpora.with(Vec::len) as u64)/>
-                <InfoRow title="Chunks" value=move || grouped(sum(|c| c.chunk_count))/>
-                <InfoRow title="Resident" value=move || fmt_bytes(sum(|c| c.resident_bytes))/>
-                {move || match docs.rerank_model.get() {
-                    Some(model) => {
-                        view! { <InfoRow title="Rerank stage" value=model mono=true/> }.into_any()
+                <InfoRow
+                    title="Corpora"
+                    value=move || fig_or_dash(read().then(|| grouped(docs.corpora.with(Vec::len) as u64)))
+                />
+                <InfoRow
+                    title="Chunks"
+                    value=move || fig_or_dash(read().then(|| grouped(sum(|c| c.chunk_count))))
+                />
+                <InfoRow
+                    title="In memory"
+                    value=move || fig_or_dash(read().then(|| fmt_bytes(sum(|c| c.resident_bytes))))
+                />
+                {move || match (read(), docs.rerank_model.get()) {
+                    (true, Some(model)) => {
+                        view! { <InfoRow title="Reranker" value=model mono=true/> }.into_any()
                     }
-                    None => view! { <InfoRow title="Rerank stage" value="None"/> }.into_any(),
+                    (true, None) => view! { <InfoRow title="Reranker" value="None"/> }.into_any(),
+                    (false, _) => view! { <InfoRow title="Reranker" value=fig_or_dash(None::<String>)/> }.into_any(),
                 }}
                 <Show when=move || { pending.0.get() > 0 }>
                     <ActionRow
@@ -395,11 +408,14 @@ fn StatusPage() -> impl IntoView {
 #[component]
 fn Gone(back: Callback<()>) -> impl IntoView {
     view! {
-        <div class="mdetail-empty">
-            <p>"This corpus is not here: it was deleted, or the link names one that never was."</p>
+        <crate::widgets::StatusPage
+            icon=Ico::Book
+            title="This corpus is not here"
+            text="It was deleted, or the link names one that never was."
+        >
             <button type="button" class="btn" on:click=move |_| back.run(())>
                 "Back to the list"
             </button>
-        </div>
+        </crate::widgets::StatusPage>
     }
 }

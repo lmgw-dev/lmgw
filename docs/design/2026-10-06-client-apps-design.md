@@ -982,8 +982,9 @@ another principal's turn runs. The feed gives it what it needs to do that (`turn
 
 ### 1.6 Revocation, expiry, last seen (L17, L18)
 
-- **A disabled device** is a 401 `device_disabled`: "device '<name>' is disabled — enable it on
-  Usage → Keys". It is a new arm of `principal.rs:354-369`. A rotated or deleted key matches no row,
+- **A disabled device** is a 401 `device_disabled`: "Device '<name>' is disabled: enable it on its
+  page under Devices in Usage → Keys & budgets" (*changed 2026-11-26:* the page's name today). It is
+  a new arm of `principal.rs:354-369`. A rotated or deleted key matches no row,
   so its bearer is `Anonymous`, and `Chat` routes answer 401 `session_required` (*changed
   2026-10-07:* a device key with no row is 401 `device_key_unknown`, §1.8).
 - **Disable, Rotate, Delete and `expires_at` end every open connection** of the device at once:
@@ -1259,8 +1260,8 @@ another principal's turn runs. The feed gives it what it needs to do that (`turn
   - The quit's log says whether the gateway returned; a second signal exits with that signal's
     status, 143 for SIGTERM and 130 for Ctrl-C.
 - **Pushed, not polled.** `/api/events` carries a `keys` frame (`{key_id, what}`: `link`,
-  `disabled`, `rotated`, `deleted`) when a device's connection opens or closes and when a key is
-  revoked. The Keys page refetches on it, and on requests landing (at most every 15 s); it
+  `created`, `changed`, `disabled`, `rotated`, `deleted`) when a device's connection opens or
+  closes, when a key is created or saved, and when a key is revoked. The Keys page refetches on it, and on requests landing (at most every 15 s); it
   polls nothing.
 
 ### 1.7 Naming the binder
@@ -1411,6 +1412,7 @@ updated with it:
 | `folder.current` | `{folder_id, thread_id, previous_thread_id, reason}` | stored | Desktop 1 |
 | `message.added`, `message.updated` | `{thread_id, messages}` as `GET …/threads/{id}` returns them now | stored | Android |
 | `message.deleted` | `{thread_id, message_ids}` | stored | Android |
+| `message.line` | `{thread_id, message_ids, by}`: the chosen line now, first to last (added 2026-11-26, below) | stored | Android |
 | `approval.requested`, `approval.decided` | §6.6 | stored | Desktop 3 |
 | `device.revoked` | `{device: {kind: "device", name}, by}` (added 2026-10-09, below) | stored | Desktop 3 |
 | `turn.started` | `{thread_id, by, voice}` | live | Desktop 1 |
@@ -2095,8 +2097,22 @@ B and D for Android (kai-mobile P3). The QR code is the device link's WP4; `keep
   - `message.updated`: an edit, a continue, a resumed turn's save, a resend's user message, a
     stored retrieval, a spoken reply's annotation or cut, and every write of a reply's pending
     approvals: a decision, a decline by a new message, a close as not run.
-  - `message.deleted`: a delete (a spoken reply nobody heard included), a truncation and a
+  - `message.deleted`: a delete (the message with everything under it), a spoken reply nobody
+    heard (alone: what entered after it hangs on its parent and is `message.updated`), and a
     resend's cut, with the ids their `DELETE … RETURNING id` named.
+  - `message.line` (since 2026-11-26, the conversation as a tree, chat-complete design §3): a write
+    that moved the thread's chosen line other than at its end — a regenerate's save (the earlier
+    answer goes aside with what followed it), a switch between answers, a delete that chose the
+    deleted answer's sibling, a resend's cut that brought task results kept aside back
+    (`store::feed::record_line_moved`, which compares the line before and after in the write's
+    transaction, what it appended or deleted not counting). Rendered at delivery as `{thread_id,
+    message_ids, by}` (`chat_feed::MessageLine`), the line as it is then. A client that keeps a
+    thread's messages by id (kai-mobile) drops those not in it and fetches those it lacks;
+    `message.added`/`message.updated` alone never said that the messages after an answer left the
+    line when a regenerate set that answer aside. One event with the line was chosen over one event
+    per message that left or came: a switch deep in a long thread moves every message below it, and
+    the line is what a client needs to converge, also after a catch-up. The wire `Message` has no
+    `chosen`: which message is chosen among siblings does not say whether a message is on the line.
   - A Keep records none (its `thread.created` names a thread a client reads whole), a thread
     deleted whole none (its `thread.deleted`), and a sent attachment's later transcript none
     (§2.5).
@@ -2117,7 +2133,8 @@ B and D for Android (kai-mobile P3). The QR code is the device link's WP4; `keep
 - **Rendering** (`web/chat_feed/messages.rs`): `message.added` and `message.updated` are
   `{thread_id, thread_title, messages, by}` (`chat_feed::MessagesChanged`), each message
   through `chat_wire::message` with its attachments, as `GET /chat/api/threads/{id}` lists it
-  now; `message.deleted` is `{thread_id, message_ids, by}` (`MessagesDeleted`). A message gone
+  now; `message.deleted` is `{thread_id, message_ids, by}` (`MessagesDeleted`); `message.line`
+  is the line read at delivery (`MessageLine`), not sent for a thread gone or empty. A message gone
   by delivery is left out, and an added or updated record whose messages are all gone, or
   whose thread is, is not sent: a later record says why. No record of a thread out of the
   reader's reach now is sent, as for `thread.*`. The title is the
@@ -2213,7 +2230,7 @@ B and D for Android (kai-mobile P3). The QR code is the device link's WP4; `keep
 
 | Link | Status |
 |---|---|
-| none | `Stopped`, detail "device offline (last seen …)" |
+| none | `Stopped`, detail "device offline" with `last_seen` beside it (the stamp the page words), or "device offline (never connected)" |
 | `initialize` and listing | `Connecting` |
 | linked and listed | `Ready` |
 | `initialize` or listing failed | `Error` with the message |
@@ -2444,6 +2461,11 @@ tests gain "an `all` device writes another device's label → 403".
 - **The first decision wins.** A second is a 409 `approval_decided`, naming who decided.
 - **A new user message in the thread** declines every pending call with "the user moved on without
   deciding". Every call is answered, so the transcript stays valid for strict templates.
+- **A waiting reply that leaves the conversation** (since 2026-11-26, chat-complete design §3) is
+  declined the same way, in the write that moves it aside: a regenerate's saved answer above it,
+  a switch to another answer above it. `approval.decided` withdraws the prompt on every device,
+  as `message.deleted` did when a regenerate still deleted the reply. Switching back to that
+  answer later shows its calls declined; nothing waits again.
 
 ### 6.4 Bound realtime sessions
 

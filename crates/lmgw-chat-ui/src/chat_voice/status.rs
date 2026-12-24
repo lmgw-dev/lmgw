@@ -16,6 +16,7 @@ use super::super::chat::ChatThread;
 use super::dictation::DictState;
 use super::page::PageVoice;
 use super::state::{cpu_stages, note_of, under_block, ModelState, Note, NoteKind};
+use lmgw_ui_kit::widgets::{Ico, Icon};
 
 /// The key of the note a turn's `reasoning_note` sets ([`VoiceStatus::reasoning`]).
 pub(crate) const REASONING_KEY: &str = "reasoning";
@@ -179,8 +180,6 @@ fn clock(ms: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-const ICON_MIC: &str = "M8 1.8a2.2 2.2 0 0 1 2.2 2.2v4a2.2 2.2 0 0 1-4.4 0V4A2.2 2.2 0 0 1 8 1.8z M3.8 7.6a4.2 4.2 0 0 0 8.4 0 M8 11.8v2.4";
-
 /// The line above the composer, and its live region.
 #[component]
 pub(crate) fn VoiceStatusLine(pv: PageVoice) -> impl IntoView {
@@ -282,7 +281,7 @@ pub(crate) fn VoiceStatusLine(pv: PageVoice) -> impl IntoView {
                         <span class="vu vs-vu" role="meter" aria-label="microphone level"
                             aria-valuemin="0" aria-valuemax="1"
                             aria-valuenow=move || format!("{:.2}", d.level.get())>
-                            <i style=move || format!("width:{:.1}%", d.level.get() * 100.0)></i>
+                            <i style=move || format!("--level:{:.3}", d.level.get())></i>
                         </span>
                         <span class="dim vs-hint">
                             {move || if d.holding() {
@@ -297,7 +296,7 @@ pub(crate) fn VoiceStatusLine(pv: PageVoice) -> impl IntoView {
                 {move || tts_hold.get().map(|l| view! { <span class="vs-note warn" data-hold-line="tts">{l}</span> })}
                 <Show when=move || marked.get() && !recording.get()>
                     <span class="vs-mark" title=move || d.mark.with(|m| m.as_ref().map(|m| m.title()).unwrap_or_default())>
-                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_MIC></path></svg>
+                        <Icon ico=Ico::Mic class="sm"/>
                         "dictated"
                         <button
                             type="button"

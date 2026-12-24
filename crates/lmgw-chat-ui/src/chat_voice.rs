@@ -52,7 +52,7 @@ pub(super) use page::{provide_page_voice, PageVoice};
 /// The composer's voice group (the microphone, the voice menu with
 /// read-aloud and the devices) and the speaker button.
 mod controls;
-pub(super) use controls::{composer_title, SpeakerButton, VoiceControls};
+pub(super) use controls::{composer_title, speech_resolves, SpeakerButton, VoiceControls};
 /// The badges, the unheard rest and the timing of spoken turns.
 mod badges;
 pub(super) use badges::{spoken_html, MicBadge, SpokenReply};
@@ -79,11 +79,40 @@ pub use lmgw_api_types::voice_resolved::{
     Sourced, Stage as StageResolved, VoiceName as Named, VoiceProblem, VoiceResolved, VoiceSource,
 };
 
+/// A failed text turn's words, as its reply's block in the transcript says
+/// them: what the page says for its `code` (the composer's words for it,
+/// `alias` the thread's model), else the gateway's `message`. A sentence
+/// that starts with a plain lower-case word starts upper case; a name
+/// stays as it is written ("lmgw", the model's id, any word with a digit,
+/// a dot, a slash or a dash in it).
+pub(super) fn failure_text(code: Option<&str>, message: &str, alias: &str) -> String {
+    let text = code
+        .and_then(|c| state::text_refusal(c, message, alias))
+        .map(|(_, t)| t)
+        .unwrap_or_else(|| message.trim().to_string());
+    let first = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';' | '(' | ')'))
+        .next()
+        .unwrap_or("");
+    let plain = !first.is_empty()
+        && first != "lmgw"
+        && first != alias.trim()
+        && first.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
+    if !plain {
+        return text;
+    }
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
+
 /// Where a value came from, in the page's words; `source` is a
 /// `VoiceSource::as_str`.
 pub(super) fn source_label(source: Option<&str>) -> &'static str {
     match source {
-        Some("thread") => "this thread",
+        Some("thread") => "this conversation",
         Some("chat") => "Settings → Chat",
         Some("realtime") => "Settings → Realtime",
         // A voice-design model's own description: the owner-wide style
@@ -336,7 +365,7 @@ mod tests {
         assert_eq!(r.voice.inherits.as_deref(), Some("M5"));
         assert_eq!(
             source_label(r.turn_detection.source.as_ref().map(VoiceSource::as_str)),
-            "this thread"
+            "this conversation"
         );
         assert_eq!(r.turn_detection.value, TurnDetectionMode::SemanticVad);
         assert_eq!(r.speech_style.source, VoiceSource::Realtime);

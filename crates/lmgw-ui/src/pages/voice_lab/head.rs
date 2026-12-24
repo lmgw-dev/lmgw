@@ -4,6 +4,7 @@
 
 use leptos::prelude::*;
 
+use super::super::lab_frame::FactsMenu;
 use super::page::{Facts, Lab};
 use crate::widgets::{Ico, Icon, ModelPicker};
 
@@ -19,21 +20,60 @@ pub(super) fn ModelSub(lab: Lab) -> impl IntoView {
     }
 }
 
-/// The header bar's facts about the picked model.
+/// The header bar's facts about the picked model; in a narrow pane they
+/// fold into the Facts button among the actions.
 #[component]
 pub(super) fn Head(lab: Lab) -> impl IntoView {
+    view! {
+        <span class="lab-fold">
+            <Pills lab=lab/>
+        </span>
+    }
+}
+
+/// How many pills [`Pills`] shows, and whether one of them is an error.
+fn pills_of(lab: Lab) -> (usize, &'static str) {
+    match lab.facts.get() {
+        Facts::Loaded(f) => {
+            let licence = f.licence.as_ref().is_some_and(|l| l.label().is_some());
+            let held = f.fallback.is_some() || f.held;
+            let tone = if f.fallback.is_none() && f.held {
+                "err"
+            } else {
+                ""
+            };
+            (1 + usize::from(licence) + usize::from(held), tone)
+        }
+        _ => (0, ""),
+    }
+}
+
+/// The picked model's facts as pills.
+#[component]
+fn Pills(lab: Lab) -> impl IntoView {
+    let families = super::super::lab_frame::audio_family_names();
     view! {
         {move || match lab.facts.get() {
             Facts::Loaded(f) => {
                 let kind = match &f.row {
-                    Some(r) => view! {
-                        <span class="type-badge" title="the audio.cpp family of the local row">
-                            {r.family.clone()}
-                        </span>
+                    // A local row's family by the name the catalog gives
+                    // it; one the catalog does not name is "local".
+                    Some(r) => {
+                        let name = families.with(|n| n.get(&r.family).cloned());
+                        let title = if name.is_some() {
+                            "The model's family: a local audio.cpp model"
+                        } else {
+                            "A local audio.cpp model"
+                        };
+                        view! {
+                            <span class="type-badge" title=title>
+                                {name.unwrap_or_else(|| "local".into())}
+                            </span>
+                        }
+                        .into_any()
                     }
-                    .into_any(),
                     None => view! {
-                        <span class="type-badge" title="a cloud model: lmgw sends it no seed and no language">
+                        <span class="type-badge" title="A cloud model: lmgw sends it no seed and no language">
                             "cloud"
                         </span>
                     }
@@ -84,6 +124,13 @@ pub(super) fn Head(lab: Lab) -> impl IntoView {
 #[component]
 pub(super) fn Actions(lab: Lab) -> impl IntoView {
     view! {
+        <FactsMenu
+            n=Signal::derive(move || pills_of(lab).0)
+            tone=Signal::derive(move || pills_of(lab).1)
+            btn_class="lab-facts-btn"
+            title="What the picked model is and who answers for it"
+            pills=move || view! { <Pills lab=lab/> }
+        />
         <button
             class="icon-btn lab-reload"
             title="Read the model's facts, the rounds and the voice library again"

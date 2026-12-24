@@ -404,9 +404,10 @@ pub(super) fn FinderCard(f: Finder, card: ModelCard, answer: FindAnswer) -> impl
                         <span title=why>"Your connection is metered, so lmgw didn't read the file to check it exactly."</span>
                         <button
                             class="btn sm"
-                            disabled=move || f.marks_busy.get()
+                            aria-disabled=crate::widgets::Busy::new(f.marks_busy).aria_disabled()
+                            aria-busy=crate::widgets::Busy::new(f.marks_busy).aria_busy()
                             title="Reads the start of each file it needs, a few MiB each, mostly the model's vocabulary"
-                            on:click=check
+                            on:click=crate::widgets::Busy::new(f.marks_busy).press(check)
                         >
                             "Check exactly"
                         </button>
@@ -452,7 +453,7 @@ pub(super) fn FinderCard(f: Finder, card: ModelCard, answer: FindAnswer) -> impl
                                 <button
                                     class=move || if fits() { "btn primary mf-get" } else { "btn mf-get" }
                                     disabled=move || !can_get()
-                                    title=move || (!fits()).then_some("It doesn't fit your graphics card: it would be refused when it loads")
+                                    title=move || (!fits()).then(|| shown.with(|s| words::get_tip(s.fit.mark))).flatten()
                                     on:click=get_it
                                 >
                                     {move || match (f.get.get(), f.disk_ask.get()) {

@@ -7,23 +7,22 @@ bracket in its text.
 
 Spoken turns are written by a thread-bound realtime session, which needs
 real speech; this writes the `voice` column straight into a SCRATCH database
-instead: DB must be a dev instance's or a dev copy's lmgw.sqlite (it refuses
-the installed app's), and BASE a dev gateway on 127.0.0.1:8899 or :8898 (it
-refuses any other, the installed app's 8001 above all: the sends would land
-there while the writes went to the scratch file). The thread and its messages
+instead: DB must be the lmgw.sqlite of the dev instance or dev copy that
+answers on BASE (scripts/seed_guard.py: it refuses the installed app's
+database and port 8001, and a gateway whose data dir is not DB's, where the
+sends would land while the writes went to the scratch file). The thread and its messages
 are made through the API (two sends to MODEL), the thread is titled "voice
 render seed", and its id is printed.
 """
 import json
-import os
 import sqlite3
 import sys
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# The dev ports: scripts/dev-copy.sh's 8899, and 8898 (scripts/chat-drives.sh).
-DEV_GATEWAYS = {("127.0.0.1", 8899), ("127.0.0.1", 8898)}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from seed_guard import dev_target  # noqa: E402
+
 
 SPOKEN_REPLY = "[laughing] Na klar, das mache ich gern. Zuerst kommt der Teig."
 UNHEARD = " Dann [sighs] heizt der Ofen auf zweihundert Grad vor. Dazu [a] Teig und [b] Form."
@@ -45,17 +44,7 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     base, token, db, model = sys.argv[1:]
-    url = urllib.parse.urlsplit(base)
-    if (url.scheme != "http" or (url.hostname, url.port) not in DEV_GATEWAYS
-            or url.path not in ("", "/")):
-        print(f"refusing: {base} is not a dev gateway (http://127.0.0.1:8899 or :8898)",
-              file=sys.stderr)
-        return 1
-    base = base.rstrip("/")
-    prod = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "lmgw"
-    if Path(db).resolve().parent in (prod.resolve(), (Path.home() / ".local/share/lmgw").resolve()):
-        print(f"refusing: {db} is the installed app's database", file=sys.stderr)
-        return 1
+    base = dev_target(base, token, db)
     t = call(base, token, "POST", "/chat/api/threads", {"model_alias": model, "kind": "chat"})
     tid = t["id"]
     call(base, token, "POST", f"/chat/api/threads/{tid}/send",

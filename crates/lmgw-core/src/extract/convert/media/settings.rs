@@ -1,5 +1,5 @@
 //! The speech-to-text model as a setting (design §8, D5, WP7): what
-//! Settings › Documents shows beside the choice, as the page-reading
+//! Settings › Document conversion shows beside the choice, as the page-reading
 //! model's row does (`model_help/settings.rs`): whether the audio stays on
 //! this computer or goes to a named outside service, and which model
 //! transcribes whenever the chosen one cannot run, and where that one is.
@@ -11,7 +11,7 @@ use crate::config::FallbackRoute;
 use crate::extract::convert::model_help::settings::outside;
 use crate::state::SharedState;
 
-/// What Settings › Documents shows for the chosen speech-to-text model.
+/// What Settings › Document conversion shows for the chosen speech-to-text model.
 pub async fn facts(state: &SharedState) -> PageReader {
     let snap = state.snapshot();
     let alias = snap.settings.documents.asr_alias.trim().to_string();

@@ -28,7 +28,7 @@ fn refused(
     kind: Option<UpstreamKind>,
     current: UpstreamShape,
 ) -> String {
-    settle(protocol, kind, None, current).unwrap_err()
+    settle(protocol, kind, None, current).unwrap_err().keyed()
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn supports_responses_stands_on_openai_compatible_only() {
         (Anthropic, "neither Anthropic's nor Gemini's API"),
         (Gemini, "neither Anthropic's nor Gemini's API"),
     ] {
-        let e = settle(Some(p), None, Some(true), on).unwrap_err();
+        let e = settle(Some(p), None, Some(true), on).unwrap_err().keyed();
         assert!(
             e.contains("supports_responses") && e.contains(why),
             "{p:?}: {e}"
@@ -293,7 +293,9 @@ fn supports_responses_stands_on_openai_compatible_only() {
             "{p:?}: {s:?}"
         );
     }
-    let e = settle(Some(LlamaCpp), Some(LlamaServer), Some(true), on).unwrap_err();
+    let e = settle(Some(LlamaCpp), Some(LlamaServer), Some(true), on)
+        .unwrap_err()
+        .keyed();
     assert!(e.contains("supports_responses"), "{e}");
     // openai_compatible keeps what it was sent, or had.
     let s = settle(None, None, None, on).unwrap();

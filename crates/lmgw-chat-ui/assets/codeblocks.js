@@ -18,7 +18,16 @@
 //     message is still streaming.
 //   window "lmgw-preview" CustomEvent {detail:{code, lang}} — fired by a
 //     Preview button; the Chat component turns it into the preview modal.
-import hljs from "./vendor/highlight.js";
+// highlight.js is loaded on the first code block that needs it, not with
+// this module: a page with no code (most of the dashboard) never fetches it,
+// and the app's loader does not wait for it. A block stays plain until it
+// has come.
+let hljs = null;
+let hljsLoading = null;
+function loadHljs() {
+  hljsLoading ??= import("./vendor/highlight.js").then((m) => (hljs = m.default));
+  return hljsLoading;
+}
 
 // Languages whose fenced blocks get a "Preview" button — rendered live in a
 // sandboxed iframe. `html`/`svg` are highlight.js aliases of `xml`.
@@ -64,6 +73,7 @@ function addCodeTools(code, lang) {
     const tag = document.createElement("span");
     tag.className = "lang";
     tag.textContent = lang;
+    tag.title = lang;
     bar.appendChild(tag);
   }
   if (PREVIEWABLE.has(lang)) {
@@ -92,41 +102,61 @@ function addCodeTools(code, lang) {
     } catch (_) {}
   });
   bar.appendChild(copy);
-  wrap.appendChild(bar);
+  // Before the code, so the band can stick to the top of the view while the
+  // block scrolls through it (chat.css).
+  wrap.insertBefore(bar, pre);
+  wrap.classList.add("tools");
 }
 
 // Highlight every code block under `root` and, once the message has settled,
 // attach its toolbar. A block whose markdown changed is written afresh, plain
 // text again here, so re-highlighting it is clean (no double-wrapping); one
 // that did not change is left as it stood (chat/morph.rs), highlighted.
+// The language a block's fence named, lower case; "" for none.
+function langOf(code) {
+  const cls = [...code.classList].find((c) => c.startsWith("language-"));
+  return cls ? cls.slice(9).toLowerCase() : "";
+}
+
+// Highlight the labelled blocks under `root` whose grammar highlight.js
+// knows. A block without a language stays plain text (guessing one coloured
+// prose as CSS), and so does one in a language it does not know. A block
+// the Chat left as it stood (its markdown did not change since the last
+// pass, chat/morph.rs) is highlighted already.
+function highlightIn(root) {
+  for (const code of root.querySelectorAll("pre > code")) {
+    const lang = langOf(code);
+    if (code.dataset.highlighted || !lang || !hljs.getLanguage(lang)) continue;
+    try {
+      hljs.highlightElement(code);
+    } catch (_) {}
+  }
+}
+
 window.lmgwDecorateCode = function (root, settled) {
   if (!root) return;
-  for (const code of root.querySelectorAll("pre > code")) {
-    const cls = [...code.classList].find((c) => c.startsWith("language-"));
-    const lang = cls ? cls.slice(9).toLowerCase() : "";
-    // Labeled+known → highlight live (cheap, single grammar). Unlabeled →
-    // auto-detect, but only once settled (it tries every grammar, too costly
-    // per frame). Labeled-unknown → leave plain (avoids a console warning).
-    // A block the Chat left as it stood (its markdown did not change since
-    // the last pass, chat/morph.rs) is highlighted already.
-    if (code.dataset.highlighted) {
-      // nothing to do
-    } else if (lang) {
-      if (hljs.getLanguage(lang)) {
-        try {
-          hljs.highlightElement(code);
-        } catch (_) {}
-      }
-    } else if (settled) {
-      try {
-        hljs.highlightElement(code);
-      } catch (_) {}
+  const codes = root.querySelectorAll("pre > code");
+  // A code block keeps its lines as written and scrolls sideways (chat.css,
+  // `.md pre`): said on the block, for the checks that tell a box meant to
+  // scroll from a page that overflows. Marked on every pass: a write that
+  // brings the block to new markdown (chat/morph.rs) drops what it lacks.
+  for (const code of codes) code.parentElement.setAttribute("data-scrolls-sideways", "");
+  if (codes.length) {
+    if (hljs) {
+      highlightIn(root);
+    } else if ([...codes].some((c) => langOf(c))) {
+      // The first labelled block: highlighted once the grammar has come,
+      // if the message is still on the page.
+      loadHljs().then(
+        () => root.isConnected && highlightIn(root),
+        () => {}
+      );
     }
-    // Toolbars only on settled code — buttons on a half-written block are
-    // pointless, and a block still being written is rebuilt each frame, so
-    // they'd churn anyway.
-    if (settled) addCodeTools(code, lang);
   }
+  // Toolbars only on settled code — buttons on a half-written block are
+  // pointless, and a block still being written is rebuilt each frame, so
+  // they'd churn anyway.
+  if (settled) for (const code of codes) addCodeTools(code, langOf(code));
   decorateLinks(root);
   renderMath(root);
   if (settled) renderDiagrams(root);

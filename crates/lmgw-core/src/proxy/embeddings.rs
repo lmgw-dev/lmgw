@@ -10,9 +10,10 @@ use serde_json::{json, Value};
 use crate::config::Route;
 use crate::egress::{for_protocol, with_timeout};
 use crate::error::GatewayError;
-use crate::gate::{FallbackReason, GateHeaders};
+use crate::gate::{FallbackReason, GateHeaders, RouteCheck};
 use crate::ingress::ClientProto;
 use crate::ir::{EmbeddingsRequest, EmbeddingsResponse, RerankRequest, RerankResponse, Usage};
+use crate::proxy::hand_on::{along, Ask};
 use crate::runtime::registry::Origin;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
@@ -40,7 +41,9 @@ pub async fn handle_embeddings(state: SharedState, ctx: RequestCtx, body: Value)
     }
 
     unanswered.stage("waiting for admission, or for the model's answer");
-    let result = embeddings_inner(&state, &body, ctx.origin()).await;
+    let check = crate::gate::RouteCheck::Embeddings;
+    let ask = Ask::public(&ctx, &alias, check, RequestClass::Aux, started);
+    let result = embeddings_inner(&state, &ask, &body).await;
     // Every way on writes the row.
     unanswered.logging();
     match result {
@@ -104,8 +107,8 @@ pub async fn handle_embeddings(state: SharedState, ctx: RequestCtx, body: Value)
 
 async fn embeddings_inner(
     state: &SharedState,
+    ask: &Ask<'_>,
     body: &Value,
-    origin: Origin,
 ) -> Result<Served<Value>, Failed> {
     let alias = body.get("model").and_then(Value::as_str).ok_or((
         None,
@@ -115,8 +118,7 @@ async fn embeddings_inner(
     let (inputs, dimensions, base64) =
         embeddings_fields(body).map_err(|e| (None, GateHeaders::default(), e))?;
 
-    let (route, headers, parsed) =
-        embed_in_process(state, alias, inputs, dimensions, false, origin, None).await?;
+    let (route, headers, parsed) = embed_in_process(state, ask, inputs, dimensions, None).await?;
     let data: Vec<Value> = parsed
         .embeddings
         .iter()
@@ -231,13 +233,12 @@ fn base64_f32(v: &[f32]) -> String {
 /// client full-length vectors it did not ask for.
 pub(crate) async fn embed_in_process(
     state: &SharedState,
-    alias: &str,
+    ask: &Ask<'_>,
     inputs: Vec<String>,
     dimensions: Option<u32>,
-    pinned: bool,
-    origin: Origin,
     priced: Option<(&KeyRef, &str)>,
 ) -> Result<(Route, GateHeaders, EmbeddingsResponse), Failed> {
+    let alias = ask.rows.alias();
     let req = EmbeddingsRequest {
         model_alias: alias.to_string(),
         inputs,
@@ -251,18 +252,34 @@ pub(crate) async fn embed_in_process(
     // room (or refuses by name) before the call that would otherwise OOM the
     // container, and a local route comes back on the port its container
     // answers on (§5).
-    let check = crate::gate::RouteCheck::Embeddings;
-    let opened = if pinned {
+    let (check, origin) = (ask.check, ask.origin);
+    let opened = if ask.pinned {
         crate::gate::open_pinned(state, alias, check, origin).await
     } else {
         crate::gate::open(state, alias, check, origin).await
     };
-    let crate::gate::Opened {
-        route,
-        hold,
-        headers,
-    } = opened.map_err(|f| (f.route, f.headers, f.error))?;
+    let opened = opened.map_err(|f| (f.route, f.headers, f.error))?;
+    // On the route opened, and on each fallback the send hands it to.
+    let req = &req;
+    along(state, ask, opened, |o| async move {
+        let crate::gate::Opened {
+            route,
+            hold,
+            headers,
+        } = o;
+        embed_on(state, (route, hold, headers), req, priced).await
+    })
+    .await
+}
 
+/// One route's send of [`embed_in_process`].
+async fn embed_on(
+    state: &SharedState,
+    (route, hold, headers): (Route, Option<crate::vram::LocalHold>, GateHeaders),
+    req: &EmbeddingsRequest,
+    priced: Option<(&KeyRef, &str)>,
+) -> Result<(Route, GateHeaders, EmbeddingsResponse), Failed> {
+    let (alias, dimensions) = (req.model_alias.as_str(), req.dimensions);
     // The gateway's own embedding work (ingest, re-embed, probes) is checked
     // here, where the route is final: the public handler checked its caller
     // before the gate and passes no `priced`. A budgeted gateway refuses an
@@ -285,7 +302,7 @@ pub(crate) async fn embed_in_process(
     let timeout = route.upstream.request_timeout();
     let resp = crate::vram::send_local(hold.as_ref(), &route, None, |r| {
         Ok(with_timeout(
-            egress.build_embeddings(&state.http, &r.upstream, &r.upstream_model, &req)?,
+            egress.build_embeddings(&state.http, &r.upstream, &r.upstream_model, req)?,
             timeout,
         ))
     })
@@ -377,16 +394,9 @@ pub(crate) fn embed_once<'a>(
     futures::FutureExt::boxed(async move {
         let started = Instant::now();
         state.telemetry.request_started();
-        let result = embed_in_process(
-            state,
-            alias,
-            inputs,
-            None,
-            true,
-            origin,
-            Some((&key, ingress_proto)),
-        )
-        .await;
+        let ask = Ask::in_process(&key, ingress_proto, alias, RouteCheck::Embeddings, started)
+            .pinned(origin);
+        let result = embed_in_process(state, &ask, inputs, None, Some((&key, ingress_proto))).await;
         log_in_process_aux(
             state,
             key,
@@ -427,7 +437,9 @@ pub async fn handle_rerank(state: SharedState, ctx: RequestCtx, body: Value) -> 
     }
 
     unanswered.stage("waiting for admission, or for the model's answer");
-    let result = rerank_inner(&state, &body, ctx.origin()).await;
+    let check = crate::gate::RouteCheck::Rerank;
+    let ask = Ask::public(&ctx, &alias, check, RequestClass::Aux, started);
+    let result = rerank_inner(&state, &ask, &body).await;
     // Every way on writes the row.
     unanswered.logging();
     match result {
@@ -491,8 +503,8 @@ pub async fn handle_rerank(state: SharedState, ctx: RequestCtx, body: Value) -> 
 
 async fn rerank_inner(
     state: &SharedState,
+    ask: &Ask<'_>,
     body: &Value,
-    origin: Origin,
 ) -> Result<Served<Value>, Failed> {
     let alias = body.get("model").and_then(Value::as_str).ok_or((
         None,
@@ -530,8 +542,7 @@ async fn rerank_inner(
         .and_then(Value::as_u64)
         .map(|n| n as usize);
 
-    let (route, headers, parsed) =
-        rerank_in_process(state, alias, query, documents, top_n, false, origin).await?;
+    let (route, headers, parsed) = rerank_in_process(state, ask, query, documents, top_n).await?;
     let results: Vec<Value> = parsed
         .results
         .iter()
@@ -562,40 +573,53 @@ async fn rerank_inner(
 /// reranker, so its calls never swap to a fallback at admission.
 pub(crate) async fn rerank_in_process(
     state: &SharedState,
-    alias: &str,
+    ask: &Ask<'_>,
     query: &str,
     documents: Vec<String>,
     top_n: Option<usize>,
-    pinned: bool,
-    origin: Origin,
 ) -> Result<(Route, GateHeaders, RerankResponse), Failed> {
+    let alias = ask.rows.alias();
     // The gate's per-request half, as in `embed_in_process`: the hold swap,
     // the media check and the embedding-section guard
     // ([`crate::gate::RouteCheck::Rerank`]), then admission.
-    let check = crate::gate::RouteCheck::Rerank;
-    let opened = if pinned {
+    let (check, origin) = (ask.check, ask.origin);
+    let opened = if ask.pinned {
         crate::gate::open_pinned(state, alias, check, origin).await
     } else {
         crate::gate::open(state, alias, check, origin).await
     };
-    let crate::gate::Opened {
-        route,
-        hold,
-        headers,
-    } = opened.map_err(|f| (f.route, f.headers, f.error))?;
-
-    let n = documents.len();
+    let opened = opened.map_err(|f| (f.route, f.headers, f.error))?;
     let req = RerankRequest {
         model_alias: alias.to_string(),
         query: query.to_string(),
         documents,
         top_n,
     };
+    // On the route opened, and on each fallback the send hands it to.
+    let req = &req;
+    along(state, ask, opened, |o| async move {
+        let crate::gate::Opened {
+            route,
+            hold,
+            headers,
+        } = o;
+        rerank_on(state, (route, hold, headers), req).await
+    })
+    .await
+}
+
+/// One route's send of [`rerank_in_process`].
+async fn rerank_on(
+    state: &SharedState,
+    (route, hold, headers): (Route, Option<crate::vram::LocalHold>, GateHeaders),
+    req: &RerankRequest,
+) -> Result<(Route, GateHeaders, RerankResponse), Failed> {
+    let n = req.documents.len();
     let egress = for_protocol(route.upstream.protocol);
     let timeout = route.upstream.request_timeout();
     let resp = crate::vram::send_local(hold.as_ref(), &route, None, |r| {
         Ok(with_timeout(
-            egress.build_rerank(&state.http, &r.upstream, &r.upstream_model, &req)?,
+            egress.build_rerank(&state.http, &r.upstream, &r.upstream_model, req)?,
             timeout,
         ))
     })
@@ -654,7 +678,9 @@ pub(crate) async fn rerank_once(
 ) -> Result<(Route, GateHeaders, RerankResponse), Failed> {
     let started = Instant::now();
     state.telemetry.request_started();
-    let result = rerank_in_process(state, alias, query, documents, top_n, true, origin).await;
+    let ask =
+        Ask::in_process(&key, ingress_proto, alias, RouteCheck::Rerank, started).pinned(origin);
+    let result = rerank_in_process(state, &ask, query, documents, top_n).await;
     log_in_process_aux(
         state,
         key,

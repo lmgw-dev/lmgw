@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::config::{ApiKey, ApiKeyKind, BudgetPeriod, KeyPolicy, ScopeMode};
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::state::SharedState;
 use crate::store::{self};
 
@@ -70,24 +71,42 @@ pub fn parse_device_admin(
 ) -> Result<crate::config::DeviceAdmin, String> {
     crate::config::DeviceAdmin::from_wire(v).ok_or_else(|| {
         format!(
-            "unknown self_admin '{}' (off|read_only|full)",
+            "Unknown admin-tools level '{}' (off, read_only or full)",
             v.as_str().trim()
         )
     })
 }
 
-fn parse_scope_mode(v: &str) -> Result<ScopeMode, String> {
+fn parse_scope_mode(v: &str) -> Result<ScopeMode, Refusal> {
     parse_mode_field("scope_mode", v)
 }
 
 /// A mode in its wire spelling, refused under the name of the field that
 /// carried it — `scope_mode` and `tool_scope_mode` share the vocabulary.
-fn parse_mode_field(field: &str, v: &str) -> Result<ScopeMode, String> {
+fn parse_mode_field(field: &str, v: &str) -> Result<ScopeMode, Refusal> {
     match v.trim() {
         "all" => Ok(ScopeMode::All),
         "allow" => Ok(ScopeMode::Allow),
         "deny" => Ok(ScopeMode::Deny),
-        other => Err(format!("unknown {field} '{other}' (all|allow|deny)")),
+        other => {
+            let what = match field {
+                "tool_scope_mode" => "tool scope",
+                _ => "model scope",
+            };
+            Err(Refusal::invalid(
+                field,
+                format!("Unknown {what} '{other}' (all, allow or deny)"),
+            ))
+        }
+    }
+}
+
+/// What a refusal calls the rate limit `label` (a key field).
+fn sentence(label: &str) -> &'static str {
+    match label {
+        "rpm_limit" => "The requests-per-minute limit",
+        "tpm_limit" => "The tokens-per-minute limit",
+        _ => "The concurrency limit",
     }
 }
 
@@ -96,7 +115,9 @@ fn parse_budget_period(v: &str) -> Result<BudgetPeriod, String> {
         "day" => Ok(BudgetPeriod::Day),
         "month" => Ok(BudgetPeriod::Month),
         "total" => Ok(BudgetPeriod::Total),
-        other => Err(format!("unknown budget_period '{other}' (day|month|total)")),
+        other => Err(format!(
+            "Unknown budget period '{other}' (day, month or total)"
+        )),
     }
 }
 
@@ -138,7 +159,7 @@ fn validate_expiry(v: &str) -> Result<Option<String>, String> {
         return Ok(Some(v.to_string()));
     }
     Err(format!(
-        "'{v}' is not a date lmgw reads — use YYYY-MM-DD (the whole of that day) or an \
+        "'{v}' is not a date lmgw reads: use YYYY-MM-DD (the whole of that day) or an \
          RFC3339 timestamp, or leave it empty for no expiry"
     ))
 }
@@ -147,26 +168,26 @@ fn validate_expiry(v: &str) -> Result<Option<String>, String> {
 fn refuse_derived(key: &ApiKey, what: &str) -> String {
     match what {
         "enabled" => format!(
-            "'{}' is an agent token: its enabled flag mirrors the agent row, which is what makes \
+            "'{}' is an agent key: its enabled flag mirrors the agent row, which is what makes \
              Disable on the agent's page a kill switch for the token everywhere at once. Toggle \
              the agent there instead.",
             key.name
         ),
         "tool scope" => format!(
-            "'{}' is an agent token: the tools it may see and call are its manifest's tools[], \
+            "'{}' is an agent key: the tools it may see and call are its manifest's tools[], \
              resolved against what the gateway offers, and that is the list /mcp and \
              /v1/responses apply to it. Change the manifest on the agent's page.",
             key.name
         ),
         "device_tools" => format!(
-            "'{}' is an agent token: the device-hosted labels it reaches are the ones its \
+            "'{}' is an agent key: the device-hosted labels it reaches are the ones its \
              manifest names, resolved when it runs, so it carries no device-tools grant. Change \
              the manifest on the agent's page.",
             key.name
         ),
         _ => format!(
-            "'{}' is an agent token: its scope is derived from the agent's manifest — every \
-             model_alias config field, plus a literal model.alias — and is rewritten on the next \
+            "'{}' is an agent key: its scope is derived from the agent's manifest (every \
+             model_alias config field, plus a literal model.alias) and is rewritten on the next \
              save, run or import of that agent. Change the model on the agent's page and the \
              token's scope follows it. Budget, rate limits, expiry and the note are yours to set \
              here.",
@@ -202,7 +223,7 @@ fn refuse_inert(key: &ApiKey, what: &str) -> String {
     }
     format!(
         "'{}' is an internal identity. {what} is checked in the auth middleware, and work lmgw \
-         does on its own behalf never passes through it — a value set here would be stored and \
+         does on its own behalf never passes through it, so a value set here would be stored and \
          never read. Its levers are scope and budget, both of which are enforced.",
         key.name
     )
@@ -211,12 +232,12 @@ fn refuse_inert(key: &ApiKey, what: &str) -> String {
 /// Refusal for switching off the one credential that could switch it back on
 /// (principals §3.1, §3.12). Shared with `key_delete`, which refuses the same
 /// row for the same reason — delete is disable that cannot be undone.
-pub const REFUSE_DOOR: &str = "the dashboard key is the door; rotate it instead";
+pub const REFUSE_DOOR: &str = "The dashboard key is the door: rotate it instead";
 
 /// Refusal for the client-shaped half of the dialog on an owner row
 /// (principals §3.12).
 pub const REFUSE_OWNER_POLICY: &str =
-    "an owner key is not a client; it is not scoped, budgeted or rate-limited";
+    "An owner key is not a client: it is not scoped, budgeted or rate-limited";
 
 /// The owner half of [`key_set`]'s rules (principals §3.12), as the refusal
 /// message or nothing.
@@ -291,7 +312,7 @@ pub fn owner_key_refusal(key: &ApiKey, p: &KeyPatch) -> Option<String> {
 /// `Ok(true)` means the patch carries a scope that differs from the default
 /// (`all`, no patterns) — the same "attempt" reading [`owner_key_refusal`]
 /// applies, so an owner create that restates the default is not refused.
-pub fn validate_create_scope(p: &KeyPatch) -> Result<bool, String> {
+pub fn validate_create_scope(p: &KeyPatch) -> Result<bool, Refusal> {
     let mut non_default = false;
     if let Some(v) = p.scope_mode.as_deref() {
         non_default |= parse_scope_mode(v)? != ScopeMode::All;
@@ -309,7 +330,9 @@ pub fn validate_create_scope(p: &KeyPatch) -> Result<bool, String> {
         non_default |= !normalize_patterns(v).is_empty();
     }
     if let Some(v) = p.device_tools.as_deref() {
-        non_default |= !crate::devices::device_tools_grant(v)?.is_empty();
+        non_default |= !crate::devices::device_tools_grant(v)
+            .map_err(|m| Refusal::invalid("device_tools", m))?
+            .is_empty();
     }
     Ok(non_default)
 }
@@ -338,7 +361,7 @@ pub fn policy_from_patch(p: &KeyPatch) -> Result<KeyPolicy, String> {
     }
     if let Some(v) = p.budget_micro {
         if v < 0 {
-            return Err("budget_micro cannot be negative — 0 means no budget".to_string());
+            return Err("A budget cannot be negative: 0 means no budget".to_string());
         }
         policy.budget_micro = v;
     }
@@ -352,7 +375,10 @@ pub fn policy_from_patch(p: &KeyPatch) -> Result<KeyPolicy, String> {
     ] {
         let Some(v) = supplied else { continue };
         if v < 0 {
-            return Err(format!("{label} cannot be negative — 0 means no limit"));
+            return Err(format!(
+                "{} cannot be negative: 0 means no limit",
+                sentence(label)
+            ));
         }
         match label {
             "rpm_limit" => policy.rpm_limit = v,
@@ -381,7 +407,7 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
         .cloned()
         .ok_or_else(|| {
             format!(
-                "no key with id {} — pass the id the Keys table (or lmgw__usage) shows",
+                "No key with id {}: pass the id the Keys table (or lmgw__usage) shows",
                 p.id
             )
         })?;
@@ -479,7 +505,7 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
 
     if let Some(v) = p.budget_micro {
         if v < 0 {
-            return Err("budget_micro cannot be negative — 0 means no budget".to_string());
+            return Err("A budget cannot be negative: 0 means no budget".to_string());
         }
         if v != policy.budget_micro {
             policy.budget_micro = v;
@@ -505,7 +531,10 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
     ] {
         let Some(v) = supplied else { continue };
         if v < 0 {
-            return Err(format!("{label} cannot be negative — 0 means no limit"));
+            return Err(format!(
+                "{} cannot be negative: 0 means no limit",
+                sentence(label)
+            ));
         }
         if v == current {
             continue;
@@ -601,7 +630,7 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
             ok: true,
             id: key.id,
             message: format!(
-                "'{}' already reads exactly that — nothing written",
+                "Key '{}' already reads exactly that: nothing was written",
                 key.name
             ),
             name: key.name,
@@ -630,7 +659,7 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
         .map_err(|e| e.to_string())?;
         if rows == 0 {
             return Err(format!(
-                "key {} disappeared between reading it and writing it — nothing was changed",
+                "Key {} disappeared between reading it and writing it: nothing was changed",
                 key.id
             ));
         }
@@ -662,6 +691,10 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
             if key.kind == ApiKeyKind::Device {
                 crate::transfers::device_ended(state, key.id, &key.name, false).await;
             }
+        } else {
+            // Any other move (a name, a scope, a budget, switched back on)
+            // reaches the other open pages that list keys the same way.
+            state.telemetry.keys(key.id, "changed");
         }
         if changed.contains(&"expires_at") {
             state.devices.revocations.rearm();
@@ -687,8 +720,8 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
         if changed.contains(&"hosts_label") && hosts_label.is_none() {
             crate::web::chat_tasks::servers_gone(state).await;
         }
-        let published = published.map_err(|e| e.to_string())?;
-        state.mcp.reconcile(&published).await;
+        published.map_err(|e| e.to_string())?;
+        state.mcp.reconcile().await;
         // A session this key holds on `/mcp` has its own copy of `tools/list`;
         // nudge it to re-list, as a per-tool switch does.
         if changed
@@ -700,7 +733,15 @@ pub async fn key_set(state: &SharedState, p: KeyPatch) -> Result<dto::KeySaved, 
         Ok(dto::KeySaved {
             ok: true,
             id: key.id,
-            message: format!("'{}': updated {}", key.name, changed.join(", ")),
+            // In words, not field names: which ones changed is `changed`'s.
+            message: match !changed.is_empty()
+                && changed
+                    .iter()
+                    .all(|c| c.contains("scope") || *c == "device_tools")
+            {
+                true => format!("Saved {}'s scope", key.name),
+                false => format!("Saved {}", key.name),
+            },
             name: key.name,
             changed: changed.into_iter().map(String::from).collect(),
         })

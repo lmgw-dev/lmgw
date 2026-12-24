@@ -90,19 +90,19 @@ pub fn feed(state: &SharedState) -> Feed {
 /// Fetch and parse the published manifest. Sends a `PRIVATE-TOKEN` header when a
 /// feed token is configured (a private feed); anonymous otherwise.
 pub async fn fetch_manifest(state: &SharedState) -> anyhow::Result<ReleaseManifest> {
-    Ok(lmgw_update::fetch_manifest(&state.http, &feed(state)).await?)
+    Ok(lmgw_update::fetch_manifest(&state.fetch_http, &feed(state)).await?)
 }
 
 /// Check for a newer build. `Ok(None)` means up to date.
 pub async fn check(state: &SharedState, current: &str) -> anyhow::Result<Option<UpdateInfo>> {
-    Ok(lmgw_update::check(&state.http, &feed(state), current).await?)
+    Ok(lmgw_update::check(&state.fetch_http, &feed(state), current).await?)
 }
 
 /// Stream an installer (the RPM, or the Windows installer) to `dest`, verifying
 /// the manifest sha256 when present. On a hash mismatch the partial file is
 /// removed so a retry re-downloads cleanly.
 pub async fn download(state: &SharedState, artifact: &Artifact, dest: &Path) -> anyhow::Result<()> {
-    Ok(lmgw_update::download(&state.http, &feed(state), artifact, dest).await?)
+    Ok(lmgw_update::download(&state.fetch_http, &feed(state), artifact, dest).await?)
 }
 
 /// The installer's product name (`tauri.conf.json`'s `productName`): the

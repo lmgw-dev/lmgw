@@ -395,8 +395,9 @@ pub(super) fn tools() -> Vec<Builtin> {
             writes: false,
             description:
                 "List the weights files in a Hugging Face repo, each classified by role — \
-                 'weights', 'mmproj' (multimodal projector) or 'drafter' (speculative \
-                 decoding) — with its quantization label and size. Split GGUFs are collapsed \
+                 'weights', 'mmproj' (multimodal projector), 'drafter' (speculative \
+                 decoding) or 'imatrix' (an importance matrix a quantizer reads, which no \
+                 server loads) — with its quantization label and size. Split GGUFs are collapsed \
                  into one entry. A repo with nothing to list answers an empty `files` and a `note` saying so. Call this before lmgw__hf_add to choose a quantization. \
                  With target=image it lists .safetensors / .ckpt / .pt / .pth as well as \
                  .gguf, and names the roles of an image pipeline instead (diffusion, \
@@ -865,7 +866,7 @@ pub(super) fn tools() -> Vec<Builtin> {
             writes: false,
             description:
                 "What this computer can turn into text for a model, and what installing a \
-                 package would add (Settings › Documents). formats: each kind of file (plain \
+                 package would add (Settings › Document conversion). formats: each kind of file (plain \
                  text, office files, PDF, scanned pages and pictures, audio) with the handler \
                  that reads it here, how well (full, partial, none) and a plain sentence saying \
                  what the person gets or what is missing. tools: lmgw's own document reader (the \
@@ -902,7 +903,7 @@ pub(super) fn tools() -> Vec<Builtin> {
             writes: false,
             description:
                 "Who calls lmgw's docling-serve-compatible routes (/v1/convert/*), and what they \
-                 send (Settings › Documents, 'Who calls the docling route'). keys: one row per \
+                 send (Settings › Document conversion, 'Who calls the conversion route'). keys: one row per \
                  key that called them in the kept request log (most recent first), with its \
                  request and file counts, when it last called, the routes with counts, every \
                  docling option it set with its value and lmgw's outcome (honoured: done as \
@@ -929,15 +930,26 @@ pub(super) fn tools() -> Vec<Builtin> {
                  downloads); keeps the repos whose name has every query word; takes the originals, not \
                  uploads of them; ranks them by matched words, weights of their own, likes and downloads; \
                  and walks the top author's originals of the top one's kind to the first whose upload has a \
-                 file that fits by its size (an upload by the maker first, gated ones last); when none \
-                 fits, the card is the one closest to fitting (nothing_fits). It reads no file header, so \
-                 the card's marks are by size ('fits_by_size'), its `fit.cards` too (Min. cards by size, \
-                 Free VRAM on one card): lmgw__hf_repo with fit=true on the card's \
-                 upload reads the header (1 to 16 MiB) and checks exactly, a split and the experts in \
-                 RAM included. The file it picks is the best one a single card holds. A search usually costs 3 to 8 \
+                 file that fits (an upload by the maker first, gated ones last); when none fits, the card \
+                 is the one closest to fitting (nothing_fits). A file that fits by its size needs no \
+                 header, so that card's marks are by size ('fits_by_size'), its `fit.cards` too (Min. \
+                 cards by size, Free VRAM on one card): lmgw__hf_repo with fit=true on the card's upload \
+                 reads the header (1 to 16 MiB) and checks exactly, a split and the experts in RAM \
+                 included. A size is only an upper bound, since llama.cpp keeps a model's input \
+                 embeddings (a per-layer embedding table can be a third of the file) off the card, so \
+                 where size alone says a model's files don't fit, the walk reads that upload's headers \
+                 as hf_repo with fit=true does before it passes the model over, and its card's marks are \
+                 then the headers' (on a metered connection, or once Hugging Face failed a header \
+                 read in the same search, it reads none, says it couldn't check, and the notes say \
+                 why). The file it picks is the best one a single card holds. A search usually costs 3 to 8 \
                  Hugging Face requests: the two searches, two per model the walk reads (its uploads, a \
                  tree) plus one per gated or unanswered upload or further tree page, and the display \
-                 name; lmgw sets no bound of its own, the hub's limit is the bound. hub_budget carries \
+                 name. It reads headers only for a model size alone rules out and for one whose \
+                 uploads are all outside 4 to 8 bits per weight by their size (an upload whose files \
+                 fit by size goes first), not otherwise: then the reads hf_repo with fit=true would \
+                 make on that upload (one header of 1 to 16 MiB at least, every file near the card's \
+                 edge too), which a later hf_repo then finds read already. lmgw sets no \
+                 bound of its own, the hub's limit is the bound. hub_budget carries \
                  the hub's own RateLimit and RateLimit-Policy figures, near when fewer requests are left \
                  than this answer took; a limit used up before anything was found answers rate_limited \
                  with the seconds to the reset, and one used up partway keeps what was found, with a \

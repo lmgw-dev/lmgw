@@ -1,6 +1,7 @@
-//! Conversations — stored /v1/responses chains: observe and evict. The unit
-//! of eviction is always the whole chain (deleting single responses would
-//! strand a conversation a client is still extending).
+//! Stored responses — the /v1/responses chains the gateway keeps for
+//! `previous_response_id`: observe and evict. The unit of eviction is always
+//! the whole chain (deleting single responses would strand a chain a client
+//! is still extending).
 //!
 //! A list beside the opened chain on the shared split view, the chain in the
 //! path (`/traffic/conversations/<chain id>`; the old `?chain=` link lands
@@ -14,23 +15,24 @@ use lmgw_api_types::{ChainDetail, ChainRow, MessageAck, ResponseItem, ResponsesI
 use serde_json::json;
 
 use super::traffic::TrafficSwitch;
-use crate::fmt::{count_of, grouped};
+use crate::fmt::{count_of, grouped, log_time};
 use crate::url_state::use_query_signal;
 use crate::widgets::list_pane::{
-    query_without, seg, ListBox, ListHead, ListNav, ListRefs, ListSearch,
+    query_without, seg, ListBox, ListEmpty, ListHead, ListNav, ListNotice, ListRefs, ListSearch,
+    Nav,
 };
 use crate::widgets::nav_split::{
     provide_save_key, track_scroll, DetailHead, NavSplit, SplitConf, SplitState,
 };
 use crate::widgets::{
-    filter_words, matches_word, use_toasts, ActionRow, Dot, Ico, Icon, InfoRow, ListRow, MenuItem,
-    Modal, PrefGroup, RowMenu, StackRow, StateChip,
+    err_line, filter_words, matches_word, use_toasts, ActionRow, ConfirmDelete, Dot, Ico, Icon,
+    InfoRow, ListRow, LoadError, Loading, MenuItem, PrefGroup, RowMenu, StackRow, StateChip,
 };
 
 const CONF: SplitConf = SplitConf {
     class: "conv-split",
     width_key: "conversations.list.width",
-    list_width: (300, 38, 480),
+    list_width: SplitConf::LONG_LIST,
     detail_min: 420,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -73,13 +75,22 @@ fn state_of(c: &ChainRow) -> (Dot, String) {
 fn meta_of(c: &ChainRow) -> String {
     format!(
         "{} · {} · {} → {} tok · {} · {}",
-        c.last_at.get(0..16).unwrap_or(""),
+        log_time(&c.last_at).when,
         count_of(c.responses.max(0) as usize, "turns"),
         grouped(c.input_tokens.max(0) as u64),
         grouped(c.output_tokens.max(0) as u64),
         c.size,
         c.chain_id
     )
+}
+
+/// The toast and error key of an eviction: by the rules, or all of them.
+fn gc_action(scope: &str) -> &'static str {
+    if scope == "all" {
+        "Clearing the stored responses"
+    } else {
+        "Evicting the stored responses"
+    }
 }
 
 fn matches(c: &ChainRow, q: &str) -> bool {
@@ -108,6 +119,9 @@ pub fn TrafficConversations() -> impl IntoView {
         reload.get();
         crate::api::get::<ResponsesIndex>("/api/responses")
     });
+    let load_error =
+        Signal::derive(move || index.get().and_then(|r| r.err()).map(|e| e.to_string()));
+    let retry = Callback::new(move |()| bump());
     let sel = Memo::new(move |_| {
         params
             .with(|p| p.get("chain"))
@@ -152,6 +166,8 @@ pub fn TrafficConversations() -> impl IntoView {
         })
     });
     let count = Signal::derive(move || index.get().and_then(|r| r.ok()).map(|i| i.total_chains));
+    let responses =
+        Signal::derive(move || index.get().and_then(|r| r.ok()).map(|i| i.total_responses));
 
     let split = SplitState::new(CONF);
     let narrow = split.narrow;
@@ -167,13 +183,20 @@ pub fn TrafficConversations() -> impl IntoView {
     let nav = ListNav::new(ListRefs::new(), order, sel, narrow, open_row, |id| {
         format!("/traffic/conversations/{id}")
     });
+    let page = Nav::new();
     let back = Callback::new(move |()| {
         let q = query_without(&location.search.get_untracked(), &["chain"]);
         go.with_value(|g| g(format!("/traffic/conversations{q}"), false));
         request_animation_frame(move || nav.focus_list());
     });
 
+    let clear_confirm = RwSignal::new(false);
+    let clear_err = RwSignal::new(None::<String>);
+    let clearing = RwSignal::new(false);
     let gc = move |scope: &'static str| {
+        if scope == "all" {
+            clearing.set(true);
+        }
         spawn_local(async move {
             match crate::api::post::<MessageAck, _>(
                 "/api/op/responses_gc",
@@ -182,20 +205,24 @@ pub fn TrafficConversations() -> impl IntoView {
             .await
             {
                 Ok(done) => {
-                    toasts.ok(done.message);
+                    toasts.ok_for(gc_action(scope), done.message);
+                    clear_confirm.try_set(false);
                     bump();
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) if scope == "all" => {
+                    clear_err.try_set(Some(err_line(gc_action(scope), e)));
+                }
+                Err(e) => toasts.err_for(gc_action(scope), e),
             }
+            clearing.try_set(false);
         });
     };
-    let clear_confirm = RwSignal::new(false);
     let menu = Signal::derive(move || {
         vec![
             MenuItem::new("Evict by rules now", move || gc("rules"))
-                .title("Delete the conversations the eviction rules would delete next"),
+                .title("Delete the chains the eviction rules would delete next"),
             MenuItem::new("Clear all…", move || clear_confirm.set(true))
-                .title("Delete every stored conversation, ignoring the eviction rules"),
+                .title("Delete every stored response, ignoring the eviction rules"),
         ]
     });
     let sub = Signal::derive(move || match index.get() {
@@ -204,7 +231,7 @@ pub fn TrafficConversations() -> impl IntoView {
         Some(Ok(i)) => {
             let all = format!(
                 "{}, {}",
-                count_of(i.total_chains.max(0) as usize, "conversations"),
+                count_of(i.total_chains.max(0) as usize, "chains"),
                 count_of(i.total_responses.max(0) as usize, "responses")
             );
             if query.with(|q| q.trim().is_empty()) {
@@ -217,7 +244,7 @@ pub fn TrafficConversations() -> impl IntoView {
 
     let list = ViewFn::from(move || {
         let actions = ViewFn::from(move || {
-            view! { <RowMenu items=menu icon=Ico::More title="Conversations"/> }
+            view! { <RowMenu items=menu icon=Ico::More title="Stored responses"/> }
         });
         view! {
             <ListHead scrolled=nav.scrolled narrow=narrow title="Traffic" sub=sub actions=actions/>
@@ -225,7 +252,7 @@ pub fn TrafficConversations() -> impl IntoView {
             <ListSearch
                 nav=nav
                 query=query
-                placeholder="Search conversations"
+                placeholder="Search stored responses"
                 title="Chain id, model or status"
             />
             {move || {
@@ -234,7 +261,7 @@ pub fn TrafficConversations() -> impl IntoView {
                     .and_then(|r| r.ok())
                     .map(|idx| {
                         // The server lists the most recently active
-                        // conversations only; the total above counts all of
+                        // chains only; the total above counts all of
                         // them, so the gap is said.
                         let listed = idx.chains.len() as i64;
                         let mut lines = vec![idx.rules.clone()];
@@ -247,42 +274,18 @@ pub fn TrafficConversations() -> impl IntoView {
                         view! { <div class="mlist-note">{lines.join(" · ")}</div> }
                     })
             }}
-            {move || {
-                index
-                    .get()
-                    .and_then(|r| r.err())
-                    .map(|e| {
-                        view! {
-                            <div class="notice err mlist-notice">
-                                "Could not load — " {e.to_string()} " "
-                                <button class="btn sm" on:click=move |_| bump()>
-                                    "Retry"
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
-            <ListBox nav=nav label="Conversations">
-                <Show when=move || index.get().is_none()>
-                    <div class="mlist-empty">"Loading…"</div>
-                </Show>
-                <Show when=move || {
-                    index.get().is_some_and(|r| r.is_ok()) && shown.with(Vec::is_empty)
-                }>
-                    <div class="mlist-empty">
-                        {move || {
-                            if chains.with(Vec::is_empty) {
-                                "No stored conversations — /v1/responses chains appear here."
-                                    .to_string()
-                            } else {
-                                format!(
-                                    "No conversations match \u{201c}{}\u{201d}",
-                                    query.get().trim(),
-                                )
-                            }
-                        }}
-                    </div>
-                </Show>
+            <ListNotice error=load_error what="the stored response list" retry=retry/>
+            <ListBox nav=nav label="Stored responses">
+                <ListEmpty
+                    loaded=Signal::derive(move || index.get().is_some_and(|r| r.is_ok()))
+                    error=load_error
+                    empty=Signal::derive(move || shown.with(Vec::is_empty))
+                    query=query
+                    things="stored responses"
+                    action="/v1/responses chains appear here"
+                    what="the stored response list"
+                    retry=retry
+                />
                 <For
                     each=move || shown.get()
                     key=|c| {
@@ -336,10 +339,9 @@ pub fn TrafficConversations() -> impl IntoView {
                     })
                     narrow=narrow
                     back=back
-                    on_deleted=Callback::new(move |()| {
-                        bump();
-                        back.run(());
-                    })
+                    nav=nav
+                    page=page
+                    on_deleted=Callback::new(move |()| bump())
                 />
             </Show>
         }
@@ -355,27 +357,27 @@ pub fn TrafficConversations() -> impl IntoView {
             list=list
             detail=detail
         />
-        <Modal open=clear_confirm title="Clear all conversations">
-            <p>"Delete every stored conversation, ignoring the eviction rules?"</p>
-            <div class="row" style="justify-content:flex-end">
-                <button class="btn ghost" on:click=move |_| clear_confirm.set(false)>
-                    "Keep them"
-                </button>
-                <button
-                    class="btn danger"
-                    on:click=move |_| {
-                        clear_confirm.set(false);
-                        gc("all");
-                    }
-                >
-                    "Clear all"
-                </button>
-            </div>
-        </Modal>
+        <ConfirmDelete
+            open=clear_confirm
+            kind="stored responses"
+            verb="Clear"
+            keep="Keep them"
+            question=Signal::derive(move || {
+                let n = count.get().unwrap_or(0).max(0) as usize;
+                format!(
+                    "Clear every stored response chain ({} with {}), ignoring the eviction rules? A client can no longer continue any of them.",
+                    count_of(n, "chains"),
+                    count_of(responses.get().unwrap_or(0).max(0) as usize, "responses"),
+                )
+            })
+            busy=clearing
+            error=clear_err
+            on_confirm=Callback::new(move |()| gc("all"))
+        />
     }
 }
 
-/// Nothing opened: what conversations are, and what is kept of them.
+/// Nothing opened: what stored responses are, and what is kept of them.
 #[component]
 fn ConvStatus(
     narrow: Memo<bool>,
@@ -394,8 +396,8 @@ fn ConvStatus(
         <DetailHead
             narrow=narrow
             back=back
-            back_label="Back to the conversations"
-            title=Signal::derive(|| "Conversations".to_string())
+            back_label="Back to the stored responses"
+            title=Signal::derive(|| "Stored responses".to_string())
             scrolled=scrolled
         />
         <div
@@ -409,10 +411,11 @@ fn ConvStatus(
                         <Icon ico=Ico::Chat/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Conversations"</h1>
+                        <h2>"Stored responses"</h2>
+                        <div class="sub">"Response chains stored for previous_response_id"</div>
                         <div class="sub">
-                            "Conversations a client keeps on the gateway through /v1/responses (store: true). "
-                            "Pick one to read its turns; a whole conversation is what is deleted, never one turn."
+                            "A client keeps them on the gateway through /v1/responses (store: true). "
+                            "Pick one to read its turns; a whole chain is what is deleted, never one turn."
                         </div>
                     </div>
                 </div>
@@ -434,7 +437,7 @@ fn ConvStatus(
                             .map(|i| {
                                 view! {
                                     <InfoRow
-                                        title="Conversations"
+                                        title="Chains"
                                         value=grouped(i.total_chains.max(0) as u64)
                                     />
                                     <InfoRow
@@ -456,12 +459,20 @@ fn ChainView(
     row: Signal<Option<ChainRow>>,
     narrow: Memo<bool>,
     back: Callback<()>,
+    /// The list, for the row the selection moves on to after a delete.
+    nav: ListNav<String>,
+    page: Nav,
+    /// The chain went: the list reads again.
     on_deleted: Callback<()>,
 ) -> impl IntoView {
     let toasts = use_toasts();
+    let location = use_location();
     // The answer carries the id it was asked for: one for a chain no longer
-    // opened is not shown.
+    // opened is not shown. Read again when the gateway is back after an
+    // outage.
+    let reconnect = crate::live::use_reconnect();
     let detail = LocalResource::new(move || {
+        reconnect.track();
         let chain_id = id.get();
         async move {
             let res = crate::api::get::<ChainDetail>(format!(
@@ -478,27 +489,49 @@ fn ChainView(
         detail.get().filter(|(i, _)| *i == want).map(|(_, r)| r)
     });
     let confirm = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let delete_err = RwSignal::new(None::<String>);
     let delete = move || {
         let chain_id = id.get_untracked();
+        // The row the selection moves on to, planned from the list as drawn.
+        let after = nav.before_delete(&chain_id);
+        deleting.set(true);
         spawn_local(async move {
-            match crate::api::post::<MessageAck, _>(
+            let res = crate::api::post::<MessageAck, _>(
                 "/api/op/response_chain_delete",
                 &json!({ "chain_id": chain_id }),
             )
-            .await
-            {
+            .await;
+            deleting.try_set(false);
+            let gone = res.is_ok();
+            match res {
                 Ok(_) => {
-                    toasts.ok("conversation deleted");
+                    toasts.ok_for(
+                        "Deleting the stored response chain",
+                        "Stored response chain deleted",
+                    );
+                    confirm.try_set(false);
                     on_deleted.run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    delete_err.try_set(Some(err_line("Deleting the stored response chain", e)));
+                }
             }
+            let search = location.search.get_untracked();
+            after.finish(page, gone, |next| match next {
+                Some(n) => chain_href(n, &search),
+                None => format!(
+                    "/traffic/conversations{}",
+                    query_without(&search, &["chain"])
+                ),
+            });
         });
     };
     let more = Signal::derive(move || {
         vec![
-            MenuItem::new("Delete conversation…", move || confirm.set(true))
-                .title("Delete this conversation and all its responses"),
+            MenuItem::new("Delete stored response chain…", move || confirm.set(true))
+                .destructive()
+                .title("Delete this chain and all its responses"),
         ]
     });
     let scrolled = RwSignal::new(false);
@@ -512,7 +545,7 @@ fn ChainView(
         <DetailHead
             narrow=narrow
             back=back
-            back_label="Back to the conversations"
+            back_label="Back to the stored responses"
             title=title
             scrolled=scrolled
             more=more
@@ -528,7 +561,7 @@ fn ChainView(
                         <Icon ico=Ico::Chat/>
                     </div>
                     <div class="hero-text">
-                        <h1>{move || title.get()}</h1>
+                        <h2>{move || title.get()}</h2>
                         <div class="sub mono-sub">{move || id.get()}</div>
                         {move || {
                             row.get()
@@ -550,7 +583,7 @@ fn ChainView(
                     row.get()
                         .map(|c| {
                             view! {
-                                <PrefGroup title="Conversation">
+                                <PrefGroup title="Chain">
                                     <InfoRow title="Model" value=c.model.clone() mono=true/>
                                     <InfoRow title="Turns" value=c.responses.to_string()/>
                                     <InfoRow
@@ -562,22 +595,28 @@ fn ChainView(
                                         )
                                     />
                                     <InfoRow title="Size" value=c.size.clone()/>
-                                    <InfoRow
-                                        title="Started"
-                                        value=c.first_at.get(0..16).unwrap_or("").to_string()
-                                    />
-                                    <InfoRow
-                                        title="Last activity"
-                                        value=c.last_at.get(0..16).unwrap_or("").to_string()
-                                    />
+                                    <InfoRow title="Started" value=log_time(&c.first_at).when/>
+                                    <InfoRow title="Last activity" value=log_time(&c.last_at).when/>
                                     <InfoRow title="Last response" value=c.head_id.clone() mono=true/>
                                 </PrefGroup>
                             }
                         })
                 }}
                 {move || match current.get() {
-                    None => view! { <div class="mdetail-empty">"Loading…"</div> }.into_any(),
-                    Some(Err(e)) => view! { <div class="notice err">{e}</div> }.into_any(),
+                    None => {
+                        view! { <Loading what="the response chain" retry=Callback::new(move |()| detail.refetch())/> }
+                            .into_any()
+                    }
+                    Some(Err(e)) => {
+                        view! {
+                            <LoadError
+                                what="the response chain"
+                                error=Signal::derive(move || Some(e.clone()))
+                                retry=Callback::new(move |()| detail.refetch())
+                            />
+                        }
+                            .into_any()
+                    }
                     Some(Ok(d)) => {
                         d.responses
                             .into_iter()
@@ -589,23 +628,28 @@ fn ChainView(
                 }}
             </div>
         </div>
-        <Modal open=confirm title="Delete conversation">
-            <p>"Delete this conversation and all its responses?"</p>
-            <div class="row" style="justify-content:flex-end">
-                <button class="btn ghost" on:click=move |_| confirm.set(false)>
-                    "Keep it"
-                </button>
-                <button
-                    class="btn danger"
-                    on:click=move |_| {
-                        confirm.set(false);
-                        delete();
-                    }
-                >
-                    "Delete"
-                </button>
-            </div>
-        </Modal>
+        // Named by its id (a model has many chains), with the model and its
+        // last activity in what goes with it.
+        <ConfirmDelete
+            open=confirm
+            kind="stored response chain"
+            name=Signal::derive(move || id.get())
+            consequence=Signal::derive(move || {
+                row.get()
+                    .map(|c| {
+                        let n = count_of(c.responses.max(0) as usize, "responses");
+                        let model = if c.model.is_empty() { String::new() } else { format!(" with {}", c.model) };
+                        format!(
+                            "The chain and its {n}{model} go; the last was {}. A client can no longer continue it.",
+                            log_time(&c.last_at).when,
+                        )
+                    })
+                    .unwrap_or_else(|| "The chain and all its responses go. A client can no longer continue it.".into())
+            })
+            busy=deleting
+            error=delete_err
+            on_confirm=Callback::new(move |()| delete())
+        />
     }
 }
 
@@ -619,7 +663,7 @@ fn TurnGroup(n: usize, r: ResponseItem) -> impl IntoView {
         "{} → {} tok · {}",
         r.input_tokens.unwrap_or(0),
         r.output_tokens.unwrap_or(0),
-        r.created_at.get(0..16).unwrap_or(""),
+        log_time(&r.created_at).when,
     );
     let suffix = ViewFn::from(move || {
         let status = status.clone();

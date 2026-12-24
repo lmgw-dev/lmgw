@@ -52,7 +52,7 @@ pub(super) fn GpuButton(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                 None => "GPU".to_string(),
             };
             t.push_str(&format!(
-                " · {} · {} resident",
+                " · {} · {} in memory",
                 if v.active {
                     "admitting"
                 } else {
@@ -68,7 +68,7 @@ pub(super) fn GpuButton(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                 0 => {}
                 n => t.push_str(&format!(" · {n} downloading")),
             }
-            t.push_str(" — click for what is resident and what waits");
+            t.push_str(" — click for what is in memory and what waits");
             t
         })
     };
@@ -162,7 +162,12 @@ pub(super) fn GpuPanel(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                     // `!= 0` rather than `> 0`: inside `view!` a bare `>`
                     // closes the tag.
                     <Show when=move || capacity != 0>
-                        <div class="progress split" style="margin-top:8px">
+                        <div
+                            class="progress split"
+                            style="margin-top:8px"
+                            role="img"
+                            aria-label=crate::gpu_figures::bar_words(&v)
+                        >
                             <i
                                 style=move || format!("width:{:.1}%", split().0)
                                 title="in use"
@@ -207,7 +212,7 @@ pub(super) fn GpuPanel(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                                 );
                                 let title = match (&r.note, r.idle_seconds) {
                                     (Some(n), _) => n.clone(),
-                                    (None, Some(s)) => format!("idle {s}s"),
+                                    (None, Some(s)) => format!("idle {s} s"),
                                     (None, None) => "not routed to by lmgw yet".into(),
                                 };
                                 view! {
@@ -232,11 +237,11 @@ pub(super) fn GpuPanel(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                             let empty = resident.is_empty();
                             move || empty
                         }>
-                            <span class="dim mono-sm">"nothing resident"</span>
+                            <span class="dim mono-sm">"nothing in memory"</span>
                         </Show>
                     </div>
                     <div class="dim mini-note">
-                        {format!("estimated resident {}", fmt_bytes(estimated))}
+                        {format!("estimated in memory {}", fmt_bytes(estimated))}
                         {reason.map(|r| format!(" — {r}")).unwrap_or_default()}
                     </div>
                     <Show when=move || hold_active>
@@ -259,7 +264,7 @@ pub(super) fn GpuPanel(vram: Memo<Option<VramStatus>>) -> impl IntoView {
                                             <span>{w.alias.clone()}</span>
                                             <span class="dim">
                                                 {format!(
-                                                    "needs {} · {} · waiting {:.1}s",
+                                                    "needs {} · {} · waiting {:.1} s",
                                                     fmt_bytes(w.needs_bytes),
                                                     w.stage,
                                                     w.waiting_ms as f64 / 1000.0,

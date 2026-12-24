@@ -14,7 +14,7 @@ event: tool
 data: {"call_id":"c1","content":[{"text":"abandoned when the run was cancelled; it had already been sent, so it may still have run","type":"text"}],"event":"result","index":0,"is_error":true,"ms":0,"name":"stub__slow","output":"abandoned when the run was cancelled; it had already been sent, so it may still have run","server_label":"stub","structured_content":null,"ui_resource":null}
 
 event: error
-data: {"code":"superseded","message":"a newer turn of this thread started (or the thread went away), so this reply was stopped and is not saved"}
+data: {"code":"superseded","message":"a newer turn of this thread started, a message it answers was deleted, or the thread went away, so this reply was stopped and is not saved"}
 
 event: done
 data: {"aborted":true}

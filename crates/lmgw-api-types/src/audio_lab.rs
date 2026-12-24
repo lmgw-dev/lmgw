@@ -39,6 +39,9 @@ pub struct AudioLabModel {
     pub task: String,
     /// `offline` or `streaming`; only a streaming model can stream speech.
     pub mode: String,
+    /// Where its container runs, `gpu` or `cpu`: a CPU row serves under the
+    /// GPU hold.
+    pub runs_on: String,
 }
 
 /// `GET /audio-lab/api/models`. `R` is the shape of a container row: the

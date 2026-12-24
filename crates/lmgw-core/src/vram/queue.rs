@@ -412,6 +412,7 @@ impl VramScheduler {
         };
         let grant = self.note_growth(
             target,
+            &p.cards,
             grant,
             (headroom + p.engine, margin + p.engine, floor + p.engine),
             cap.free,
@@ -827,6 +828,7 @@ impl VramScheduler {
             if let Some(grant) = go {
                 let grant = self.note_growth(
                     target,
+                    &p.cards,
                     grant,
                     (headroom + p.engine, margin + p.engine, floor + p.engine),
                     cap.free,
@@ -1301,10 +1303,15 @@ pub(crate) fn broadcast(state: &SharedState) {
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    // Numbered now, sent only if no later view went out first
+    // (`frame_order.rs`): views built concurrently can finish out of order.
+    let ticket = state.vram.frames.ticket();
     let st = state.clone();
     rt.spawn(async move {
         let view = st.vram.view(&st).await;
-        st.telemetry.vram(view);
+        st.vram
+            .frames
+            .send_if_newest(ticket, || st.telemetry.vram(view));
     });
 }
 
@@ -1360,10 +1367,11 @@ impl VramScheduler {
     /// too. An image pipeline's partial grant sets its context aside inside
     /// itself (`partial::Room`), the image margin's stand-in: the margin is
     /// in the grant, never given up, and what it keeps beside it is less
-    /// by it.
+    /// by it. `cards`: the placement's, which the warning names one of.
     pub(super) fn note_growth(
         &self,
         target: &Target,
+        cards: &[super::nvml::DeviceId],
         grant: super::partial::Grant,
         (headroom, margin, floor): (u64, u64, u64),
         free: u64,
@@ -1377,7 +1385,7 @@ impl VramScheduler {
             }
             Grant::Partial(g) => (g.bytes, (headroom, margin, floor)),
         };
-        let Some(note) = self.growth_let_go(target, bytes, kept, free) else {
+        let Some(note) = self.growth_let_go(target, cards, bytes, kept, free) else {
             return grant;
         };
         match grant {

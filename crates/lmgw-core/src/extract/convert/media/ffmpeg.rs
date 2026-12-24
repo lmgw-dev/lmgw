@@ -103,7 +103,7 @@ impl FfmpegError {
             Self::NoDecoder(d) => format!(
                 "the ffmpeg here cannot decode this video's sound ({d}): Fedora's ffmpeg-free \
                  lacks some decoders; the ffmpeg package from RPM Fusion has them (Settings › \
-                 Documents lists the decoders found)"
+                 Document conversion lists the decoders found)"
             ),
             Self::Timeout => format!(
                 "ffmpeg did not finish within FFMPEG_TIMEOUT ({} s) and was stopped",

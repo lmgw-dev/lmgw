@@ -27,18 +27,55 @@ use lmgw_api_types::{
 };
 use serde_json::json;
 
+mod name_breaks;
 mod revision;
 
 use super::wizard::{self, file_role, Planned};
 use crate::catalog::use_model_catalog;
 use crate::fmt::{fmt_bytes, grouped};
 use crate::widgets::{
-    filter_words, use_toasts, Facet, FacetSet, FilterBar, Ico, Icon, MenuItem, Modal, ModalFooter,
-    PageFrame, RowMenu, Toasts,
+    filter_words, use_toasts, ConfirmDelete, Facet, FacetSet, FilterBar, Ico, Icon, LoadError,
+    Loading, MenuItem, PageFrame, RowMenu, Toasts,
 };
 
 /// The four container targets, in the order the page lists them.
 const TARGETS: [&str; 4] = ["chat", "aux", "audio", "image"];
+
+/// What a row's `hf_set` press is called in its toast.
+fn action_word(action: &str) -> &'static str {
+    match action {
+        "cancel" => "Cancelling the download",
+        "retry" | "resume" => "Resuming the download",
+        "redownload" => "Downloading again",
+        "delete" => "Deleting the file",
+        _ => "The download action",
+    }
+}
+
+/// A state word that stands alone starts upper case ("Downloading").
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// A target's class, as a sentence names it.
+fn target_label(t: &str) -> &str {
+    match t {
+        "aux" => "embedding",
+        other => other,
+    }
+}
+
+/// "chat", "chat and audio", "chat, audio and image".
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
 
 /// Jobs feed key of the transfer for one tracked download row.
 fn job_key(id: i64) -> String {
@@ -332,6 +369,15 @@ pub fn Downloads() -> impl IntoView {
     let catalog = use_model_catalog();
     let data = DlData::new();
     let confirm = RwSignal::new(None::<FileItem>);
+    // Back after an outage: everything is read again.
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() {
+            data.load();
+        }
+        n
+    });
 
     // Re-fetch the durable rows when a transfer starts or ends; the bytes in
     // between arrive on the feed, so there is nothing to poll for.
@@ -551,7 +597,9 @@ pub fn Downloads() -> impl IntoView {
             };
             [
                 ("chat", "Chat"),
-                ("aux", "Aux"),
+                // The short name: the filter row has no room for the class's whole
+                // name ("Embeddings, rerank and decisions") at 800 px.
+                ("aux", "Embeddings"),
                 ("audio", "Audio"),
                 ("image", "Image"),
             ]
@@ -648,13 +696,14 @@ pub fn Downloads() -> impl IntoView {
             checking.set(false);
             data.load();
             if !errs.is_empty() {
-                toasts.err(format!("update check: {}", errs.join("; ")));
+                toasts.err(format!("Update check failed: {}", errs.join("; ")));
             } else if found > 0 {
                 toasts.ok(format!(
-                    "{found} update(s) available — re-download to fetch"
+                    "{} available — re-download to fetch",
+                    crate::fmt::count_of(found as usize, "updates")
                 ));
             } else {
-                toasts.ok("everything is current");
+                toasts.ok("Everything is current");
             }
         });
     };
@@ -777,51 +826,70 @@ pub fn Downloads() -> impl IntoView {
                         total=total
                         noun="files"
                         facets=FacetSet { items: facets, active: facet }
+                        counts_known=Signal::derive(move || data.rows.with(Option::is_some))
                     />
                 }
             }
         >
-            <div class="dl-flow">
+            <div class="detail-flow dl-flow">
+                <LoadError
+                    what=move || {
+                        if data.rows.with(Option::is_some) {
+                            "the downloads again (the list shows the last read)"
+                        } else {
+                            "the downloads"
+                        }
+                    }
+                    error=Signal::derive(move || data.error.get())
+                    retry=Callback::new(move |()| data.load())
+                />
+                // A directory that could not be listed is a consequence when
+                // the list itself failed: said only beside a list that loaded,
+                // and once for every class whose directory failed.
                 {move || {
-                    data.error
-                        .get()
-                        .map(|e| {
-                            let stale = data.rows.with(Option::is_some);
-                            view! {
-                                <div class="notice err row">
-                                    {if stale { "Refreshing the list failed: " } else { "Loading downloads failed: " }}
-                                    {e}
-                                    <button class="btn ghost sm" on:click=move |_| data.load()>
-                                        "Retry"
-                                    </button>
-                                </div>
-                            }
-                        })
-                }}
-                {move || {
-                    data.disk
-                        .with(|d| {
-                            d.iter()
-                                .filter_map(|(t, r)| r.as_ref().err().map(|e| format!("{t}: {e}")))
-                                .collect::<Vec<_>>()
-                        })
-                        .into_iter()
-                        .map(|e| {
-                            view! {
-                                <div class="notice warn">
-                                    "Could not list a models dir, so its files show no size, users or on-disk state: "
-                                    {e}
-                                </div>
-                            }
-                        })
-                        .collect_view()
+                    if data.error.with(Option::is_some) || data.rows.with(Option::is_none) {
+                        return None;
+                    }
+                    let failed = data.disk.with(|d| {
+                        let mut v: Vec<(&'static str, String)> = d
+                            .iter()
+                            .filter_map(|(t, r)| r.as_ref().err().map(|e| (*t, e.clone())))
+                            .collect();
+                        v.sort_by_key(|(t, _)| TARGETS.iter().position(|x| x == t));
+                        v
+                    });
+                    if failed.is_empty() {
+                        return None;
+                    }
+                    let classes =
+                        and_list(&failed.iter().map(|(t, _)| target_label(t)).collect::<Vec<_>>());
+                    let detail = failed
+                        .iter()
+                        .map(|(t, e)| format!("{}: {e}", target_label(t)))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut errors = failed.iter().map(|(_, e)| e.as_str()).collect::<Vec<_>>();
+                    errors.dedup();
+                    let why = if errors.len() == 1 {
+                        errors[0].to_string()
+                    } else {
+                        "each says why in this line's tooltip".to_string()
+                    };
+                    Some(view! {
+                        <div class="notice warn" title=detail>
+                            {format!(
+                                "Could not list the {classes} models {}, so those files show no size, users or on-disk state: {why}",
+                                if failed.len() == 1 { "directory" } else { "directories" },
+                            )}
+                        </div>
+                    })
                 }}
                 // What the models run in, downloading for the graphics card
                 // (machine-check design §5, D16): a model download fetches it
                 // too, and so does a first start.
                 <crate::gpu_download::GpuPulls/>
                 <Show when=move || data.rows.with(Option::is_none) && data.error.with(Option::is_none)>
-                    <div class="dl-empty">"Loading…"</div>
+                    <Loading what="the download list" retry=Callback::new(move |()| data.load())/>
                 </Show>
                 <Show when=move || data.rows.with(|r| r.as_ref().is_some_and(Vec::is_empty))>
                     <div class="dl-empty">
@@ -859,10 +927,10 @@ impl RowCtx {
         spawn_local(async move {
             match crate::api::post::<MessageAck, _>("/api/op/hf_set", &body).await {
                 Ok(_) => {
-                    self.toasts.ok(ok);
+                    self.toasts.ok_for(action_word(action), ok);
                     self.data.load();
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for(action_word(action), e),
             }
         });
     }
@@ -891,6 +959,7 @@ fn status_chip(f: &FileItem, job: Option<&JobRow>) -> AnyView {
                     j.stage.clone()
                 }
             });
+        let label = upper_first(&label);
         return view! {
             <span class="chip info"><span class="dot"></span>{label}</span>
         }
@@ -901,8 +970,8 @@ fn status_chip(f: &FileItem, job: Option<&JobRow>) -> AnyView {
         // the connection is metered, and Resume goes on from its `.part`.
         if let Some(why) = f.error.clone().filter(|e| !e.is_empty()) {
             let label = match why.starts_with("Paused: metered connection") {
-                true => "paused: metered connection",
-                false => "paused",
+                true => "Paused: metered connection",
+                false => "Paused",
             };
             return view! {
                 <span class="chip off" title=why>
@@ -915,36 +984,36 @@ fn status_chip(f: &FileItem, job: Option<&JobRow>) -> AnyView {
         return view! {
             <span class="chip err" title="No transfer is running for it: the last shutdown cut it off">
                 <span class="dot"></span>
-                "interrupted"
+                "Interrupted"
             </span>
         }
         .into_any();
     }
     match f.status.as_str() {
         "done" if f.on_disk == Some(false) => view! {
-            <span class="chip err" title="Tracked as downloaded, but the file is not in the models dir any more">
+            <span class="chip err" title="Tracked as downloaded, but the file is not in the models directory any more">
                 <span class="dot"></span>
-                "missing"
+                "Missing"
             </span>
         }
         .into_any(),
-        "done" => view! { <span class="chip ok"><span class="dot"></span>"done"</span> }.into_any(),
+        "done" => view! { <span class="chip ok"><span class="dot"></span>"Done"</span> }.into_any(),
         "failed" => view! {
             <span class="chip err" title=f.error.clone().unwrap_or_default()>
                 <span class="dot"></span>
-                "failed"
+                "Failed"
             </span>
         }
         .into_any(),
         "update_available" => view! {
             <span class="chip info" title="the file changed on Hugging Face">
                 <span class="dot"></span>
-                "update available"
+                "Update available"
             </span>
         }
         .into_any(),
         other => {
-            view! { <span class="chip off"><span class="dot"></span>{other.to_string()}</span> }
+            view! { <span class="chip off"><span class="dot"></span>{upper_first(other)}</span> }
                 .into_any()
         }
     }
@@ -1021,7 +1090,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                 Ok(p) => p,
                 Err(e) => {
                     planning.set(false);
-                    ctx.toasts.err(format!("plan failed: {e}"));
+                    ctx.toasts.err_for("Planning", e);
                     return;
                 }
             };
@@ -1041,7 +1110,11 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                 Ok(_) => {
                     let warn = match plan.warnings.len() {
                         0 => String::new(),
-                        n => format!(" ({n} planner warning(s): {})", plan.warnings.join("; ")),
+                        n => format!(
+                            " ({}: {})",
+                            crate::fmt::count_of(n, "planner warnings"),
+                            plan.warnings.join("; ")
+                        ),
                     };
                     ctx.toasts.ok(format!(
                         "{} created from the planned parameters{warn} — start it from Models \
@@ -1051,7 +1124,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                     ctx.catalog_refresh.try_run(());
                     ctx.data.load();
                 }
-                Err(e) => ctx.toasts.err(e.to_string()),
+                Err(e) => ctx.toasts.err_for("Creating the model", e),
             }
         });
     };
@@ -1065,7 +1138,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                         class="icon-btn"
                         title="Stop this transfer; the entry stays and can be resumed"
                         aria-label="Stop"
-                        on:click=move |_| item.with_value(|f| ctx.hf_set("cancel", f, "cancel requested"))
+                        on:click=move |_| item.with_value(|f| ctx.hf_set("cancel", f, "Cancel requested"))
                     >
                         <Icon ico=Ico::Stop/>
                     </button>
@@ -1081,7 +1154,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                         class="icon-btn"
                         title=label
                         aria-label=label
-                        on:click=move |_| item.with_value(|f| ctx.hf_set("redownload", f, "download started"))
+                        on:click=move |_| item.with_value(|f| ctx.hf_set("redownload", f, "Download started"))
                     >
                         <Icon ico=redl_icon/>
                     </button>
@@ -1126,7 +1199,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
         if redl_label.is_none() && item.with_value(|f| f.status == "done") {
             v.push(
                 MenuItem::new("Re-download", move || {
-                    item.with_value(|f| ctx.hf_set("redownload", f, "download started"))
+                    item.with_value(|f| ctx.hf_set("redownload", f, "Download started"))
                 })
                 .disabled(busy)
                 .title("Fetch the file again from Hugging Face"),
@@ -1138,7 +1211,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
         if !busy && item.with_value(FileItem::in_flight) {
             v.push(
                 MenuItem::new("Cancel download", move || {
-                    item.with_value(|f| ctx.hf_set("cancel", f, "download canceled"))
+                    item.with_value(|f| ctx.hf_set("cancel", f, "Download cancelled"))
                 })
                 .title("Don't go on with it; the bytes kept for Resume are deleted"),
             );
@@ -1148,7 +1221,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                 let rel = item.with_value(|f| f.rel.clone());
                 let _ = window().navigator().clipboard().write_text(&rel);
             })
-            .title("Its path under the models dir, as a model's file field takes it"),
+            .title("Its path under the models directory, as a model's file field takes it"),
         );
         v.push(
             MenuItem::new("Delete file…", move || {
@@ -1177,6 +1250,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
         "guessed from the filename"
     };
     let name = f.rel.rsplit('/').next().unwrap_or(&f.rel).to_string();
+    let menu_name = name.clone();
     let sub = f.file.strip_suffix(&name).unwrap_or("").to_string();
     let sub = if with_repo {
         format!("{}/{sub}", f.repo)
@@ -1223,13 +1297,14 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
     };
     let role = f.role.clone();
     let target = f.target.clone();
-    let users_line = users.unwrap_or_else(|| "unused".to_string());
+    let users_line = users.unwrap_or_else(|| "Unused".to_string());
     view! {
         <div class="prow dl-row" class:companion=f.companion>
             <div class="prow-text">
                 <span class="prow-title dl-name" title=file_title>
-                    {(!sub.is_empty()).then(|| view! { <span class="pfx">{sub.clone()}</span> })}
-                    {name}
+                    {(!sub.is_empty())
+                        .then(|| view! { <span class="pfx">{name_breaks::breakable(&sub)}</span> })}
+                    {name_breaks::breakable(&name)}
                     {(!rev_short.is_empty()).then(|| view! { <span class="dim">" " {rev_short}</span> })}
                 </span>
                 <span class="prow-sub dl-sub">
@@ -1250,7 +1325,7 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
                             Some(view! { <span class="icon-btn-slot" aria-hidden="true"></span> }.into_any())
                         })
                 }}
-                <RowMenu items=menu/>
+                <RowMenu items=menu for_name=menu_name/>
             </div>
         </div>
     }
@@ -1258,13 +1333,22 @@ fn FileRow(f: FileItem, ctx: RowCtx, #[prop(optional)] with_repo: bool) -> impl 
 
 /// The one delete question for the page: untracking removes the file from
 /// disk, and a file a model still uses leaves that model unable to start.
+/// The dialog stays open, its button busy, until the answer: a failure is
+/// said in it.
 #[component]
 fn DeleteModal(confirm: RwSignal<Option<FileItem>>, ctx: RowCtx) -> impl IntoView {
     let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    // The file asked about; kept while the dialog closes.
+    let asked = RwSignal::new(None::<FileItem>);
     Effect::new(move |_| {
-        let want = confirm.with(Option::is_some);
-        if open.get_untracked() != want {
-            open.set(want);
+        let want = confirm.get();
+        if let Some(f) = &want {
+            asked.set(Some(f.clone()));
+        }
+        if open.get_untracked() != want.is_some() {
+            open.set(want.is_some());
         }
     });
     Effect::new(move |_| {
@@ -1272,47 +1356,59 @@ fn DeleteModal(confirm: RwSignal<Option<FileItem>>, ctx: RowCtx) -> impl IntoVie
             confirm.set(None);
         }
     });
+    let name = Signal::derive(move || {
+        asked
+            .with(|f| f.as_ref().map(|f| f.rel.clone()))
+            .unwrap_or_default()
+    });
+    let consequence = Signal::derive(move || {
+        asked.with(|f| {
+            let Some(f) = f else { return String::new() };
+            let mut text = "It is untracked and removed from disk.".to_string();
+            if !f.used_by.is_empty() {
+                text.push_str(&format!(
+                    " Used by {}: it will not start until the file is back.",
+                    f.used_by.join(", ")
+                ));
+            }
+            text
+        })
+    });
+    let delete = Callback::new(move |()| {
+        let Some(f) = asked.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let body = json!({ "action": "delete", "id": f.id, "target": f.target });
+        spawn_local(async move {
+            let res = crate::api::post::<MessageAck, _>("/api/op/hf_set", &body).await;
+            busy.try_set(false);
+            match res {
+                Ok(_) => {
+                    open.try_set(false);
+                    ctx.toasts
+                        .ok_for(action_word("delete"), "Untracked and removed from disk");
+                    ctx.data.load();
+                }
+                Err(e) => {
+                    error.try_set(Some(crate::widgets::err_line(action_word("delete"), e)));
+                }
+            }
+        });
+    });
     view! {
-        <Modal open=open title="Delete a downloaded file">
-            {move || {
-                confirm
-                    .get()
-                    .map(|f| {
-                        let item = StoredValue::new(f.clone());
-                        view! {
-                            <p>
-                                "Untrack " <span class="mono-sm">{f.rel.clone()}</span>
-                                " and delete the file from disk?"
-                            </p>
-                            {(!f.used_by.is_empty())
-                                .then(|| {
-                                    view! {
-                                        <div class="notice warn">
-                                            <b>{format!("Used by {}", f.used_by.join(", "))}</b>
-                                            " — it will not start until the file is back."
-                                        </div>
-                                    }
-                                })}
-                            <ModalFooter>
-                                <button class="btn ghost" on:click=move |_| open.set(false)>
-                                    "Keep it"
-                                </button>
-                                <button
-                                    class="btn danger"
-                                    on:click=move |_| {
-                                        open.set(false);
-                                        item.with_value(|f| {
-                                            ctx.hf_set("delete", f, "untracked and removed from disk")
-                                        });
-                                    }
-                                >
-                                    "Delete file"
-                                </button>
-                            </ModalFooter>
-                        }
-                    })
-            }}
-        </Modal>
+        <ConfirmDelete
+            open=open
+            kind="downloaded file"
+            name=name
+            consequence=consequence
+            busy=busy
+            error=error
+            on_confirm=delete
+        />
     }
 }
 

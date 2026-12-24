@@ -8,10 +8,11 @@ use lmgw_api_types::{
 };
 use serde_json::json;
 
-use crate::fmt::grouped;
+use crate::fmt::{count_of, grouped};
 use crate::widgets::{
-    use_toasts, ComboRow, ConfirmButton, EntryRow, Explain, Facet, FacetSet, FilterBar, GroupRow,
-    Ico, Icon, InfoRow, Modal, ModalFooter, PageFrame, PageMode, PrefGroup,
+    err_line, focus_selector_later, reveal_required_all, use_toasts, Busy, ComboRow, ConfirmButton,
+    EntryRow, Explain, Facet, FacetSet, FilterBar, GroupRow, Ico, Icon, InfoRow, Loading, Modal,
+    ModalFooter, PageFrame, PageMode, PrefGroup,
 };
 
 use super::price_hosted::{HostedFeeLine, HostedFeeRow};
@@ -31,6 +32,7 @@ use super::*;
 pub fn UsagePrices() -> impl IntoView {
     let toasts = use_toasts();
     let refresh = RwSignal::new(0u32);
+    reread_on_reconnect(refresh);
     let prices = src(LocalResource::new(move || {
         refresh.track();
         crate::api::get::<PricesResponse>("/api/usage/prices")
@@ -167,10 +169,10 @@ pub fn UsagePrices() -> impl IntoView {
         spawn_local(async move {
             match crate::api::post::<IdAck, _>("/api/op/price_delete", &json!({ "id": id })).await {
                 Ok(_) => {
-                    toasts.ok("Price removed");
+                    toasts.ok_for("Removing the price", "Price removed");
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Removing the price", e),
             }
         });
     });
@@ -179,6 +181,8 @@ pub fn UsagePrices() -> impl IntoView {
     // as an MCP tool — nothing in the dashboard could reach it, so a fresh
     // install's spend total stayed at zero with no way to find out why.
     let syncing = RwSignal::new(false);
+    // Sync keeps the focus while it runs.
+    let sync_busy = Busy::new(syncing);
     let sync = move || {
         if syncing.get_untracked() {
             return;
@@ -188,30 +192,65 @@ pub fn UsagePrices() -> impl IntoView {
             match crate::api::post::<PriceSyncSummary, _>("/api/op/prices_sync", &json!({})).await {
                 Ok(summary) => {
                     let msg = sync_message(&summary);
-                    toasts.ok(msg);
+                    toasts.ok_for("Syncing prices", msg);
                     syncing.set(false);
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
                 Err(e) => {
-                    toasts.err(e.to_string());
+                    toasts.err_for("Syncing prices", e);
                     syncing.set(false);
                 }
             }
         });
     };
+    // A new row, once the sheet read after its Save holds it: scrolled into
+    // view and marked once, the filter as it was (a row the filter or a
+    // folded band hides stays hidden).
+    let show_saved = RwSignal::new(None::<PriceSaved>);
+    Effect::new(move |_| {
+        let id = prices.data.with(|d| {
+            let (Some(p), Some(w)) = (d.as_ref(), show_saved.get_untracked()) else {
+                return None;
+            };
+            p.prices
+                .iter()
+                .find(|r| {
+                    r.scope_kind == w.scope_kind
+                        && r.scope_key == w.scope_key
+                        && r.unit == w.unit
+                        && r.service_tier == w.service_tier
+                        && r.source == w.source
+                })
+                .map(|r| r.id)
+        });
+        if let Some(id) = id {
+            show_saved.set(None);
+            request_animation_frame(move || mark_row(id));
+        }
+    });
+    // The editor's own failures show in it, not under its backdrop.
+    let save_err = RwSignal::new(None::<String>);
+    // The request field a refusal names: the dialog points at its row.
+    let save_err_field = RwSignal::new(None::<String>);
+    // A box that says its own error already is where the focus goes; the
+    // dialog's own line is for what the gateway answers.
+    let show_invalid = || focus_selector_later(".price-form [aria-invalid=\"true\"]");
     let save = move |_| {
+        if reveal_required_all() > 0 {
+            return;
+        }
         let Some(u) = price_units::parse(&unit.get_untracked()) else {
-            toasts.err(format!(
-                "unit \u{201c}{}\u{201d} is not one this dashboard can write",
+            save_err.set(Some(format!(
+                "Unit \u{201c}{}\u{201d} is not one this dashboard can write",
                 unit.get_untracked()
-            ));
+            )));
             return;
         };
         let Some(t) = PriceTier::parse(&tier.get_untracked()) else {
-            toasts.err(format!(
-                "service tier \u{201c}{}\u{201d} is not one this dashboard can write",
+            save_err.set(Some(format!(
+                "Service tier \u{201c}{}\u{201d} is not one this dashboard can write",
                 tier.get_untracked()
-            ));
+            )));
             return;
         };
         // Empty clears that price; anything else has to be one. Text that is
@@ -227,16 +266,16 @@ pub fn UsagePrices() -> impl IntoView {
                 ("cache write", p_cw),
             ]
             .map(|(label, sig)| price_field(label, &sig.get_untracked()));
-            if let Some(Err(e)) = parsed.iter().find(|r| r.is_err()) {
-                toasts.err(e.clone());
+            if parsed.iter().any(Result::is_err) {
+                show_invalid();
                 return;
             }
             tokens = parsed.map(Result::unwrap_or_default);
         } else {
             match price_field(u.label(), &p_price.get_untracked()) {
                 Ok(v) => price = v,
-                Err(e) => {
-                    toasts.err(e);
+                Err(_) => {
+                    show_invalid();
                     return;
                 }
             }
@@ -250,14 +289,21 @@ pub fn UsagePrices() -> impl IntoView {
             tokens,
             price,
         );
+        let new_row = edit_id.get_untracked() == 0;
         spawn_local(async move {
             match crate::api::post::<PriceSaved, _>("/api/op/price_set", &body).await {
-                Ok(_) => {
-                    toasts.ok("Price saved");
+                Ok(saved) => {
+                    toasts.ok_for("Saving the price", "Price saved");
                     open.set(false);
+                    if new_row {
+                        show_saved.set(Some(saved));
+                    }
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    save_err_field.set(e.field().map(str::to_string));
+                    save_err.set(Some(err_line("Saving the price", e)));
+                }
             }
         });
     };
@@ -381,7 +427,8 @@ pub fn UsagePrices() -> impl IntoView {
                     <button
                         class="icon-btn price-sync"
                         class:busy=move || syncing.get()
-                        disabled=move || syncing.get()
+                        aria-disabled=sync_busy.aria_disabled()
+                        aria-busy=sync_busy.aria_busy()
                         title=move || {
                             if syncing.get() {
                                 "Syncing prices…"
@@ -434,7 +481,7 @@ pub fn UsagePrices() -> impl IntoView {
                 "beyond its tokens; lmgw does not price those fees yet, so such a request stays "
                 "unpriced and is listed under Hosted tool fees."
             </Explain>
-            <CardErr err=prices.err/>
+            <CardErr err=prices.err retry=prices.retry what="the price sheet"/>
             <div class="fill-pane boxed price-box" class:stale=move || prices.stale()>
                 <table class="data price-table">
                     <thead>
@@ -453,7 +500,9 @@ pub fn UsagePrices() -> impl IntoView {
                     <tbody>
                         <Show when=move || prices.data.with(Option::is_none) && prices.err.with(Option::is_none)>
                             <tr>
-                                <td colspan=PRICE_COLS class="dim">"Loading…"</td>
+                                <td colspan=PRICE_COLS>
+                                    <Loading what="the price sheet" retry=prices.retry/>
+                                </td>
                             </tr>
                         </Show>
                         <For each=move || sheet.get().groups key=|g| g.clone() let:g>
@@ -475,7 +524,13 @@ pub fn UsagePrices() -> impl IntoView {
                     </tbody>
                 </table>
             </div>
-            <Modal open=open title="Price sheet" guard=true>
+            <Modal
+                open=open
+                title="Price sheet"
+                guard=true
+                error=save_err
+                error_field=Signal::derive(move || save_err_field.get())
+            >
                 <div class="form price-form">
                     <PrefGroup>
                         // Scope, unit and tier are an existing row's key: the
@@ -511,6 +566,7 @@ pub fn UsagePrices() -> impl IntoView {
                         >
                             <ComboRow
                                 title="Scope"
+                                field="scope_kind"
                                 value=scope_kind
                                 options=Signal::derive(|| {
                                     vec![
@@ -531,6 +587,8 @@ pub fn UsagePrices() -> impl IntoView {
                                 value=scope_key
                                 placeholder="claude-opus-5"
                                 mono=true
+                                required=true
+                                field="scope_key"
                             />
                             <div class="prow-wrap" on:change=move |_| unit_picked.set(true)>
                                 <ComboRow
@@ -541,6 +599,7 @@ pub fn UsagePrices() -> impl IntoView {
                                             .unwrap_or_default()
                                     })
                                     value=unit
+                                    field="unit"
                                     options=Signal::derive(price_units::unit_options)
                                 />
                             </div>
@@ -548,6 +607,7 @@ pub fn UsagePrices() -> impl IntoView {
                                 title="Service tier"
                                 sub="OpenAI's service tier; every other provider's rows are Standard"
                                 value=tier
+                                field="service_tier"
                                 options=Signal::derive(price_units::tier_options)
                             />
                         </Show>
@@ -571,14 +631,14 @@ pub fn UsagePrices() -> impl IntoView {
                         {move || {
                             match price_units::parse(&unit.get()) {
                                 Some(u) if !u.is_tokens() => {
-                                    view! { <PriceField label=u.scale() value=p_price/> }.into_any()
+                                    view! { <PriceField label=u.scale() value=p_price field="price"/> }.into_any()
                                 }
                                 _ => {
                                     view! {
-                                        <PriceField label="Input" value=p_in/>
-                                        <PriceField label="Output" value=p_out/>
-                                        <PriceField label="Cache read" value=p_cr/>
-                                        <PriceField label="Cache write" value=p_cw/>
+                                        <PriceField label="Input" value=p_in field="price_in"/>
+                                        <PriceField label="Output" value=p_out field="price_out"/>
+                                        <PriceField label="Cache read" value=p_cr field="price_cache_read"/>
+                                        <PriceField label="Cache write" value=p_cw field="price_cache_write"/>
                                     }
                                         .into_any()
                                 }
@@ -601,22 +661,57 @@ pub fn UsagePrices() -> impl IntoView {
 
 const PRICE_COLS: u32 = 9;
 
+/// A price row's element id.
+fn row_dom_id(id: i64) -> String {
+    format!("price-row-{id}")
+}
+
+/// Scroll a price row into the middle of the sheet and mark it once (the
+/// `.flash` a Settings search result gets).
+fn mark_row(id: i64) {
+    let Some(el) = document().get_element_by_id(&row_dom_id(id)) else {
+        return;
+    };
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_block(web_sys::ScrollLogicalPosition::Center);
+    el.scroll_into_view_with_scroll_into_view_options(&opts);
+    let _ = el.class_list().remove_1("flash");
+    // Re-adding the class in the same frame would not restart the animation.
+    let again = el.clone();
+    request_animation_frame(move || {
+        let _ = again.class_list().add_1("flash");
+    });
+    set_timeout(
+        move || {
+            let _ = el.class_list().remove_1("flash");
+        },
+        std::time::Duration::from_millis(1800),
+    );
+}
+
 /// The toast a price sync answers with: rows written, models that
 /// advertise no price, catalog fee rows removed because the catalog stopped
 /// publishing them, the advertised fields not synced ([`not_synced`]), and
 /// every upstream it could not ask — each said, never folded into a count.
 fn sync_message(s: &PriceSyncSummary) -> String {
     let mut msg = format!(
-        "{} price row(s) written · {} model(s) advertise no price",
-        grouped(s.rows_written as u64),
-        s.unpriced_models,
+        "{} written · {}",
+        count_of(s.rows_written, "price rows"),
+        if s.unpriced_models == 1 {
+            "1 model advertises no price".to_string()
+        } else {
+            format!(
+                "{} models advertise no price",
+                grouped(s.unpriced_models as u64)
+            )
+        },
     );
     // A catalog fee the provider stopped publishing is removed rather than
     // left to bill: said, not done silently.
     if s.rows_removed > 0 {
         msg.push_str(&format!(
-            " · {} catalog fee row(s) removed, no longer published",
-            grouped(s.rows_removed as u64)
+            " · {} removed, no longer published",
+            count_of(s.rows_removed, "catalog fee rows")
         ));
     }
     // Advertised fields the sync does not carry (billable-units §6): counted,
@@ -683,7 +778,8 @@ fn price_field(label: &str, text: &str) -> Result<Option<f64>, String> {
         .map(Some)
         .ok_or_else(|| {
             format!(
-                "{label} price: \u{201c}{}\u{201d} is not a price",
+                "{} price: \u{201c}{}\u{201d} is not a price",
+                crate::labels::capitalise(label),
                 text.trim()
             )
         })
@@ -691,9 +787,14 @@ fn price_field(label: &str, text: &str) -> Result<Option<f64>, String> {
 
 /// One price as a row: its label, the number, why it is not one.
 #[component]
-fn PriceField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
+fn PriceField(
+    label: &'static str,
+    value: RwSignal<String>,
+    /// The request key it sets (`price_in`, `price`).
+    field: &'static str,
+) -> impl IntoView {
     let err = Signal::derive(move || value.with(|v| price_field(label, v).err()));
-    view! { <EntryRow title=label value=value placeholder="unknown" mono=true error=err/> }
+    view! { <EntryRow title=label value=value placeholder="unknown" mono=true error=err field=field/> }
 }
 
 /// One price as the table prints it: numbers through `fmt::price`, the
@@ -1010,6 +1111,9 @@ impl PriceSheet {
 #[component]
 fn PriceRow(r: PriceLine, edit: Callback<i64>, delete: Callback<i64>) -> impl IntoView {
     let id = r.id;
+    // Named by their row: out of the table, "Edit" alone says nothing.
+    let edit_name = format!("Edit {}", r.model);
+    let remove_name = format!("Remove the price of {}", r.model);
     // A unit other than tokens has one rate: it takes the In and Out cells,
     // and the two cache cells stay empty (and fold with their headers at a
     // narrow width, so the columns keep their places).
@@ -1036,7 +1140,7 @@ fn PriceRow(r: PriceLine, edit: Callback<i64>, delete: Callback<i64>) -> impl In
         .into_any(),
     };
     view! {
-        <tr>
+        <tr id=row_dom_id(id)>
             <td class="clip mono-sm" title=r.title>{r.model}</td>
             <td class="dim price-unit" title=r.unit_title>{r.unit}</td>
             <td class="price-tier" class:dim=r.standard>{r.tier}</td>
@@ -1044,14 +1148,14 @@ fn PriceRow(r: PriceLine, edit: Callback<i64>, delete: Callback<i64>) -> impl In
             <td class="dim col-p3">{r.source}</td>
             <td class="actions">
                 <div class="row-acts">
-                    <button class="btn ghost sm" on:click=move |_| edit.run(id)>
+                    <button class="btn ghost sm" aria-label=edit_name on:click=move |_| edit.run(id)>
                         "Edit"
                     </button>
                     <ConfirmButton
                         label=""
                         icon=|| view! { <Icon ico=Ico::Close/> }
                         confirm="Remove this price?"
-                        title="Remove this price"
+                        title=remove_name
                         on_confirm=Callback::new(move |()| delete.run(id))
                     />
                 </div>
@@ -1106,7 +1210,7 @@ mod tests {
         assert_eq!(price_field("input", "15"), Ok(Some(15.0)));
         assert!(price_field("output", "1.2.3")
             .unwrap_err()
-            .contains("output"));
+            .contains("Output price"));
         assert!(price_field("input", "-1").is_err());
         assert!(price_field("input", "inf").is_err());
     }
@@ -1131,7 +1235,7 @@ mod tests {
         }));
         assert_eq!(
             sync_message(&v),
-            "12 price row(s) written · 3 model(s) advertise no price · 2 catalog fee row(s) \
+            "12 price rows written · 3 models advertise no price · 2 catalog fee rows \
              removed, no longer published · not synced: web_search 37 · could not ask: gemini"
         );
         // An older summary without the new fields reads as it always did.
@@ -1139,7 +1243,7 @@ mod tests {
             summary(serde_json::json!({"rows_written": 0, "unpriced_models": 0, "upstreams": []}));
         assert_eq!(
             sync_message(&v),
-            "0 price row(s) written · 0 model(s) advertise no price"
+            "0 price rows written · 0 models advertise no price"
         );
     }
 

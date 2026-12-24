@@ -5,7 +5,9 @@
 //! do with them: the artifact files, recording, the usage read, deleting and
 //! the export. Slice 2 (§3) adds presets and set runs: a question set over a
 //! file's rows as a job, and its metrics. Slice 4 (§5) puts the Image and
-//! Audio labs on it: their pictures, speech and uploads as artifacts.
+//! Audio labs on it: their pictures, speech and uploads as artifacts. The
+//! Documents lab keeps its conversions' texts here, and the Video lab its
+//! clips (video-generation design §5).
 
 /// The artifact files under `<data_dir>/labs/artifacts/`: write, read,
 /// unlink, the lock, the orphan scan, data URLs.
@@ -35,6 +37,8 @@ pub mod ingest;
 pub mod metrics;
 /// Presets as the API reads and writes them.
 pub mod presets;
+/// Where a lab's running job stands: the latest report per group.
+pub mod progress;
 /// Recording a group and a run, one write transaction each.
 pub mod record;
 /// What a run keeps of a route's answer besides its bytes: the gateway's

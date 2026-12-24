@@ -3,7 +3,7 @@ name = "lmgw-doc-reader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "lmgw's document reader: the parsers of untrusted HTML, EPUB, e-mail, legacy Excel and image files and the decoding of PDF page renders, in a process of their own"
+description = "lmgw's document reader: the parsers of untrusted HTML, EPUB, e-mail, Outlook message, legacy Excel and image files and the decoding of PDF page renders, in a process of their own"
 
 # The reader executable (document-conversion design §5.2, §14 WP4 review
 # round), installed beside lmgw (`/usr/libexec/lmgw/lmgw-doc-reader` in the
@@ -42,6 +42,13 @@ html5ever = "0.40"
 # E-mail (`full_encoding`: the CJK and other charsets, through encoding_rs).
 # Apache-2.0 OR MIT.
 mail-parser = { version = "1.0.1", features = ["full_encoding"] }
+# Outlook messages (`.msg`): the compound file they are (the version the
+# gateway's sniffer reads one's directory with, so the two open the same
+# files) and the Windows code page of a non-Unicode message's strings as an
+# encoding_rs encoding (already in the lock through calamine). MIT;
+# Apache-2.0 OR MIT.
+cfb = "0.17"
+codepage = "0.1"
 # Legacy .xls (BIFF5/8); `dates` for its date cells through chrono. MIT.
 # calamine has no feature that leaves its xlsx/ods readers out, so it brings
 # zip 9 and quick-xml 0.42 whatever is asked of it. The EPUB reader below

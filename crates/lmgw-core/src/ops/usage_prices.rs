@@ -304,7 +304,7 @@ pub async fn price_set(
         "upstream_model" => PriceScope::UpstreamModel,
         other => {
             return Err(format!(
-                "unknown scope_kind '{other}' (alias|upstream_model)"
+                "Unknown scope_kind '{other}' (alias|upstream_model)"
             ))
         }
     };
@@ -312,7 +312,7 @@ pub async fn price_set(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "scope_key is required — the alias name, or lmgw__prices' \
+            "A scope key is needed — the alias name, or lmgw__prices' \
              '<upstream_id>:<upstream_model_id>' for scope_kind=upstream_model"
                 .to_string()
         })?;
@@ -354,7 +354,7 @@ fn parse_tier(tier: Option<&str>) -> Result<PriceTier, String> {
         None => Ok(PriceTier::Standard),
         Some(t) => PriceTier::parse(t).ok_or_else(|| {
             format!(
-                "unknown service_tier '{t}' ({}); OpenAI's response values map onto them: \
+                "Unknown service_tier '{t}' ({}); OpenAI's response values map onto them: \
                  default is standard, priority is fast",
                 PriceTier::ALL.map(PriceTier::as_str).join("|")
             )
@@ -383,7 +383,7 @@ pub async fn price_delete(state: &SharedState, id: i64) -> Result<dto::IdAck, Re
     .await??;
     if !existed {
         return Err(Refusal::not_found(format!(
-            "no price row {id} — ids are listed by lmgw__prices"
+            "No price row {id} — ids are listed by lmgw__prices"
         )));
     }
     Ok(dto::IdAck::new(id))
@@ -503,27 +503,29 @@ fn parse_usage_range(from: Option<&str>, to: Option<&str>) -> Result<(String, St
     let to_date = match to.map(str::trim).filter(|s| !s.is_empty()) {
         None => today,
         Some(s) => NaiveDate::parse_from_str(s, "%Y-%m-%d")
-            .map_err(|_| format!("invalid 'to' date '{s}' (expected YYYY-MM-DD)"))?,
+            .map_err(|_| format!("Invalid 'to' date '{s}' (expected YYYY-MM-DD)"))?,
     };
     let last_days = |n: u64| -> Result<NaiveDate, String> {
         if n == 0 {
-            return Err("'from' as '<N>d' needs N of at least 1".to_string());
+            return Err("The start as '<N>d' needs N of at least 1 (from)".to_string());
         }
         to_date
             .checked_sub_days(Days::new(n - 1))
-            .ok_or_else(|| format!("'from' '{n}d' reaches before the calendar starts"))
+            .ok_or_else(|| format!("The start '{n}d' reaches before the calendar starts (from)"))
     };
     let from_date = match from.map(str::trim).filter(|s| !s.is_empty()) {
         None => last_days(30)?,
         Some(s) => match s.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
             Some(n) => last_days(n)?,
             None => NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
-                format!("invalid 'from' date '{s}' (expected YYYY-MM-DD, or e.g. '7d')")
+                format!("Invalid 'from' date '{s}' (expected YYYY-MM-DD, or e.g. '7d')")
             })?,
         },
     };
     if from_date > to_date {
-        return Err(format!("'from' ({from_date}) is after 'to' ({to_date})"));
+        return Err(format!(
+            "The start ({from_date}) is after the end ({to_date}): 'from' is after 'to'"
+        ));
     }
     let from_key = format!("{}T00", from_date.format("%Y-%m-%d"));
     // Exclusive upper bound: the hour key of the day *after* `to_date`, so
@@ -564,7 +566,7 @@ pub async fn usage(
         "none" => GroupBy::None,
         other => {
             return Err(format!(
-                "unknown group_by '{other}' (alias|key|class|upstream|none)"
+                "Unknown group_by '{other}' (alias|key|class|upstream|none)"
             ))
         }
     };
@@ -580,7 +582,7 @@ pub async fn usage(
         Some(c) if CLASSES.iter().any(|k| k.as_str() == c) => Some(c.to_string()),
         Some(other) => {
             return Err(format!(
-                "unknown class '{other}' (chat|aux|audio|image|tool)"
+                "Unknown class '{other}' (chat|aux|audio|image|tool)"
             ))
         }
     };

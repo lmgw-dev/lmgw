@@ -164,11 +164,12 @@ pub(super) fn MappingPart(lab: Lab) -> impl IntoView {
                     <span class="dl-map-sel">
                         <Select value=nr.state_col options=state_opts placeholder="pick a column"/>
                     </span>
-                    <span class="seg dl-state-mode" title="Text sends each value as a JSON string; JSON sends it as written, and every value must parse">
+                    <span class="seg dl-state-mode" role="group" aria-label="State values as" title="Text sends each value as a JSON string; JSON sends it as written, and every value must parse">
                         <button
                             type="button"
                             class="seg-btn"
                             class:active=move || nr.state_mode.get() == StateMode::Text
+                            aria-pressed=move || (nr.state_mode.get() == StateMode::Text).to_string()
                             on:click=move |_| nr.state_mode.set(StateMode::Text)
                         >
                             "Text"
@@ -177,6 +178,7 @@ pub(super) fn MappingPart(lab: Lab) -> impl IntoView {
                             type="button"
                             class="seg-btn"
                             class:active=move || nr.state_mode.get() == StateMode::Json
+                            aria-pressed=move || (nr.state_mode.get() == StateMode::Json).to_string()
                             on:click=move |_| nr.state_mode.set(StateMode::Json)
                         >
                             "JSON"

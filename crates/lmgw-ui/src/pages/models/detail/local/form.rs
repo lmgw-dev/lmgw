@@ -242,7 +242,7 @@ impl LocalForm {
             if idle_seconds.with(|v| v.trim().parse::<i64>().is_err()) {
                 out.push((
                     "idle_seconds",
-                    "a whole number of seconds (0 = never sleep)".into(),
+                    "a whole number of seconds (0 = never unload)".into(),
                 ));
             }
             // §4.3 rule 1: Max output is mandatory on a ladder row — without

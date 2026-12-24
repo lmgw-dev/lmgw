@@ -9,6 +9,8 @@ pub use lmgw_ui_kit::widgets::*;
 /// Leaving a page with unsaved edits asks first (the kit's guard, with this
 /// router's path and navigation).
 pub mod dirty_guard;
+/// The document's title from the page shown: "<record> — <page> — lmgw".
+pub mod doc_title;
 /// The one filter row of a long list: search, facets, chips, the count.
 pub mod filter_bar;
 /// A file's fit over the graphics cards as badges: Min. cards, Free VRAM,
@@ -40,6 +42,7 @@ pub mod sub_nav;
 pub mod table;
 
 pub use dirty_guard::DirtyGuardHost;
+pub use doc_title::{provide_doc_title, use_doc_page, use_doc_record};
 pub use filter_bar::{use_slash_focus, Facet, FacetSet, FilterBar};
 pub use image_picker::{ImageClass, ImagePicker};
 pub use machine_check::{MachineCard, MachineCheck};

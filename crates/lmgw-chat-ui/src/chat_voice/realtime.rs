@@ -157,6 +157,9 @@ pub(crate) struct Parts {
     /// The realtime WebSocket's URL for a thread, the host's
     /// (`crate::ChatVoice`); `None` where the host has no voice.
     pub realtime_url: Option<Callback<i64, String>>,
+    /// The open conversation waits for its first message to be stored
+    /// (`chat::pending`): a session would bind it before it is.
+    pub pending: Signal<bool>,
 }
 
 /// The page's voice mode. `Copy`.
@@ -322,6 +325,12 @@ impl Realtime {
             let Some(t) = c.as_ref() else {
                 return Some("open a conversation first".into());
             };
+            if self.parts.pending.get() {
+                return Some(
+                    "send a message first: a new conversation is stored with its first message"
+                        .into(),
+                );
+            }
             if streaming == Some(t.id) {
                 return Some("a reply is streaming: wait for it, or stop it".into());
             }

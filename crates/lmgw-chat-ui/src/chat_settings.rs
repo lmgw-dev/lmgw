@@ -7,6 +7,8 @@
 //! new thread starts with. A setting added to the thread joins both by
 //! joining [`SettingsFields`] and [`draft_patch`].
 
+pub(super) mod save_key;
+
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
@@ -15,8 +17,9 @@ use super::chat_knowledge::KbSection;
 use super::chat_media_defaults::MediaSection;
 use super::chat_profiles::{use_profile_dir, ProfileField};
 use super::chat_reasoning::{reasoning_patch, ReasoningFields};
-use super::chat_sampling::{self, SamplingFields};
+use super::chat_sampling::{self, ResetMark, SamplingFields};
 use super::chat_voice::{VoiceResolved, VoiceSection};
+use lmgw_ui_kit::widgets::field_ctx::unique_id;
 use lmgw_ui_kit::widgets::tool_picker::McpPicker;
 
 /// Why the reasoning and sampling boxes as typed cannot be saved. Shown under
@@ -42,9 +45,15 @@ impl DraftErrors {
     /// Is anything unsavable? (tracked) `false` once the form is gone: a
     /// button in a modal's foot outlives the form by a beat.
     pub(super) fn any(&self) -> bool {
-        self.reasoning.try_with(Option::is_some).unwrap_or(false)
-            || self.sampling.try_with(Option::is_some).unwrap_or(false)
-            || self.voice.try_with(Option::is_some).unwrap_or(false)
+        self.count() > 0
+    }
+
+    /// How many sections cannot be saved as typed (tracked).
+    pub(super) fn count(&self) -> usize {
+        [self.reasoning, self.sampling, self.voice]
+            .iter()
+            .filter(|m| m.try_with(Option::is_some).unwrap_or(false))
+            .count()
     }
 }
 
@@ -60,12 +69,12 @@ pub(super) fn draft_patch(d: &SettingsDraft) -> Result<Value, String> {
                 .map_err(|_| format!("{what} must be a number")),
         }
     };
-    let temperature = number("temperature", d.temp.get_untracked())?;
+    let temperature = number("Temperature", d.temp.get_untracked())?;
     let max_tokens = match d.max_tok.get_untracked().trim() {
         "" => None,
         s => Some(
             s.parse::<i64>()
-                .map_err(|_| "max tokens must be a number".to_string())?,
+                .map_err(|_| "Max tokens must be a number".to_string())?,
         ),
     };
     let reasoning = reasoning_patch(
@@ -143,6 +152,11 @@ pub(super) fn SettingsFields(
                 .map(|p| p.name.clone())
         })
     });
+    // Each label names its field (a reader says the label, a click on it
+    // focuses the field).
+    let ids = |what: &str| unique_id(&format!("ts-{what}"));
+    let (prompt_id, temp_id, max_id) = (ids("prompt"), ids("temp"), ids("max"));
+    let (prompt_for, temp_for, max_for) = (prompt_id.clone(), temp_id.clone(), max_id.clone());
     let voice_section = match voice_resolved {
         Some(r) => view! { <VoiceSection draft=voice resolved=r/> }.into_any(),
         None => view! { <VoiceSection draft=voice/> }.into_any(),
@@ -153,9 +167,10 @@ pub(super) fn SettingsFields(
             thread=thread_id.unwrap_or(Signal::stored(None))
             folder=thread_id.is_none()
         />
-        <div class="field">
-            <label>{prompt_label}</label>
+        <div class="field" data-field="system_prompt">
+            <label for=prompt_for>{prompt_label}</label>
             <textarea
+                id=prompt_id
                 class="input ta"
                 rows="6"
                 disabled=move || replaced.with(Option::is_some)
@@ -175,23 +190,33 @@ pub(super) fn SettingsFields(
             }}
         </div>
         <div class="field-grid" style="--field-min:100px">
-            <div class="field">
-                <label>"Temperature"</label>
+            <div class="field" data-field="temperature">
+                <label for=temp_for>"Temperature"</label>
                 <input
+                    id=temp_id
                     class="input mono"
                     placeholder="Default"
                     prop:value=move || temp.get()
                     on:input=move |ev| temp.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        lmgw_ui_kit::widgets::enter_saves(&ev);
+                    }
                 />
+                <ResetMark sig=temp/>
             </div>
-            <div class="field">
-                <label>"Max tokens"</label>
+            <div class="field" data-field="max_tokens">
+                <label for=max_for>"Max tokens"</label>
                 <input
+                    id=max_id
                     class="input mono"
                     placeholder="Default"
                     prop:value=move || max_tok.get()
                     on:input=move |ev| max_tok.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        lmgw_ui_kit::widgets::enter_saves(&ev);
+                    }
                 />
+                <ResetMark sig=max_tok/>
             </div>
         </div>
         <SamplingFields draft=sampling error=errors.sampling/>

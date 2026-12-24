@@ -79,13 +79,21 @@ impl MediaDraft {
 }
 
 /// The gateway's view for `query` (`""`, `?folder=N`, `?thread=N`), read
-/// again whenever `again` changes.
-pub fn use_view(query: Signal<String>, again: Signal<String>) -> Memo<Option<MediaDefaultsView>> {
+/// again whenever `again` changes. While `again` is `None` nothing is read
+/// (the caller's own data is not in yet, and the read it would make is
+/// thrown away when it arrives).
+pub fn use_view(
+    query: Signal<String>,
+    again: Signal<Option<String>>,
+) -> Memo<Option<MediaDefaultsView>> {
     let http = lmgw_ui_kit::http::use_http();
     let res = LocalResource::new(move || {
         let q = query.get();
-        again.track();
+        let ready = again.with(Option::is_some);
         async move {
+            if !ready {
+                return None;
+            }
             http.get::<MediaDefaultsView>(format!("/chat/api/media/defaults{q}"))
                 .await
                 .ok()
@@ -416,7 +424,7 @@ pub(crate) fn MediaSection(
     /// A folder's form: every thread in the folder reads these at its turn.
     folder: bool,
 ) -> impl IntoView {
-    let view = use_view(query, again);
+    let view = use_view(query, Signal::derive(move || Some(again.get())));
     let speak = draft.of(MediaField::Speak);
     let hint = if folder {
         "The model each tool uses when the chat model names none, for every chat in this folder \

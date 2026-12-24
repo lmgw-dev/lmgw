@@ -141,7 +141,13 @@ struct Bundle {
     /// The thread's personality profile, `(id, name)`, when it names one
     /// that exists (personality-profiles design §1.2).
     profile: Option<(i64, String)>,
+    /// The conversation as it is followed (its chosen line): the
+    /// Markdown transcript.
     messages: Vec<ChatMessageRow>,
+    /// Every message, the answers kept aside and what follows them
+    /// included, in the order they were written: the JSON file, which
+    /// carries each one's `parent_id` and `chosen`.
+    tree: Vec<ChatMessageRow>,
     /// Every attachment of the thread, bytes included; drafts (no message)
     /// too.
     attachments: Vec<Attachment>,
@@ -157,7 +163,8 @@ struct Attachment {
 
 async fn load(s: &AppState, thread: ChatThread) -> DbResult<Bundle> {
     let repo = ChatRepo::of(thread.id);
-    let messages = repo.messages(s, thread.id).await?;
+    let tree = repo.tree(s, thread.id).await?;
+    let messages = store::chat_tree::line(thread.id, tree.clone());
     let order = repo.attachment_order(s, thread.id).await?;
     let mut attachments = Vec::new();
     for meta in repo.attachments_meta(s, thread.id).await? {
@@ -185,6 +192,7 @@ async fn load(s: &AppState, thread: ChatThread) -> DbResult<Bundle> {
         folder,
         profile,
         messages,
+        tree,
         attachments,
     })
 }
@@ -485,7 +493,7 @@ fn mostly_compressed(b: &Bundle, f: Format) -> bool {
         }
         rest += a.full.extracted.as_ref().map_or(0, String::len);
     }
-    for m in &b.messages {
+    for m in &b.tree {
         rest += m.content.len() + m.reasoning.len();
         rest += m.ir_messages.as_ref().map_or(0, String::len);
     }
@@ -580,7 +588,7 @@ impl<'a> JsonExport<'a> {
             data: Base64(&a.full.data),
         };
         let messages = b
-            .messages
+            .tree
             .iter()
             .map(|m| {
                 let mut row = serde_json::to_value(m).expect("ChatMessageRow always serializes");
@@ -817,6 +825,21 @@ fn markdown(b: &Bundle) -> String {
         // says them beside the reply.
         for n in &m.notices {
             o.push_str(&format!("*⚠ {}*\n\n", md_escape(&one_line(&n.message))));
+        }
+        // A reply that was not the model's whole answer says how it ended.
+        if let Some(end) = m.end {
+            use lmgw_api_types::chat_threads::TurnEnd;
+            let why = m.error.as_deref().map(one_line).unwrap_or_default();
+            let line = match end {
+                TurnEnd::Stopped => "Stopped".to_string(),
+                TurnEnd::Length => "Cut off: the model ran out of room for its answer".to_string(),
+                TurnEnd::Failed => format!("Not answered: {why}"),
+                TurnEnd::Cut => format!("The reply stopped: {why}"),
+            };
+            o.push_str(&format!(
+                "*{}*\n\n",
+                md_escape(line.trim_end_matches([' ', ':']))
+            ));
         }
         // Where a message was written, as its client said and the model
         // read it (chat-plane design §9.10).

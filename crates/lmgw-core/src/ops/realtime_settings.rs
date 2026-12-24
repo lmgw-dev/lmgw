@@ -19,6 +19,7 @@ use serde::Deserialize;
 use crate::config::{
     BargeInCheck, RealtimeSettings, SemanticVadEngine, SemanticVadRow, DEFAULT_VOICE_INSTRUCTIONS,
 };
+use crate::principal::Refusal;
 use crate::state::SharedState;
 use lmgw_api_types::realtime as dto;
 
@@ -173,17 +174,21 @@ impl SemanticVadRowPatch {
 fn clean_map(
     field: &str,
     map: BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>, Refusal> {
     let mut out = BTreeMap::new();
     for (k, v) in map {
         let (k, v) = (k.trim().to_string(), v.trim().to_string());
         if k.is_empty() {
-            return Err(format!(
-                "realtime.{field}: an entry has no name (it maps to '{v}')"
+            return Err(Refusal::invalid(
+                format!("realtime.{field}"),
+                format!("An entry has no name (it maps to '{v}')"),
             ));
         }
         if v.is_empty() {
-            return Err(format!("realtime.{field}: '{k}' maps to nothing"));
+            return Err(Refusal::invalid(
+                format!("realtime.{field}"),
+                format!("The entry '{k}' maps to nothing"),
+            ));
         }
         out.insert(k, v);
     }
@@ -208,7 +213,7 @@ impl RealtimeSettingsPatch {
     /// touches the table or its floor window: a stored row a hand edit broke
     /// is the session start's to fall back from, not a reason to refuse an
     /// unrelated save.
-    pub fn apply(self, r: &mut RealtimeSettings) -> Result<Vec<&'static str>, String> {
+    pub fn apply(self, r: &mut RealtimeSettings) -> Result<Vec<&'static str>, Refusal> {
         let mut touched: Vec<&'static str> = Vec::new();
         macro_rules! set {
             ($field:ident) => {
@@ -250,8 +255,9 @@ impl RealtimeSettingsPatch {
         }
         if let Some(v) = self.threshold {
             if !(0.0..=1.0).contains(&v) {
-                return Err(format!(
-                    "realtime.threshold is a speech probability, 0.0 to 1.0, not {v}"
+                return Err(Refusal::invalid(
+                    "realtime.threshold",
+                    format!("The speech threshold is a probability, 0.0 to 1.0, not {v}"),
                 ));
             }
             r.threshold = v;
@@ -264,9 +270,12 @@ impl RealtimeSettingsPatch {
                 "smart_turn" => SemanticVadEngine::SmartTurn,
                 "server_vad" => SemanticVadEngine::ServerVad,
                 other => {
-                    return Err(format!(
-                        "realtime.semantic_vad_engine is 'smart_turn' or 'server_vad', not \
-                         '{other}'"
+                    return Err(Refusal::invalid(
+                        "realtime.semantic_vad_engine",
+                        format!(
+                            "The turn detection engine is 'smart_turn' or 'server_vad', not \
+                             '{other}'"
+                        ),
                     ))
                 }
             };
@@ -294,7 +303,13 @@ impl RealtimeSettingsPatch {
         if table_touched {
             let problems = r.semantic_vad.problems(r.semantic_floor_window_ms);
             if !problems.is_empty() {
-                return Err(problems.join("; "));
+                return Err(Refusal::invalid(
+                    "realtime.semantic_vad",
+                    format!(
+                        "The semantic turn detection table cannot run: {}",
+                        problems.join("; ")
+                    ),
+                ));
             }
         }
         set!(post_interrupt_silence_ms);
@@ -307,8 +322,9 @@ impl RealtimeSettingsPatch {
                 "words" => BargeInCheck::Words,
                 "duration" => BargeInCheck::Duration,
                 other => {
-                    return Err(format!(
-                        "realtime.barge_in_check is 'words' or 'duration', not '{other}'"
+                    return Err(Refusal::invalid(
+                        "realtime.barge_in_check",
+                        format!("The barge-in check is 'words' or 'duration', not '{other}'"),
                     ))
                 }
             };
@@ -324,10 +340,13 @@ impl RealtimeSettingsPatch {
             // check would hear nothing said in it — refused here as a
             // client's `session.update` refuses it.
             if let Some(name) = crate::realtime::turn::scripts::unknown(&v) {
-                return Err(format!(
-                    "realtime.barge_in_check_scripts names '{name}', a script lmgw does not \
-                     know; known: {}",
-                    crate::realtime::turn::scripts::known().join(", ")
+                return Err(Refusal::invalid(
+                    "realtime.barge_in_check_scripts",
+                    format!(
+                        "The barge-in check's scripts name '{name}', a script lmgw does not \
+                         know; known: {}",
+                        crate::realtime::turn::scripts::known().join(", ")
+                    ),
                 ));
             }
             r.barge_in_check_scripts = v;
@@ -346,11 +365,15 @@ impl RealtimeSettingsPatch {
             // tungstenite reserves a frame's declared length before it reads
             // it, so with neither bound one header could abort the process
             // (§10.4) — the loader would fall back to the defaults anyway.
-            return Err(
-                "realtime.max_message_mb and realtime.max_frame_mb cannot both be 0 — a frame \
-                 would then have no bound at all; 0 on one of them leaves it to the other"
-                    .into(),
-            );
+            return Err(Refusal::invalid(
+                if self.max_frame_mb.is_some() {
+                    "realtime.max_frame_mb"
+                } else {
+                    "realtime.max_message_mb"
+                },
+                "The largest message and the largest frame cannot both be 0 — a frame would \
+                 then have no bound at all; 0 on one of them leaves it to the other",
+            ));
         }
         set!(ping_interval_s);
         if let Some(v) = self.webrtc_enabled {
@@ -358,15 +381,21 @@ impl RealtimeSettingsPatch {
             touched.push("realtime.webrtc_enabled");
         }
         if let Some(v) = self.webrtc_port {
-            r.webrtc.set_port(v)?;
+            r.webrtc
+                .set_port(v)
+                .map_err(|m| Refusal::invalid("realtime.webrtc_port", m))?;
             touched.push("realtime.webrtc_port");
         }
         if let Some(v) = self.webrtc_tls_port {
-            r.webrtc.set_tls_port(v)?;
+            r.webrtc
+                .set_tls_port(v)
+                .map_err(|m| Refusal::invalid("realtime.webrtc_tls_port", m))?;
             touched.push("realtime.webrtc_tls_port");
         }
         if let Some(v) = self.webrtc_reorder_ms {
-            r.webrtc_audio.set_reorder_ms(v)?;
+            r.webrtc_audio
+                .set_reorder_ms(v)
+                .map_err(|m| Refusal::invalid("realtime.webrtc_reorder_ms", m))?;
             touched.push("realtime.webrtc_reorder_ms");
         }
         if let Some(v) = self.webrtc_commit_window_ms {
@@ -374,7 +403,9 @@ impl RealtimeSettingsPatch {
             touched.push("realtime.webrtc_commit_window_ms");
         }
         if let Some(v) = self.webrtc_output_kbps {
-            r.webrtc_audio.set_output_kbps(v)?;
+            r.webrtc_audio
+                .set_output_kbps(v)
+                .map_err(|m| Refusal::invalid("realtime.webrtc_output_kbps", m))?;
             touched.push("realtime.webrtc_output_kbps");
         }
         Ok(touched)
@@ -389,7 +420,7 @@ pub async fn validate_tts_alias(state: &SharedState, alias: &str) -> Result<(), 
     state
         .snapshot()
         .resolve(alias)
-        .map_err(|_| format!("TTS alias '{alias}' does not resolve"))?;
+        .map_err(|_| format!("The TTS alias '{alias}' does not resolve"))?;
     let task = crate::capabilities::exposed::exposed_entry(state, alias)
         .await
         .and_then(|e| e.capabilities)
@@ -397,11 +428,11 @@ pub async fn validate_tts_alias(state: &SharedState, alias: &str) -> Result<(), 
     match task.as_deref() {
         Some(t) if crate::capabilities::speech::speaks(t) => Ok(()),
         Some(other) => Err(format!(
-            "TTS alias '{alias}' is a '{other}' model; it must be a text-to-speech model (task \
+            "The TTS alias '{alias}' is a '{other}' model; it must be a text-to-speech model (task \
              tts, or vdes for a designed voice)"
         )),
         None => Err(format!(
-            "TTS alias '{alias}' has no readable capabilities, so it cannot be confirmed as a \
+            "The TTS alias '{alias}' has no readable capabilities, so it cannot be confirmed as a \
              text-to-speech model (task tts or vdes)"
         )),
     }
@@ -416,9 +447,9 @@ fn validate_chat_alias(state: &SharedState, alias: &str) -> Result<(), String> {
         return Ok(());
     }
     match snap.resolve(alias) {
-        Err(_) => Err(format!("'{alias}' does not resolve")),
+        Err(_) => Err(format!("The alias '{alias}' does not resolve")),
         Ok(_) => Err(format!(
-            "'{alias}' is an audio or image model, which cannot answer a conversation"
+            "The alias '{alias}' is an audio or image model, which cannot answer a conversation"
         )),
     }
 }
@@ -430,21 +461,21 @@ pub async fn validate_realtime(
     state: &SharedState,
     r: &RealtimeSettings,
     touched: &[&str],
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let has = |f: &str| touched.contains(&f);
     if has("realtime.default_model") && !r.default_model.is_empty() {
         validate_chat_alias(state, &r.default_model)
-            .map_err(|e| format!("realtime.default_model: {e}"))?;
+            .map_err(|e| Refusal::invalid("realtime.default_model", e))?;
     }
     if has("realtime.asr_alias") && !r.asr_alias.is_empty() {
         super::validate_stt_alias(state, &r.asr_alias)
             .await
-            .map_err(|e| format!("realtime.asr_alias: {e}"))?;
+            .map_err(|e| Refusal::invalid("realtime.asr_alias", e))?;
     }
     if has("realtime.tts_alias") && !r.tts_alias.is_empty() {
         validate_tts_alias(state, &r.tts_alias)
             .await
-            .map_err(|e| format!("realtime.tts_alias: {e}"))?;
+            .map_err(|e| Refusal::invalid("realtime.tts_alias", e))?;
     }
     if has("realtime.barge_in_check_alias") && !r.barge_in_check_alias.is_empty() {
         // §6.4: the check transcribes what was said over the answer; a
@@ -454,9 +485,12 @@ pub async fn validate_realtime(
                 .await
                 .err()
                 .unwrap_or_default();
-            return Err(format!(
-                "realtime.barge_in_check_alias must be a speech-to-text (asr) alias, or empty \
-                 for the session's own: {why}"
+            return Err(Refusal::invalid(
+                "realtime.barge_in_check_alias",
+                format!(
+                    "The barge-in check's model must be a speech-to-text (asr) alias, or empty \
+                     for the session's own: {why}"
+                ),
             ));
         }
     }
@@ -470,9 +504,12 @@ pub async fn validate_realtime(
             {
                 continue;
             }
-            return Err(format!(
-                "realtime.model_map[\"{name}\"]: '{target}' is neither a chat alias nor a \
-                 speech-to-text (asr) alias this gateway serves"
+            return Err(Refusal::invalid(
+                "realtime.model_map",
+                format!(
+                    "The model map's '{name}' names '{target}', which is neither a chat alias \
+                     nor a speech-to-text (asr) alias this gateway serves"
+                ),
             ));
         }
     }
@@ -485,7 +522,7 @@ pub async fn apply_realtime(
     state: &SharedState,
     r: &mut RealtimeSettings,
     p: RealtimeSettingsPatch,
-) -> Result<Vec<&'static str>, String> {
+) -> Result<Vec<&'static str>, Refusal> {
     let mut next = r.clone();
     let touched = p.apply(&mut next)?;
     validate_realtime(state, &next, &touched).await?;

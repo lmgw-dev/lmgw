@@ -23,7 +23,7 @@ use crate::charts::slot_color;
 use crate::fmt::hue_for;
 use crate::pages::backends::local_ts;
 use crate::scope::Scope;
-use crate::widgets::{Ico, Section};
+use crate::widgets::{Ico, Loading, Section};
 
 #[component]
 pub fn CompareView(ids: Vec<i64>) -> impl IntoView {
@@ -114,7 +114,7 @@ pub fn CompareView(ids: Vec<i64>) -> impl IntoView {
                     .map(|e| view! { <div class="notice err">{e}</div> })
                     .collect_view()
             }}
-            <Show when=move || !loading() fallback=|| view! { <div class="empty">"Loading the runs…"</div> }>
+            <Show when=move || !loading() fallback=|| view! { <Loading what="the runs to compare"/> }>
                 <Legend lines=lines/>
                 <Comparability runs=runs/>
                 <Section title="Changes against the base" persist="bench.compare.delta">

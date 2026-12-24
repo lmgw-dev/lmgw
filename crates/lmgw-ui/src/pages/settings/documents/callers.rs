@@ -143,7 +143,10 @@ fn requests_said(k: &AdapterKeyRow) -> String {
 #[component]
 pub(super) fn Callers(id: String, hidden: Signal<bool>, expert: RwSignal<bool>) -> impl IntoView {
     let usage: RwSignal<Option<Result<AdapterUsage, String>>> = RwSignal::new(None);
+    // Retry reads again.
+    let again = RwSignal::new(0u32);
     Effect::new(move |_| {
+        again.track();
         if hidden.get() {
             return;
         }
@@ -156,14 +159,28 @@ pub(super) fn Callers(id: String, hidden: Signal<bool>, expert: RwSignal<bool>) 
     });
     let body = move || {
         match usage.get() {
-        None => view! { <div class="prow notice-row">"Reading…"</div> }.into_any(),
+        None => view! {
+            <div class="prow notice-row">
+                <crate::widgets::Loading what="who calls the conversion route"/>
+            </div>
+        }
+        .into_any(),
         Some(Err(e)) => view! {
-            <div class="prow notice-row warn">{format!("Reading who calls the docling route failed: {e}")}</div>
+            <div class="prow notice-row">
+                <crate::widgets::LoadError
+                    what="who calls the conversion route"
+                    error=Signal::stored(Some(e))
+                    retry=Callback::new(move |()| {
+                        usage.set(None);
+                        again.update(|n| *n += 1);
+                    })
+                />
+            </div>
         }
         .into_any(),
         Some(Ok(u)) if u.keys.is_empty() => view! {
             <div class="prow notice-row">
-                "No tool has called the docling route yet. Tools that use docling-serve can \
+                "No tool has called the conversion route yet. Tools that use docling-serve can \
                  point at lmgw instead; what they ask for shows here."
             </div>
         }

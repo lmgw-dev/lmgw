@@ -10,7 +10,7 @@ use leptos::html;
 use leptos::prelude::*;
 
 use super::doc::Operation;
-use crate::widgets::list_pane::{GroupHead, ListBox, ListHead, ListNav, ListSearch};
+use crate::widgets::list_pane::{GroupHead, ListBox, ListEmpty, ListHead, ListNav, ListSearch};
 use crate::widgets::{Ico, Icon, Popover};
 
 #[derive(Clone, PartialEq)]
@@ -83,6 +83,11 @@ pub fn OpsPane(
     #[prop(into)] operations: Signal<Vec<Operation>>,
     #[prop(into)] total: Signal<usize>,
     #[prop(into)] loaded: Signal<bool>,
+    /// Why the description could not be read (said in the detail).
+    #[prop(into)]
+    error: Signal<Option<String>>,
+    /// Reads the description again (the stuck loading line's Retry).
+    retry: Callback<()>,
     facets: Facets,
 ) -> impl IntoView {
     let lines = Memo::new(move |_| group(&operations.get()));
@@ -91,6 +96,10 @@ pub fn OpsPane(
     let filtered =
         move || !facets.group.with(String::is_empty) || !facets.method.with(String::is_empty);
     let sub = Signal::derive(move || {
+        // As the other record lists say it.
+        if error.with(Option::is_some) {
+            return "not loaded".to_string();
+        }
         if !loaded.get() {
             return "Loading…".to_string();
         }
@@ -200,9 +209,20 @@ pub fn OpsPane(
             <div class="mlist-chips">{chip(facets.group)} {chip(facets.method)}</div>
         </Show>
         <ListBox nav=nav label="API operations">
-            <Show when=move || loaded.get() && operations.with(Vec::is_empty)>
-                <div class="mlist-empty">"No operation matches."</div>
-            </Show>
+            <ListEmpty
+                loaded=loaded
+                error=error
+                empty=Signal::derive(move || operations.with(Vec::is_empty))
+                query=query
+                things="operations"
+                what="the API description"
+                retry=retry
+                filtered=Signal::derive(filtered)
+                clear_filter=Callback::new(move |()| {
+                    facets.group.set(String::new());
+                    facets.method.set(String::new());
+                })
+            />
             <For each=move || lines.get() key=line_key let:l>
                 {render(l)}
             </For>

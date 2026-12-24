@@ -1,4 +1,4 @@
-//! Settings -> Chat -> "Profile for new threads" (`chat_profile`): the
+//! Settings -> Chat -> "Profile for new conversations" (`chat_profile`): the
 //! options are the gateway's personality profiles, read when the page opens.
 
 use leptos::prelude::*;

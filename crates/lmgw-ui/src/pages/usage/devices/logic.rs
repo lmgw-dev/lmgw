@@ -219,7 +219,7 @@ pub(super) fn need_text(s: &DevicesSettings, need: &Need) -> Vec<String> {
 
 /// §4.1's warning, as the Settings card words it.
 const EXPOSURE: &str = "On Fedora's default desktop zone, TCP and UDP ports 1025–65535 are open, \
-    so devices on your LAN can reach it at once; they get nothing without a pairing token and \
+    so devices on your LAN can reach it at once; they get nothing without a pairing code and \
     your confirmation, or a certificate.";
 
 /// What declining the widening leaves (§4.1): the row is written, and the
@@ -404,7 +404,7 @@ pub(super) fn contested_words(name: &str, from: &str) -> String {
     } else {
         format!("presented again from {from} by another key")
     };
-    format!("the token for '{name}' was used, then {again}: if your device did not pair, delete it")
+    format!("the pairing code for '{name}' was used, then {again}: if your device did not pair, delete it")
 }
 
 /// One stretch of the pairing line (§9.3): lmgw's own words, or what a
@@ -438,13 +438,13 @@ pub(super) fn pairing_words(p: &DevicePairingView, at: &dyn Fn(&str) -> String) 
         DevicePairingState::Waiting => own(match &p.token {
             Some(t) if t.alive => {
                 format!(
-                    "waiting for its device, token valid until {}",
+                    "waiting for its device, pairing code valid until {}",
                     at(&t.expires_at)
                 )
             }
-            Some(t) if t.ended_at.is_some() => "token ended unused".into(),
-            Some(t) => format!("token expired unused ({})", at(&t.expires_at)),
-            None => "no pairing token".into(),
+            Some(t) if t.ended_at.is_some() => "pairing code ended unused".into(),
+            Some(t) => format!("pairing code expired unused ({})", at(&t.expires_at)),
+            None => "no pairing code".into(),
         }),
         DevicePairingState::Enrolled => {
             let code = p.confirm_code.clone().unwrap_or_default();
@@ -1042,7 +1042,7 @@ mod tests {
         };
         assert_eq!(
             shown(&waiting, &at),
-            "waiting for its device, token valid until 14:32"
+            "waiting for its device, pairing code valid until 14:32"
         );
         let ended = DevicePairingView {
             token: Some(PairingTokenView {
@@ -1051,16 +1051,13 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(shown(&ended, &at), "token ended unused");
+        assert_eq!(shown(&ended, &at), "pairing code ended unused");
         let lapsed = DevicePairingView {
             token: Some(token(false)),
             ..Default::default()
         };
-        assert!(shown(&lapsed, &at).starts_with("token expired unused"));
-        assert_eq!(
-            shown(&DevicePairingView::default(), &at),
-            "no pairing token"
-        );
+        assert!(shown(&lapsed, &at).starts_with("pairing code expired unused"));
+        assert_eq!(shown(&DevicePairingView::default(), &at), "no pairing code");
         let enrolled = DevicePairingView {
             state: DevicePairingState::Enrolled,
             confirm_code: Some("7F3A-91C2".into()),

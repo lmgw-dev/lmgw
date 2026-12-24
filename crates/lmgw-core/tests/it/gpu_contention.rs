@@ -623,7 +623,7 @@ async fn a_cpu_aux_row_serves_under_the_hold_uncharged_and_without_the_gpu() {
     assert_eq!(out.kept_on_cpu, ["aux/cpu-embed"], "{out:?}");
     assert!(
         out.message
-            .contains("; models that run on the CPU keep serving (aux/cpu-embed)"),
+            .contains(". Models that run on the CPU keep serving (aux/cpu-embed)"),
         "{out:?}"
     );
     assert!(!out.message.contains("audio"), "{out:?}");

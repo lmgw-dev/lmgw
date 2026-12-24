@@ -104,9 +104,10 @@ pub async fn insert_kept_chat_thread(
             "INSERT INTO chat_messages
                (thread_id, role, content, reasoning, prompt_tokens, completion_tokens,
                 ir_messages, created_at, kb_refs, context, model, answered_by, voice,
-                images_note, pending_approvals, reasoning_seals, origin, notices)
+                images_note, pending_approvals, reasoning_seals, origin, notices, turn_end,
+                turn_error, turn_error_code, turn_error_facts, parent_id, chosen)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         )
         .bind(thread_id)
         .bind(&m.role)
@@ -130,6 +131,14 @@ pub async fn insert_kept_chat_thread(
         .bind(super::chat_seals::to_column(&m.reasoning_seals))
         .bind(&m.origin)
         .bind(super::chat_notices::to_column(&m.notices))
+        .bind(m.end.map(|e| e.as_str()))
+        .bind(&m.error)
+        .bind(&m.error_code)
+        .bind(super::chat_messages::facts_column(m.error_facts.as_ref()))
+        // The tree as it was in memory: a parent is written before its
+        // children, so its new id is known.
+        .bind(m.parent_id.and_then(|p| ids.get(&p).copied()))
+        .bind(m.chosen)
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();

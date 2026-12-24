@@ -84,8 +84,8 @@ pub(super) fn routes() -> Vec<DocRoute> {
                 error as for any update; on a call bound to a Chat thread it may change only \
                 what a bound session's client owns). Credentials, model resolution and the key's scope, \
                 budget and concurrency slot are /v1/realtime's — the slot held from this \
-                POST until the call ends — the subprotocol key aside; with Require API key \
-                off, an anonymous call from another page's Origin is refused with 403 \
+                POST until the call ends — the subprotocol key aside; with \"Require a client key on \
+                /v1\" off, an anonymous call from another page's Origin is refused with 403 \
                 cross_origin_refused. The query is /v1/realtime's: model, chat_thread or \
                 chat_folder with new, and takeover. A call bound to a Chat thread or folder \
                 only checks at this POST — nothing is bound and no thread is made — and \

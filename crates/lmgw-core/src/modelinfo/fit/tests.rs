@@ -37,6 +37,7 @@ fn files(s: ModelSummary) -> PlanFiles {
         layer_bits_estimated: false,
         layer_elements: s.layer_tensors.map(|(_, e)| e),
         host_input_elements: None,
+        later_unread: None,
         overhead_bytes: 0,
         summary: s,
         weights_missing: None,
@@ -46,6 +47,7 @@ fn files(s: ModelSummary) -> PlanFiles {
         size_only: None,
         listed_bytes: None,
         found_in: Class::Chat,
+        engine: Default::default(),
         in_aux_dir: false,
         source: Source::Disk,
     }
@@ -135,6 +137,36 @@ fn nothing_fits_at_one_token() {
     assert!(
         w.uses_bytes >= 512 * MIB,
         "the footprint at one token: {w:?}"
+    );
+}
+
+/// A split file whose later part couldn't be read counts all of that part
+/// on the card (D17 revised): a "doesn't fit" from that is an upper bound,
+/// so it is a mark by size with the header's figures and the note, while a
+/// fit with the part counted stays a fit.
+#[test]
+fn a_later_part_unread_never_says_doesnt_fit_by_its_header() {
+    let mut f = files(summary(8192, 512 * MIB));
+    f.later_unread = Some("the header of m-00002-of-00002.gguf couldn't be read (404)".into());
+    let w = whole(&f, &chat_params(8192), &card(256 * MIB));
+    assert_eq!(w.mark, FitMark::DoesNotFitBySize, "{w:?}");
+    assert!(w.uses_bytes >= 512 * MIB, "{w:?}");
+    assert!(
+        w.terms.kv_cache_bytes > 0,
+        "the header's figures stay: {w:?}"
+    );
+    assert!(
+        w.notes
+            .iter()
+            .any(|n| n.starts_with("the header of m-00002-of-00002.gguf couldn't be read")),
+        "{:?}",
+        w.notes
+    );
+    let mut small = files(summary(8192, 8 * MIB));
+    small.later_unread = f.later_unread.clone();
+    assert_eq!(
+        whole(&small, &chat_params(8192), &card(GIB)).mark,
+        FitMark::Fits
     );
 }
 

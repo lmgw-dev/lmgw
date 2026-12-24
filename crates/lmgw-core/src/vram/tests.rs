@@ -90,10 +90,12 @@ fn the_trigger_is_off_for_the_switch_admission_and_the_hold() {
     snap.settings.hold.active = true;
     assert_eq!(
         trigger_off(&snap).unwrap(),
-        "while the hold is on, every local request goes to its own fallback or is refused."
+        "While the hold is on, every local request goes to its own fallback or is refused."
     );
     snap.settings.vram.enabled = false;
-    assert!(trigger_off(&snap).unwrap().contains("Arbitrate GPU memory"));
+    assert!(trigger_off(&snap)
+        .unwrap()
+        .contains("Check that models fit"));
     snap.settings.vram.fallback_on_external = false;
     assert!(trigger_off(&snap)
         .unwrap()

@@ -31,6 +31,7 @@
 
 mod resume;
 mod said;
+pub(crate) mod unread;
 
 use std::future::Future;
 

@@ -20,7 +20,7 @@ use crate::store::{self};
 ///
 /// `target` decides *which* vocabulary of roles is used, and the image one is
 /// a separate function ([`classify_image_file`]) rather than three more arms:
-/// the chat kinds (`weights` / `mmproj` / `drafter`) describe one llama.cpp
+/// the chat kinds (`weights` / `mmproj` / `drafter` / `imatrix`) describe one llama.cpp
 /// repo, the image kinds (`diffusion` / `vae` / `text_encoder` / …) describe a
 /// role inside a pipeline, and nothing sensible comes of running one set over
 /// the other's files. A chat repo is never re-classified.
@@ -34,6 +34,13 @@ pub(crate) fn classify_repo_file(path: &str, target: &str) -> &'static str {
     }
     if name.starts_with("mmproj") || name.contains("mmproj") {
         return "mmproj";
+    }
+    // An importance matrix (`imatrix*.gguf`, `<model>.imatrix.gguf`): the
+    // data a quantizer reads, which no server loads. The word elsewhere in
+    // a name is an uploader's note on weights quantized with one
+    // (`…-IQ4_XS-imatrix.gguf`), which are weights.
+    if name.starts_with("imatrix") || name.ends_with(".imatrix.gguf") {
+        return "imatrix";
     }
     // Only markers that cannot be part of a full model's name count anywhere
     // in it. `mtp` counts as a *prefix* only: a drafter is named for the head
@@ -413,7 +420,7 @@ pub async fn hf_add(
                 .filter_map(|f| quant_label(&f.path))
                 .collect();
             return Err(format!(
-                "pass file or quant — this repo has these quants: {}",
+                "Pass file or quant — this repo has these quants: {}",
                 if weights.is_empty() {
                     "(none found)".into()
                 } else {
@@ -648,7 +655,7 @@ pub async fn jobs_list(
     let kind = match kind.map(str::trim).filter(|k| !k.is_empty()) {
         Some(k) => Some(JobKind::parse(k).ok_or_else(|| {
             format!(
-                "unknown job kind '{k}' (expected {})",
+                "Unknown job kind '{k}' (expected {})",
                 JobKind::ALL
                     .iter()
                     .map(|k| k.as_str())
@@ -705,7 +712,34 @@ pub async fn hf_set(
             }))
         }
         other => Err(format!(
-            "unknown action '{other}' (redownload|cancel|delete|check_updates)"
+            "Unknown action '{other}' (redownload|cancel|delete|check_updates)"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_repo_file;
+
+    #[test]
+    fn an_importance_matrix_is_no_weights() {
+        for f in [
+            "noctrex/Some-7B-GGUF/imatrix.gguf",
+            "acme/x/Some-7B.imatrix.gguf",
+            "imatrix_unsloth.gguf",
+        ] {
+            assert_eq!(classify_repo_file(f, "chat"), "imatrix", "{f}");
+        }
+        for w in [
+            "acme/x/Some-7B-Q4_K_M.gguf",
+            "acme/x/Some-7B-imatrix-Q4_K_M.gguf",
+            "acme/x/Some-7B-IQ4_XS-imatrix.gguf",
+        ] {
+            assert_eq!(classify_repo_file(w, "chat"), "weights", "{w}");
+        }
+        assert_eq!(
+            classify_repo_file("acme/x/mmproj-Some-7B-F16.gguf", "chat"),
+            "mmproj"
+        );
     }
 }

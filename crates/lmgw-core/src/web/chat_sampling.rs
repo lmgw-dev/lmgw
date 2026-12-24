@@ -35,7 +35,11 @@ pub(super) fn check(t: &mut ChatThread) -> Result<(), String> {
     t.stop.retain(|s| !s.is_empty());
     let unit = |name: &str, v: Option<f64>| match v {
         Some(x) if !(0.0..=1.0).contains(&x) => {
-            Err(format!("{name}: expected a number from 0 to 1, got {x}"))
+            let what = match name {
+                "top_p" => "Top-p",
+                _ => "Min-p",
+            };
+            Err(format!("{what} ({name}) is a number from 0 to 1, not {x}"))
         }
         _ => Ok(()),
     };
@@ -44,14 +48,14 @@ pub(super) fn check(t: &mut ChatThread) -> Result<(), String> {
     if let Some(k) = t.top_k {
         if !(0..=i64::from(u32::MAX)).contains(&k) {
             return Err(format!(
-                "top_k: expected a whole number from 0 to {}, got {k}",
+                "Top-k (top_k) is a whole number from 0 to {}, not {k}",
                 u32::MAX
             ));
         }
     }
     if let Some(r) = t.repeat_penalty.filter(|r| *r <= 0.0 || r.is_nan()) {
         return Err(format!(
-            "repeat_penalty: expected a number above 0, got {r}"
+            "The repeat penalty (repeat_penalty) is a number above 0, not {r}"
         ));
     }
     for (name, v) in [
@@ -59,7 +63,11 @@ pub(super) fn check(t: &mut ChatThread) -> Result<(), String> {
         ("frequency_penalty", t.frequency_penalty),
     ] {
         if let Some(x) = v.filter(|x| !(-2.0..=2.0).contains(x)) {
-            return Err(format!("{name}: expected a number from -2 to 2, got {x}"));
+            let what = match name {
+                "presence_penalty" => "The presence penalty",
+                _ => "The frequency penalty",
+            };
+            return Err(format!("{what} ({name}) is a number from -2 to 2, not {x}"));
         }
     }
     Ok(())
@@ -186,7 +194,7 @@ mod tests {
             let mut t = thread();
             set(&mut t);
             let err = check(&mut t).unwrap_err();
-            assert!(err.starts_with(name), "{err}");
+            assert!(err.contains(&format!("({name})")), "{err}");
         }
     }
 

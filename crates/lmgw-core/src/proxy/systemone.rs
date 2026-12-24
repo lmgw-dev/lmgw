@@ -40,6 +40,7 @@ use crate::error::GatewayError;
 use crate::gate::{Opened, RouteCheck};
 use crate::ingress::ClientProto;
 use crate::ir::Usage;
+use crate::proxy::hand_on::{along, quota_of, Ask};
 use crate::runtime::Class;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
@@ -149,11 +150,7 @@ async fn relay(state: SharedState, ctx: RequestCtx, body: Result<Bytes, GatewayE
     }
 
     row.stage("waiting for admission, or for the model's answer");
-    let Opened {
-        route,
-        hold,
-        headers,
-    } = match crate::gate::open(&state, &alias, RouteCheck::Decision, ctx.origin()).await {
+    let opened = match crate::gate::open(&state, &alias, RouteCheck::Decision, ctx.origin()).await {
         Ok(o) => o,
         Err(f) => {
             if let Some(route) = f.route.as_deref() {
@@ -163,24 +160,57 @@ async fn relay(state: SharedState, ctx: RequestCtx, body: Result<Bytes, GatewayE
             return same_for_every_item(f.headers.stamp(llama_error_of(&f.error)));
         }
     };
-    row.routed_to(&route, headers.fallback_reason());
-
-    let egress = for_protocol(route.upstream.protocol);
-    let timeout = route.upstream.request_timeout();
-    let sent = crate::vram::send_local(hold.as_ref(), &route, None, |r| {
-        Ok(with_timeout(
-            egress.build_systemone(&state.http, &r.upstream, &r.upstream_model, &body)?,
-            timeout,
-        ))
+    row.routed_to(&opened.route, opened.headers.fallback_reason());
+    // Sent on the route opened, and on each fallback a hop that could not
+    // be reached or is out of quota hands the question to.
+    let ask = Ask::public(
+        &ctx,
+        &alias,
+        RouteCheck::Decision,
+        RequestClass::Aux,
+        started,
+    )
+    .labelled(proto);
+    let (body, shared) = (&body, &state);
+    let sent = along(&state, &ask, opened, |o| async move {
+        let egress = for_protocol(o.route.upstream.protocol);
+        let timeout = o.route.upstream.request_timeout();
+        let sent = crate::vram::send_local(o.hold.as_ref(), &o.route, None, |r| {
+            Ok(with_timeout(
+                egress.build_systemone(&shared.http, &r.upstream, &r.upstream_model, body)?,
+                timeout,
+            ))
+        })
+        .await;
+        let sent = match sent {
+            Ok(resp) => quota_of(&o.route, resp).await,
+            Err(e) => Err(e),
+        };
+        match sent {
+            Ok(resp) => Ok((o, resp)),
+            Err(e) => Err((Some(Box::new(o.route)), o.headers, e)),
+        }
     })
     .await;
-    let resp = match sent {
-        Ok(r) => r,
-        Err(e) => {
+    let (
+        Opened {
+            route,
+            hold,
+            headers,
+        },
+        resp,
+    ) = match sent {
+        Ok(v) => v,
+        Err((route, headers, e)) => {
+            if let Some(route) = route.as_deref() {
+                row.routed_to(route, headers.fallback_reason());
+            }
             row.failed(&e).await;
             return headers.stamp(llama_error_of(&e));
         }
     };
+    row.routed_to(&route, headers.fallback_reason());
+    let egress = for_protocol(route.upstream.protocol);
     let status = resp.status();
     state.upstream_quota.answered(&route, status);
     let relayed = super::relay::RelayedHead::of(resp.headers());

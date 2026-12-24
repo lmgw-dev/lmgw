@@ -1,5 +1,5 @@
 //! The Documents lab's reference panel (WP12): what this computer converts,
-//! from the same capability report Settings › Documents shows (`doc_tools`),
+//! from the same capability report Settings → Document conversion shows (`doc_tools`),
 //! so the form, the panel and the route never disagree: each kind of file
 //! with how well it is read here, the programs found and missing, and the
 //! tool pool every conversion step shares.
@@ -10,6 +10,7 @@ use lmgw_api_types::documents::{Quality, ToolState};
 
 use super::Lab;
 use crate::widgets::{ActionRow, InfoRow, PrefGroup};
+use crate::widgets::{LoadError, Loading};
 
 fn dot(q: Quality) -> &'static str {
     match q {
@@ -26,9 +27,17 @@ pub(super) fn SidePanel(lab: Lab) -> impl IntoView {
             {move || match lab.caps.get() {
                 None => {
                     view! {
-                        <div class="empty">
-                            {move || lab.caps_err.get().unwrap_or_else(|| "Reading what this computer converts…".into())}
-                        </div>
+                        <LoadError
+                            what="what this computer converts"
+                            error=lab.caps_err
+                            retry=Callback::new(move |()| lab.load_caps())
+                        />
+                        <Show when=move || lab.caps_err.with(Option::is_none)>
+                            <Loading
+                                what="what this computer converts"
+                                retry=Callback::new(move |()| lab.load_caps())
+                            />
+                        </Show>
                     }
                         .into_any()
                 }
@@ -73,7 +82,7 @@ pub(super) fn SidePanel(lab: Lab) -> impl IntoView {
             }}
             <p class="dim mini-note">
                 "Installing a program or choosing a model changes what the route does; "
-                <A href="/settings/documents">"Settings › Documents"</A>
+                <A href="/settings/documents">"Settings → Document conversion"</A>
                 " says how."
             </p>
         </div>

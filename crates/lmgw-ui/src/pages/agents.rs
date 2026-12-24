@@ -24,7 +24,7 @@ use lmgw_api_types::{AgentCard, AgentsRestored};
 use serde_json::{json, Value};
 
 use crate::scope::Scope;
-use crate::widgets::list_pane::{query_keeping, ListRefs, Nav};
+use crate::widgets::list_pane::{query_keeping, Deleting, ListNav, ListRefs, Nav};
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
 use crate::widgets::{use_toasts, Density, PageFrame};
 
@@ -32,6 +32,8 @@ use crate::widgets::{use_toasts, Density, PageFrame};
 mod list;
 /// Import, Install from an image, New.
 mod modals;
+/// The rest of a confirming press's click series.
+pub(crate) mod series;
 /// Nothing selected: what the catalog holds and the ways to add.
 mod status;
 
@@ -68,28 +70,26 @@ pub fn matches_query(c: &AgentCard, query: &str) -> bool {
 /// is invented: an agent that has done nothing says so, rather than showing a
 /// zero that reads like a failure.
 pub fn activity_line(c: &AgentCard) -> String {
+    activity_words(c, crate::fmt::stored_time)
+}
+
+/// [`activity_line`] with the stamp worded by `when`.
+fn activity_words(c: &AgentCard, when: impl Fn(&str) -> String) -> String {
     if c.kind == "chat" {
         return match c.threads {
-            0 => "no threads yet".to_string(),
-            1 => "1 thread".to_string(),
-            n => format!("{n} threads"),
+            0 => "no conversations yet".to_string(),
+            1 => "1 conversation".to_string(),
+            n => format!("{n} conversations"),
         };
     }
     match &c.last_run {
         Some(r) => format!(
             "last run: {} {}",
             r.status,
-            short_ts(r.finished_at.as_deref().unwrap_or(&r.created_at))
+            when(r.finished_at.as_deref().unwrap_or(&r.created_at))
         ),
         None => "never run".to_string(),
     }
-}
-
-/// `2026-09-18 09:12:07` → `2026-09-18 09:12`. SQLite writes seconds nobody
-/// reads; where they might matter the caller keeps the stored value in a
-/// `title` attribute (the Runs and Threads tables do).
-pub fn short_ts(ts: &str) -> String {
-    ts.get(0..16).unwrap_or(ts).to_string()
 }
 
 /// The one-line warning under a card whose tools do not resolve here.
@@ -190,7 +190,7 @@ const CONF: SplitConf = SplitConf {
     // take their height from the page's density.
     class: "agents-split density-dense",
     width_key: "agents.list.width",
-    list_width: (260, 32, 380),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 440,
     narrow_below: NARROW_BELOW,
     handle_label: "Resize the list",
@@ -212,6 +212,9 @@ pub(crate) struct AgentsCtx {
     pub restore: Callback<()>,
     pub restoring: RwSignal<bool>,
     nav: Nav,
+    /// The list pane's keys and rows, once it is built: a delete plans the
+    /// row that is selected after it from them.
+    pub list: StoredValue<Option<ListNav<String>>>,
 }
 
 impl AgentsCtx {
@@ -221,10 +224,35 @@ impl AgentsCtx {
         self.nav.go(to, replace)
     }
 
-    /// Go without asking: what would be asked about is gone already (the
-    /// edits of an agent that was deleted).
-    pub fn go_unasked(self, to: &str, replace: bool) {
-        self.nav.go_unasked(to, replace);
+    /// Delete agent `id` (`agent_delete`): the dialog's answer. The open
+    /// agent gone, its neighbour in the list is selected and focused (the
+    /// next row, the previous one for the last); `done` gets the answer.
+    pub fn delete(self, id: String, done: impl FnOnce(Result<String, String>) + 'static) {
+        // A double-click's second press must not land on what replaces
+        // the dialog (the status page after the last agent shown).
+        series::drop_rest_of_series();
+        let planned: Option<Deleting<String>> = self.list.get_value().map(|l| l.before_delete(&id));
+        leptos::task::spawn_local(async move {
+            let res = crate::api::post::<lmgw_api_types::AgentDeleted, _>(
+                "/api/op/agent_delete",
+                &serde_json::json!({ "id": id }),
+            )
+            .await;
+            let ok = res.is_ok();
+            // `try_`: the page may have been left while the delete was out.
+            if ok {
+                self.reload.try_run(());
+            }
+            done(res.map(|d| d.message).map_err(|e| e.to_string()));
+            match planned {
+                // Its unsaved edits have no agent left to go to: no question.
+                Some(d) => d.finish(self.nav, ok, |next| {
+                    next.map_or_else(|| "/agents".to_string(), |n| format!("/agents/{n}"))
+                }),
+                None if ok => self.nav.go_unasked("/agents", true),
+                None => {}
+            }
+        });
     }
 }
 
@@ -282,10 +310,10 @@ pub fn Agents() -> impl IntoView {
             restoring.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Restoring the shipped agents", v.message);
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Restoring the shipped agents", e),
             }
         });
     });
@@ -299,6 +327,7 @@ pub fn Agents() -> impl IntoView {
         restore,
         restoring,
         nav: Nav::new(),
+        list: StoredValue::new(None),
     };
     provide_context(page);
 
@@ -406,21 +435,24 @@ mod tests {
     #[test]
     fn the_activity_line_follows_the_run_kind() {
         let mut c = card();
-        assert_eq!(activity_line(&c), "never run");
+        assert_eq!(activity_words(&c, str::to_string), "never run");
         c.last_run = Some(AgentRunSummary {
             job_id: 4,
             status: "done".into(),
             finished_at: Some("2026-09-18 09:12:07".into()),
             ..Default::default()
         });
-        assert_eq!(activity_line(&c), "last run: done 2026-09-18 09:12");
+        assert_eq!(
+            activity_words(&c, str::to_string),
+            "last run: done 2026-09-18 09:12:07"
+        );
 
         c.kind = "chat".into();
-        assert_eq!(activity_line(&c), "no threads yet");
+        assert_eq!(activity_words(&c, str::to_string), "no conversations yet");
         c.threads = 1;
-        assert_eq!(activity_line(&c), "1 thread");
+        assert_eq!(activity_words(&c, str::to_string), "1 conversation");
         c.threads = 3;
-        assert_eq!(activity_line(&c), "3 threads");
+        assert_eq!(activity_words(&c, str::to_string), "3 conversations");
     }
 
     /// The gap is named on the card: which server, or which tools of a server

@@ -1,6 +1,6 @@
 [
  {
-  "js": "'MCP servers as a list beside the detail: the tool inventory with nothing selected (a group per source, folded, the filter), a click selects a server (its path) and shows its form and its tools, the arrows move the selection, a built-in toolset (its tools, no form), the list search (/ focuses it, a miss says so, Esc clears it), a tool switch (applies at once, put back), a dirty change on the server named notes-demo (the accent dot, the save toast, the guard asking, Ctrl+S saving, the value read back, then put back), the new-server form, and the narrow window. It SAVES and switches tools: run it on a dev copy with a stdio server named notes-demo (command python3, args scripts/mock-mcp.py), never on production. Run: scripts/ui-drive.py scripts/drive/mcp-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+  "js": "'MCP servers as a list beside the detail: the tool inventory with nothing selected (a group per source, folded, the filter), a click selects a server (its path) and shows its form and its tools, the arrows move the selection, a built-in toolset (its tools, no form), the list search (/ focuses it, a miss says so, Esc clears it), a tool switch (applies at once, put back), a dirty change on the server named notes-demo (the accent dot, the save toast, the guard asking, Ctrl+S saving, the value read back, then put back), the new-server form, and the narrow window. It SAVES and switches tools: run it on a dev copy with a stdio server named notes-demo (command python3, args scripts/mock-mcp.py; scripts/drive/mcp-split-setup.sh <dir>.token http://<addr> makes it), never on production. Run: scripts/ui-drive.py scripts/drive/mcp-split.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
  },
  {
   "js": "localStorage.removeItem('lmgw.ui.mcp.list.width'); 'reset'"
@@ -120,7 +120,7 @@
   "label": "picking another row asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -187,7 +187,7 @@
   "type": "zzz-no-such-server"
  },
  {
-  "until": "document.querySelector('.mlist-empty') && document.querySelector('.mlist-empty').textContent.includes('Nothing matches')",
+  "until": "document.querySelector('.mlist-empty') && document.querySelector('.mlist-empty').textContent.includes('No MCP servers match \u201czzz-no-such-server\u201d') && [...document.querySelectorAll('.mlist-empty button')].some(b => b.textContent.trim() === 'Clear')",
   "timeout": 5,
   "label": "a search with no match says so"
  },

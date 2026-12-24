@@ -248,7 +248,7 @@ pub(in crate::web) async fn approve(
         .await
         .map_err(|e| match e {
             crate::error::GatewayError::NotFound(_) => {
-                Refused::new(StatusCode::NOT_FOUND, "not_found", "thread not found")
+                Refused::new(StatusCode::NOT_FOUND, "not_found", "Conversation not found")
             }
             e => internal(e),
         })?;
@@ -325,7 +325,7 @@ pub(super) async fn decide(
     let repo = ChatRepo::of(id);
     let thread = match repo.thread_as(&state, &caller, id).await {
         Ok(Some(t)) => t,
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     };
     let verdicts: Vec<Verdict> = req

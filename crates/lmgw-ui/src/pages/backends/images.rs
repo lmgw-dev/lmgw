@@ -10,7 +10,7 @@ use lmgw_api_types::builds::{
 
 use super::builds::delete_image;
 use super::{
-    ago, engine_label, extra_short, is_moving_tag, local_ts, sha7, status_chip, use_bk, use_chips,
+    ago, engine_label, extra_short, is_moving_tag, sha7, status_chip, tip_ts, use_bk, use_chips,
     Bk, PullTarget,
 };
 use crate::backends_api as api;
@@ -56,7 +56,7 @@ pub fn registry_chip(u: &RegistryUpdate) -> (&'static str, &'static str, String)
         format!(
             "\nchecked {} ({})",
             ago(&u.checked_at),
-            local_ts(&u.checked_at)
+            tip_ts(&u.checked_at)
         )
     };
     let digests = |u: &RegistryUpdate| {
@@ -89,7 +89,7 @@ pub fn registry_chip(u: &RegistryUpdate) -> (&'static str, &'static str, String)
     if u.update_available {
         (
             "chip warn",
-            "update",
+            "Update",
             format!(
                 "{} serves a newer image than this one{}{when}",
                 u.reference,
@@ -171,6 +171,35 @@ pub fn other_tags(tags: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Before a delete of image `id`: when its row is on screen, the row that
+/// takes its place for the focus ([`Bk::image_focus`]), the one after it in
+/// its box, else the one before it. A run names an image with `sha256:` in
+/// front, the list as podman answers; either finds the row.
+pub(super) fn plan_image_focus(bk: Bk, id: &str) {
+    let Some(doc) = window().document() else {
+        return;
+    };
+    let bare = id.trim_start_matches("sha256:");
+    let row = [id.to_string(), bare.to_string(), format!("sha256:{bare}")]
+        .iter()
+        .find_map(|k| {
+            doc.query_selector(&format!(".bk-img-row[data-image=\"{k}\"]"))
+                .ok()
+                .flatten()
+        });
+    let Some(row) = row else {
+        return;
+    };
+    let key = |el: Option<web_sys::Element>| el.and_then(|e| e.get_attribute("data-image"));
+    let (Some(gone), next) = (
+        row.get_attribute("data-image"),
+        key(row.next_element_sibling()).or_else(|| key(row.previous_element_sibling())),
+    ) else {
+        return;
+    };
+    bk.image_focus.set(Some((gone, next)));
+}
+
 #[component]
 pub fn ImagesTab() -> impl IntoView {
     let bk = use_bk();
@@ -187,6 +216,28 @@ pub fn ImagesTab() -> impl IntoView {
         bk.images
             .with(|r| r.as_ref().is_some_and(|r| r.images.is_empty()))
     };
+    // A deleted image's row is gone from the list read: the focus goes to
+    // the menu of the row after it (before it, for the last), else to the
+    // pane.
+    Effect::new(move |_| {
+        let Some((gone, next)) = bk.image_focus.get() else {
+            return;
+        };
+        let still = bk.images.with(|r| {
+            r.as_ref()
+                .is_none_or(|r| r.images.iter().any(|i| i.id == gone))
+        });
+        if still {
+            return;
+        }
+        bk.image_focus.set(None);
+        match next {
+            Some(n) => crate::widgets::focus_selector_later(format!(
+                ".bk-img-row[data-image=\"{n}\"] .row-menu button"
+            )),
+            None => crate::widgets::focus_selector_later(".mdetail-scroll"),
+        }
+    });
     view! {
         {move || {
             bk.images_err
@@ -219,7 +270,9 @@ pub fn ImagesTab() -> impl IntoView {
         }}
         <Show when=move || !loaded() && bk.images_err.with(Option::is_none)>
             <div class="boxed">
-                <div class="prow bk-img-note dim">"Loading…"</div>
+                <div class="prow bk-img-note">
+                    <crate::widgets::Loading what="the image list" retry=Callback::new(move |()| bk.load_images())/>
+                </div>
             </div>
         </Show>
         <Show when=empty>
@@ -514,7 +567,7 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                 let class: &'static str = class;
                 let already = default_for.iter().any(|c| c == class);
                 let tag = preferred.clone();
-                let label = format!("Set as default for {class}");
+                let label = format!("Set as default for {}", super::class_label(class));
                 let mut item = MenuItem::new(label, move || {
                     if let Some(t) = tag.clone() {
                         set_default(bk, class, t);
@@ -522,10 +575,11 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                 })
                 .disabled(already || preferred.is_none());
                 item = item.title(if already {
-                    format!("already the {class} default")
+                    format!("Already the default for {}", super::class_label(class))
                 } else if let Some(t) = &preferred {
                     format!(
-                        "Settings → Runtimes: {class} image = {t}. Running {class} models keep their image until they restart."
+                        "{} becomes {t}. Running models of the class keep their image until they restart.",
+                        super::class_image_path(class)
                     )
                 } else {
                     "an untagged image cannot be named in a setting — tag it first".to_string()
@@ -559,7 +613,7 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
             .title("Add or remove a tag"),
         );
         let copy_id = copy_id.clone();
-        items.push(MenuItem::new("Copy ID", move || {
+        items.push(MenuItem::new("Copy id", move || {
             let _ = window().navigator().clipboard().write_text(&copy_id);
         }));
         items
@@ -575,7 +629,10 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                     label="Delete"
                     confirm="Delete image?"
                     title="Remove this image from podman's store"
-                    on_confirm=Callback::new(move |()| delete_image(bk, id.clone()))
+                    on_confirm=Callback::new(move |()| {
+                        plan_image_focus(bk, &id);
+                        delete_image(bk, id.clone());
+                    })
                 />
             }
             .into_any()
@@ -600,7 +657,7 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
     // line three what state it is in and what uses it; the actions at the
     // end of line one.
     view! {
-        <div class="prow bk-img-row">
+        <div class="prow bk-img-row" data-image=id.clone()>
             <div class="prow-text">
                 <span class="prow-title bk-img-name" title=title>
                     <span class="pfx">{move || pfx_base.get().0}</span>
@@ -619,9 +676,9 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                         })
                 }}
                 <span class="prow-sub bk-img-sub">
-                    {move || backend.get().map(|b| view! { <span class="mono-sm">{crate::labels::backend_label(&b)}</span> })}
+                    {move || backend.get().map(|b| view! { <span>{super::backend_words_of(&b)}</span> })}
                     <span>{move || fmt_bytes(size.get())}</span>
-                    <span title=move || local_ts(&created.get())>
+                    <span title=move || tip_ts(&created.get())>
                         "created " {move || ago(&created.get())}
                     </span>
                     {provenance}
@@ -630,7 +687,7 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                     {status_cell}
                     {move || {
                         if used.with(Vec::is_empty) {
-                            view! { <span class="dim">"unused"</span> }.into_any()
+                            view! { <span class="dim">"Unused"</span> }.into_any()
                         } else {
                             used.with(|u| use_chips(u)).into_any()
                         }
@@ -685,7 +742,7 @@ fn ImageRow(id: String, bk: Bk) -> impl IntoView {
                         }
                     }}
                     {delete_btn}
-                    <RowMenu items=menu/>
+                    <RowMenu items=menu for_name=move || head.get()/>
                 </span>
             </div>
         </div>
@@ -696,12 +753,18 @@ fn set_default(bk: Bk, class: &'static str, tag: String) {
     spawn_local(async move {
         match api::set_class_default(class, &tag).await {
             Ok(v) => {
-                bk.toasts
-                    .ok(format!("{class} default is now {tag} — {}", v.message));
+                bk.toasts.ok_for(
+                    "Setting the default image",
+                    format!(
+                        "{tag} is the default for {} — {}",
+                        super::class_label(class),
+                        v.message
+                    ),
+                );
                 bk.load_builds();
                 bk.load_images();
             }
-            Err(e) => bk.toasts.err(format!("{class} default: {e}")),
+            Err(e) => bk.toasts.err_for("Setting the default image", e),
         }
     });
 }
@@ -748,11 +811,11 @@ fn RetagBody(id: String, tags: Vec<String>) -> impl IntoView {
                 Ok(r) => {
                     tags.set(r.tags);
                     add.set(String::new());
-                    bk.toasts.ok("tags updated");
+                    bk.toasts.ok("Tags updated");
                     bk.load_builds();
                     bk.load_images();
                 }
-                Err(e) => bk.toasts.err(e.to_string()),
+                Err(e) => bk.toasts.err_for("Updating the tags", e),
             }
         });
     };
@@ -843,9 +906,11 @@ pub fn ImageDeleteModal() -> impl IntoView {
             bk.image_delete.set(None);
         }
     });
+    // Why the delete did not go through, said in the dialog.
+    let error = RwSignal::new(None::<String>);
     view! {
-        <Modal open=open title="Delete image">
-            {move || bk.image_delete.get().map(|id| view! { <ImageDeleteBody id=id/> })}
+        <Modal open=open title="Delete image" error=error>
+            {move || bk.image_delete.get().map(|id| view! { <ImageDeleteBody id=id error=error/> })}
         </Modal>
     }
 }
@@ -858,12 +923,12 @@ fn is_container(u: &ImageUse) -> bool {
 }
 
 #[component]
-fn ImageDeleteBody(id: String) -> impl IntoView {
+fn ImageDeleteBody(id: String, error: RwSignal<Option<String>>) -> impl IntoView {
     let bk = use_bk();
     // `None` while reading; `Ok(None)` when the image is gone already.
     let found = RwSignal::new(None::<Result<Option<ContainerImage>, String>>);
     let busy = RwSignal::new(false);
-    let err = RwSignal::new(None::<String>);
+    let b = crate::widgets::Busy::new(busy);
     let id_sv = StoredValue::new(id.clone());
     let scope = Scope::new();
     let read = move || {
@@ -897,29 +962,37 @@ fn ImageDeleteBody(id: String) -> impl IntoView {
             return;
         }
         busy.set(true);
-        err.set(None);
+        error.set(None);
+        plan_image_focus(bk, &id_sv.get_value());
         spawn_local(async move {
             let id = id_sv.get_value();
             let res = api::container_image_delete(id.clone(), force).await;
-            busy.set(false);
+            busy.try_set(false);
             match res {
                 Ok(r) => {
                     bk.image_delete.set(None);
                     bk.images_notice.set(None);
-                    bk.toasts.ok(if r.removed_containers.is_empty() {
-                        format!("deleted {}", sha7(&id))
-                    } else {
-                        format!(
-                            "deleted {} — stopped and removed {}",
-                            sha7(&id),
-                            r.removed_containers.join(", ")
-                        )
-                    });
+                    bk.toasts.ok_for(
+                        "Deleting the image",
+                        match r.removed_containers.as_slice() {
+                            [] => format!("Deleted {}.", sha7(&id)),
+                            [one] => format!(
+                                "Deleted {}. Its container {one} was stopped and removed first.",
+                                sha7(&id)
+                            ),
+                            [rest @ .., last] => format!(
+                                "Deleted {}. Its containers {} and {last} were stopped and \
+                                 removed first.",
+                                sha7(&id),
+                                rest.join(", ")
+                            ),
+                        },
+                    );
                     if !r.still_named_by.is_empty() {
                         let names: Vec<String> =
                             r.still_named_by.iter().map(super::use_label).collect();
                         bk.toasts.warn(format!(
-                            "{} still name{} the deleted image — point {} at another one before \
+                            "{} still name{} the deleted image: point {} at another one before \
                              the next start",
                             names.join(", "),
                             if names.len() == 1 { "s" } else { "" },
@@ -929,7 +1002,10 @@ fn ImageDeleteBody(id: String) -> impl IntoView {
                     bk.load_builds();
                     bk.load_images();
                 }
-                Err(e) => err.set(Some(e.to_string())),
+                Err(e) => {
+                    bk.image_focus.set(None);
+                    error.try_set(Some(crate::widgets::err_line("Deleting the image", e)));
+                }
             }
         });
     };
@@ -962,11 +1038,8 @@ fn ImageDeleteBody(id: String) -> impl IntoView {
             }
             Some(Ok(Some(img))) => delete_effects(&img.used_by).into_any(),
         }}
-        {move || {
-            err.get().map(|e| view! { <div class="notice err" style="margin-top:10px">{e}</div> })
-        }}
         <ModalFooter>
-            <button class="btn ghost" on:click=move |_| bk.image_delete.set(None)>
+            <button class="btn ghost" data-autofocus on:click=move |_| bk.image_delete.set(None)>
                 {move || if gone() { "Close" } else { "Keep it" }}
             </button>
             {move || {
@@ -976,10 +1049,16 @@ fn ImageDeleteBody(id: String) -> impl IntoView {
                         view! {
                             <button
                                 class="btn danger"
-                                disabled=move || busy.get() || !ready()
-                                on:click=move |_| delete(force)
+                                disabled=move || !ready()
+                                aria-disabled=b.aria_disabled()
+                                aria-busy=b.aria_busy()
+                                on:click=b.press(move |_| delete(force))
                             >
-                                {if force { "Delete anyway" } else { "Delete image" }}
+                                {move || match (busy.get(), force) {
+                                    (true, _) => "Deleting…",
+                                    (false, true) => "Delete anyway",
+                                    (false, false) => "Delete image",
+                                }}
                             </button>
                         }
                     })
@@ -1160,7 +1239,7 @@ mod tests {
             ..Default::default()
         };
         let (c, l, t) = registry_chip(&u);
-        assert_eq!((c, l), ("chip warn", "update"));
+        assert_eq!((c, l), ("chip warn", "Update"));
         assert!(
             t.contains(&format!(
                 "registry {} · here {}",

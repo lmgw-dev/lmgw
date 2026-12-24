@@ -40,7 +40,9 @@ use leptos::task::spawn_local;
 use lmgw_api_types::{CandidateAliasPreview, CandidateAliasSaved, CandidateAliasView, ModelsFull};
 use serde_json::{json, Value};
 
-use crate::widgets::{use_toasts, Modal, ModalFooter, ModalSize, Select};
+use super::model_editors::field_input::FieldInput;
+use crate::catalog::CatalogEntry;
+use crate::widgets::{use_toasts, Field, Modal, ModalFooter, ModalSize, ModelPicker};
 
 use super::fallback_field::{fallback_value, FallbackField, Saves};
 
@@ -91,7 +93,7 @@ pub(super) fn DeferredBadge(deferrals_24h: Option<u64>) -> impl IntoView {
             <span
                 class="type-badge"
                 style="margin-left:4px"
-                title="gpu_deferred refusals in the last 24 hours: background requests that found no room that disturbs nobody and no fallback to answer them, and were told to retry later"
+                title="Background requests refused in the last 24 hours: they found no room that disturbs nobody and no fallback to answer them, and were told to retry later"
             >
                 {format!("{n} deferred/24h")}
             </span>
@@ -192,15 +194,36 @@ pub(crate) fn CandidateAliasForm(
     // leniency a bare `create` gets over MCP (§12 entry 49's `Option`
     // split). Editing an existing row always starts `Some`, carrying its
     // stored value forward, exactly like `update`'s own convention.
+    //
+    // A new alias starts with nothing ticked, so the add picker offers every
+    // enabled local chat model: until its first candidate the draft names
+    // all five as off. That first candidate's abilities become the ticks
+    // (the save omits `capabilities_disabled` again), unless a tick was
+    // changed by hand; later candidates and edits never change them.
     let disabled_facets: RwSignal<Option<HashSet<String>>> = RwSignal::new(if create {
-        None
+        Some(FACETS.iter().map(|(f, _)| f.to_string()).collect())
     } else {
         Some(c.capabilities_disabled.iter().cloned().collect())
     });
+    let ticked_by_hand = RwSignal::new(false);
     let notes = RwSignal::new(c.notes.clone());
-    let saving = RwSignal::new(false);
+    let fs = super::editor_host::FormSave::new();
+    let saving = fs.saving;
+    // Why the last save did not go through, at the modal's foot; in the
+    // pane the save pill says it.
     let save_error = RwSignal::new(None::<String>);
+    let say = move |msg: String, field: Option<&str>| {
+        if fs.in_pane() {
+            fs.refused(msg, field);
+        } else {
+            save_error.set(Some(msg));
+        }
+    };
     let dragging = RwSignal::new(None::<usize>);
+    // An empty candidate list is said once a save was tried, or once a
+    // candidate was taken off again: a form that has not been touched yet
+    // is not wrong.
+    let tried = RwSignal::new(false);
 
     let local = Signal::derive(move || {
         full.with(|f| f.as_ref().map(|f| f.local.clone()).unwrap_or_default())
@@ -247,7 +270,11 @@ pub(crate) fn CandidateAliasForm(
     let common_facets = move || answer().common_facets;
     let problems = move || answer().problems;
     let advisories = move || answer().advisories;
-    let preview_error = move || answer().error;
+    let preview_error = move || {
+        answer()
+            .error
+            .filter(|_| tried.get() || candidates.with(|c| !c.is_empty()))
+    };
     let fallback_usable = move || answer().fallback_usable;
     let unsupported_by = move |facet: &str| -> Vec<String> {
         answer().unsupported_by.remove(facet).unwrap_or_default()
@@ -275,24 +302,46 @@ pub(crate) fn CandidateAliasForm(
     };
 
     // --- Candidate list edits --------------------------------------------
+    // The add picker lists the addable models by the names clients reach
+    // them by, with the shared filter; a pick is taken back to its id.
     let add_pick = RwSignal::new(String::new());
+    let add_entries = Signal::derive(move || {
+        addable()
+            .into_iter()
+            .map(|id| CatalogEntry {
+                id: name_of(&id),
+                source: "llama-server".into(),
+                group_label: "Local llama.cpp".into(),
+                vendor: None,
+                task: Some("chat".into()),
+                ctx: None,
+                price_in: None,
+                price_out: None,
+                price_varies: false,
+                vision: None,
+                tools: false,
+                reasoning: false,
+                reasoning_facts: None,
+                local: true,
+                routable: true,
+            })
+            .collect::<Vec<_>>()
+    });
     Effect::new(move |_| {
         let picked = add_pick.get();
         if picked.is_empty() {
             return;
         }
-        candidates.update(|v| v.push(picked));
+        let id = addable()
+            .into_iter()
+            .find(|id| name_of(id) == picked)
+            .unwrap_or(picked);
+        if create && !ticked_by_hand.get_untracked() && candidates.with_untracked(Vec::is_empty) {
+            disabled_facets.set(None);
+        }
+        candidates.update(|v| v.push(id));
         touch();
         add_pick.set(String::new());
-    });
-    let add_options = Signal::derive(move || {
-        addable()
-            .into_iter()
-            .map(|id| {
-                let label = name_of(&id);
-                (id, label)
-            })
-            .collect::<Vec<_>>()
     });
 
     let toggle_facet = move |name: &'static str| {
@@ -300,6 +349,7 @@ pub(crate) fn CandidateAliasForm(
         if !now_common {
             return;
         }
+        ticked_by_hand.set(true);
         disabled_facets.update(|opt| {
             // First manual touch materialises `Some` as an *empty* set, not
             // today's non-common facets — the patch must carry only the
@@ -343,6 +393,7 @@ pub(crate) fn CandidateAliasForm(
         touch();
     };
     let remove_at = move |ai: usize| {
+        tried.set(true);
         candidates.update(|v| {
             if ai < v.len() {
                 v.remove(ai);
@@ -375,11 +426,14 @@ pub(crate) fn CandidateAliasForm(
             return;
         }
         save_error.set(None);
+        fs.clear();
+        tried.set(true);
         let cands = candidates.get_untracked();
         if cands.is_empty() {
-            save_error.set(Some(
-                "pick a primary model first — the first candidate is the primary".to_string(),
-            ));
+            say(
+                "Pick a primary model first: the first candidate is the primary".to_string(),
+                Some("candidates"),
+            );
             return;
         }
         let notes_v = notes.get_untracked();
@@ -404,12 +458,12 @@ pub(crate) fn CandidateAliasForm(
             "notes": notes_v,
             "clear": clear.join(","),
         });
-        saving.set(true);
+        fs.begin();
         spawn_local(async move {
             let res =
                 crate::api::post::<CandidateAliasSaved, _>("/api/op/candidate_alias_set", &args)
                     .await;
-            saving.set(false);
+            fs.end();
             match res {
                 Ok(v) => {
                     toasts.ok(v.message);
@@ -421,9 +475,8 @@ pub(crate) fn CandidateAliasForm(
                     on_saved();
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        save_error.set(Some(e));
+                        say(e.to_string(), e.field());
                     }
                 }
             }
@@ -435,28 +488,20 @@ pub(crate) fn CandidateAliasForm(
             <section class="card edit-section">
                 <h3>"Route"</h3>
                 <div class="field-grid">
-                    <div class="field">
-                        <label>"Alias" <span class="field-unit">"the name clients request"</span></label>
-                        <input
-                            class="input mono"
-                            prop:value=move || alias.get()
-                            on:input=move |ev| alias.set(event_target_value(&ev))
-                        />
-                    </div>
+                    <Field label="Alias" unit="the name clients request" field="alias"><FieldInput value=alias/></Field>
                     <label class="row" style="margin-top:10px">
                         <input
                             type="checkbox"
                             prop:checked=move || background.get()
                             on:change=move |ev| background.set(event_target_checked(&ev))
                         />
-                        "background"
+                        "Background"
                     </label>
                 </div>
                 <p class="field-hint">
-                    "A background job is a guest on the GPU: it never evicts or interrupts your \
-                     own models, and never waits — it uses the primary only when it is already \
-                     up or can start without disturbing you, else a loaded alternate, else the \
-                     fallback."
+                    "A background request never unloads or interrupts your own models and \
+                     never waits: it uses the primary only when it is already up or can start \
+                     without disturbing you, else a loaded candidate, else the fallback."
                 </p>
 
                 <h3 style="margin-top:14px">"Primary"</h3>
@@ -464,7 +509,7 @@ pub(crate) fn CandidateAliasForm(
                     Some(p) => {
                         view! {
                             <div class="candidate-row candidate-primary">
-                                <span class="type-badge">"primary"</span>
+                                <span class="type-badge">"Primary"</span>
                                 <span class="mono-sm">{name_of(&p)}</span>
                                 <button
                                     type="button"
@@ -565,27 +610,29 @@ pub(crate) fn CandidateAliasForm(
                     </For>
                 </ul>
 
-                <div class="field wide" style="margin-top:6px">
-                    <label>"Add candidate"</label>
-                    <Select
-                        value=add_pick
-                        options=add_options
-                        placeholder="pick a local chat model…"
-                    />
-                    <p class="field-hint">
-                        {move || {
+                // A refusal about the candidate list (none picked yet)
+                // points at the picker that adds one.
+                <div style="margin-top:6px">
+                    <Field
+                        label="Add candidate"
+                        wide=true
+                        field="candidates"
+                        hint=move || {
                             let n = excluded_count();
                             if n == 0 {
                                 "Only enabled local chat models that support every facet this alias \
-                                 enables are offered.".to_string()
+                                 enables are offered."
+                                    .to_string()
                             } else {
                                 format!(
                                     "Only enabled local chat models that support every facet this \
                                      alias enables are offered — {n} more do not and are left out.",
                                 )
                             }
-                        }}
-                    </p>
+                        }
+                    >
+                        <ModelPicker value=add_pick entries=add_entries/>
+                    </Field>
                 </div>
             </section>
 

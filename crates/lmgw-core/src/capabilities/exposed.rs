@@ -34,6 +34,10 @@ use super::{
     Derived, ModelCapabilities, ProjectorStatus, ReasoningCaps, StructuredOutputCaps, ToolCallCaps,
 };
 
+mod scoped;
+
+pub use scoped::Named;
+
 /// One client-routable model, with everything `GET /v1/models` publishes about
 /// it. Dialect-independent on purpose: the two wire shapes (design §2.1, §2.2)
 /// are two renderings of this one struct.
@@ -56,6 +60,11 @@ pub struct ExposedEntry {
     /// notes then name the file rather than leaving a silent hole.
     pub capabilities: Option<ModelCapabilities>,
     pub notes: Vec<String>,
+    /// What the first of `notes` names of other models, in its parts: a
+    /// candidate alias's candidates, an alias's target its upstream's catalog
+    /// does not list. `server::list_models` and `server::model_by_id` fit it
+    /// to the caller's model scope ([`ExposedEntry::fit_to_scope`]).
+    pub named: Option<Named>,
 }
 
 /// Zero per-token price, shared by everything running on our own hardware.
@@ -249,6 +258,7 @@ fn assemble(
         max_output_tokens: derived.max_output_tokens,
         capabilities: derived.capabilities,
         notes: derived.notes,
+        named: None,
     }
 }
 
@@ -422,16 +432,17 @@ async fn candidate_alias_entry(
         },
     };
 
-    let mut notes = vec![format!(
-        "Candidate alias: primary '{}'{}{}.",
-        ca.primary().unwrap_or("?"),
-        if ca.candidates.len() > 1 {
-            format!(", alternates {}", ca.candidates[1..].join(", "))
-        } else {
-            String::new()
-        },
-        if ca.background { ", background" } else { "" },
-    )];
+    // Each candidate with the name a client asks for it by, which is what a
+    // key's scope is matched against (`ExposedEntry::fit_to_scope`).
+    let named = Named::Candidates {
+        candidates: ca
+            .candidates
+            .iter()
+            .map(|c| (c.clone(), snap.local_public_name(c)))
+            .collect(),
+        background: ca.background,
+    };
+    let mut notes = vec![named.note(&|_| true)];
 
     let reasoning = enabled(Facet::Reasoning).then(|| {
         let kinds: Vec<&str> = routable_caps
@@ -518,14 +529,16 @@ async fn candidate_alias_entry(
         notes,
         created: None,
     };
-    assemble(
+    let mut entry = assemble(
         name,
         crate::config::ROUTER_UPSTREAM_NAME.to_string(),
         d.context_length,
         Some(zero_pricing()),
         derived,
         default_created,
-    )
+    );
+    entry.named = Some(named);
+    entry
 }
 
 /// `Some(v)` when every item `it` yields is `v` and there is at least one —
@@ -644,7 +657,7 @@ async fn alias_entry(
         Some(m) => (m.context_length, m.pricing.clone().or(local_zero)),
         None => (None, local_zero),
     };
-    let derived = alias_derived(
+    let (derived, named) = alias_derived(
         state,
         snap,
         &upstream,
@@ -655,20 +668,23 @@ async fn alias_entry(
     )
     .await;
 
-    assemble(
+    let mut entry = assemble(
         name,
         "lmgw".to_string(),
         ctx,
         pricing,
         derived,
         default_created,
-    )
+    );
+    entry.named = named;
+    entry
 }
 
 /// What an alias of `model_id` on `upstream` can do: the backing row's facts
 /// when it points at one of our own containers (§3.6), else the catalog
 /// entry's (`info`), with the alias's own override on top — the same way
-/// `param_overrides` sit above the row's params.
+/// `param_overrides` sit above the row's params. Beside it, what its first
+/// note names of another model ([`Named::Unlisted`]), when it names one.
 async fn alias_derived(
     state: &SharedState,
     snap: &Snapshot,
@@ -677,24 +693,34 @@ async fn alias_derived(
     overrides: &Params,
     owner_override: Option<&serde_json::Value>,
     info: Option<ModelInfo>,
-) -> Derived {
+) -> (Derived, Option<Named>) {
     let backing = backing_derived(state, snap, upstream, model_id, overrides).await;
-    let derived = match (backing, info) {
-        (Some(d), _) => d,
-        (None, Some(m)) => super::for_catalog(&m, upstream.protocol, &upstream.name),
-        (None, None) => Derived {
-            capabilities: None,
-            max_output_tokens: None,
-            notes: vec![format!(
-                "The upstream catalog of '{}' does not list this model, so nothing about its \
-                 capabilities could be read; requests are still forwarded to \
-                 '{model_id}' there.",
-                upstream.name
-            )],
-            created: None,
-        },
+    let (derived, named) = match (backing, info) {
+        (Some(d), _) => (d, None),
+        (None, Some(m)) => (
+            super::for_catalog(&m, upstream.protocol, &upstream.name),
+            None,
+        ),
+        (None, None) => {
+            let named = Named::Unlisted {
+                upstream: upstream.name.clone(),
+                model_id: model_id.to_string(),
+                asked_as: match upstream.prefix() {
+                    "" => model_id.to_string(),
+                    p => format!("{p}/{model_id}"),
+                },
+            };
+            let derived = Derived {
+                capabilities: None,
+                max_output_tokens: None,
+                notes: vec![named.note(&|_| true)],
+                created: None,
+            };
+            (derived, Some(named))
+        }
     };
-    with_owner_override(derived, owner_override, "alias", upstream.protocol)
+    let derived = with_owner_override(derived, owner_override, "alias", upstream.protocol);
+    (derived, named)
 }
 
 /// The capabilities an alias of `model_id` on `upstream` would publish, for
@@ -720,6 +746,7 @@ pub async fn alias_capabilities(
         info,
     )
     .await
+    .0
     .capabilities
 }
 
@@ -981,7 +1008,10 @@ pub async fn derived_for_local(state: &SharedState, model: &LocalModel) -> Deriv
 
 /// A local llama.cpp chat row, or an alias onto one (design §3.2–§3.4, §3.6):
 /// the weights' header, the chat-template override file, and the projector —
-/// read here, judged in [`super::for_local_row`].
+/// read here, judged in [`super::for_local_row_said`] — with what the row's
+/// llama-server last said about that template (design §3.7), where the
+/// answer belongs to the template, image and arguments the row has now
+/// ([`crate::llama_facts::template_key`]).
 async fn local_derived(
     state: &SharedState,
     model: &LocalModel,
@@ -1043,13 +1073,38 @@ async fn local_derived(
         Projector::Sibling(p) => ProjectorStatus::SiblingPresentNotConfigured { path: p },
     };
 
-    let mut derived = super::for_local_row(
+    // What the row's server said about the template it renders: only where
+    // lmgw reads that same template now (an override it cannot read is not
+    // the one the server was started with, or was not read then either).
+    let override_unread = template_override.is_none()
+        && model
+            .params
+            .chat_template_file
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+    let remembered = match &weights {
+        Some(w) if !override_unread => {
+            state.llama_said.load_once(&state.db).await;
+            let template = template_override.as_deref().or(w.chat_template.as_deref());
+            let snap = state.snapshot();
+            let key = crate::llama_facts::template_key(
+                template,
+                crate::runtime::descriptor::chat_image(&snap, model),
+                &model.args,
+            );
+            state.llama_said.get(&model.model_id, &key)
+        }
+        _ => None,
+    };
+
+    let mut derived = super::for_local_row_said(
         model,
         weights.as_deref(),
         projector_summary.as_deref(),
         template_override.as_deref(),
         status,
         overrides,
+        remembered.as_deref(),
     );
     derived.notes.extend(extra_notes);
 

@@ -58,7 +58,7 @@ pub(crate) async fn warm(
 ) -> Response {
     let repo = ChatRepo::of(id);
     let Some(thread) = repo.thread_as(&state, &caller, id).await.ok().flatten() else {
-        return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+        return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     };
     let snap = state.snapshot();
     let models = match stages(&state, &snap, &thread, &body.stages).await {

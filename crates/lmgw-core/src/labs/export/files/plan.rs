@@ -17,6 +17,7 @@ use lmgw_api_types::lab_store::{
     LabArtifactRole, LabArtifactView, LabFileKind, LabFilesInput, LabFilesManifestLine,
     LabGroupView, LabKind, LabRunView, FILES_FORMAT,
 };
+use lmgw_api_types::video_lab::VideoLabForm;
 use serde_json::Value;
 
 use super::stream::{Pcm, PcmSource};
@@ -229,6 +230,15 @@ fn asked(lab: LabKind, g: &LabGroupView, run: &LabRunView) -> Asked {
     match lab {
         LabKind::Image => {
             let form = serde_json::from_value::<ImageLabForm>(g.form.clone()).unwrap_or_default();
+            Asked {
+                task: run.variant.clone(),
+                voice: None,
+                text: some(&form.form.prompt),
+                pcm: Pcm::read("", "", "", None),
+            }
+        }
+        LabKind::Video => {
+            let form = serde_json::from_value::<VideoLabForm>(g.form.clone()).unwrap_or_default();
             Asked {
                 task: run.variant.clone(),
                 voice: None,

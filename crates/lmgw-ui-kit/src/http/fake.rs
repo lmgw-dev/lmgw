@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(err.to_string(), "body too large");
         let http = Http::new(Fake::new(|_| Err("connection refused".into())));
         let err = block_on(http.get::<Value>("/chat/api/x")).unwrap_err();
-        assert_eq!(err.to_string(), "connection failed: connection refused");
+        assert_eq!(err.to_string(), "lmgw did not answer (connection refused)");
     }
 
     #[test]

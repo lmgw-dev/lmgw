@@ -17,8 +17,7 @@ use super::super::devices::{use_voice_devices, DevicesPanel};
 use super::super::page::{use_page_voice, PageVoice};
 use super::super::state::{blocker, problem_link, Note, NoteKind};
 use super::super::{source_label, ThreadVoice, VoiceDraft, VoiceSource};
-use super::ICON_SPEAKER;
-use lmgw_ui_kit::widgets::Popover;
+use lmgw_ui_kit::widgets::{Ico, Icon, Popover};
 
 /// The menu's button and popover.
 #[component]
@@ -87,7 +86,7 @@ pub(super) fn VoiceMenu(draft: VoiceDraft, on_saved: Callback<()>) -> impl IntoV
             on:mousedown=|ev| ev.prevent_default()
             on:click=move |_| open.update(|o| *o = !*o)
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_SPEAKER></path></svg>
+            <Icon ico=Ico::Speaker/>
             <svg class="vm-caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 5.2L4 2.8l2.5 2.4"></path></svg>
         </button>
         <Popover open=open anchor=anchor class="voice-dev-pop" min_width=380>
@@ -196,7 +195,8 @@ fn ReadAloudRow(pv: PageVoice, draft: VoiceDraft, on_saved: Callback<()>) -> imp
                 class="vm-switch"
                 role="switch"
                 aria-checked=move || on.get().to_string()
-                disabled=move || busy.get()
+                aria-disabled=move || busy.get().then_some("true")
+                aria-busy=move || busy.get().then_some("true")
                 title=move || {
                     let (value, source) = resolved
                         .with(|r| r.as_ref().map(|r| (r.0, r.1.clone())))

@@ -1,0 +1,287 @@
+[
+ {
+  "js": "'A running job\\'s Cancel in the Chat keeps the keyboard focus while its cancel is on its way and when it fails: the button stays focusable (aria-busy, not disabled) and the focus moves on only once the job is gone. Two index jobs run; the first one\\'s Cancel is confirmed from the keyboard twice: once answered 502 by an in-page fake (the focus stays on that Cancel, the job still runs), once let through 3 s late (the focus stays on it while it is pending, then goes to the other job\\'s Cancel). Run: scripts/chat-tasks-drive.sh --drive scripts/drive/chat-tasks-cancel-focus.json [--addr HOST:PORT] (its TOOL_SCRIPT: build, deploy, index, index)'"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-tasks.js"
+ },
+ {
+  "js": "(async()=>{const id=await __tk.mk();location.href='/chat?t='+id;return id})()"
+ },
+ {
+  "until": "!!document.querySelector('.composer-input')",
+  "timeout": 20
+ },
+ {
+  "script": "scripts/drive/chat-tasks.js"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "click": ".composer-input"
+ },
+ {
+  "type": "build the project"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "!!document.querySelector('.job-row.working')",
+  "timeout": 30
+ },
+ {
+  "until": "__tk.text().includes('started, job t1')",
+  "timeout": 30
+ },
+ {
+  "expect": "!document.querySelector('[data-answer]')",
+  "label": "nothing to answer while the job runs"
+ },
+ {
+  "expect": "document.querySelector('.job-row .job-tool').textContent === 'builder__build' && !!document.querySelector('.job-row .confirm button')",
+  "label": "the strip names the tool and offers Cancel"
+ },
+ {
+  "until": "/step \\d+ of/.test(document.querySelector('.job-row .job-msg')?.textContent || '')",
+  "timeout": 20
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "until": "!!document.querySelector('.msg-job .job-card.completed')",
+  "timeout": 40
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "!document.querySelector('.job-row')",
+  "label": "the strip is gone once the result entered"
+ },
+ {
+  "expect": "document.querySelector('.msg-job summary').textContent.replace(/\\s+/g,' ').includes('Job t1 · builder__build · completed')",
+  "label": "the card says job, tool and status"
+ },
+ {
+  "expect": "!!document.querySelector('.job-unanswered') && !!document.querySelector('[data-answer]')",
+  "label": "an unanswered result: the note and Answer"
+ },
+ {
+  "js": "__tk.open('.msg-job .job-card')"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "document.querySelector('.msg-job .tool-io pre').textContent === 'built 42 files in 8 s'",
+  "label": "the result, without the summary's line"
+ },
+ {
+  "js": "document.querySelector('[data-answer]').scrollIntoView({block:'end'}); 'ok'"
+ },
+ {
+  "click": "[data-answer]"
+ },
+ {
+  "until": "__tk.text().includes('Tool result: job t1 (builder__build) completed')",
+  "timeout": 30
+ },
+ {
+  "until": "!document.querySelector('.msg-assistant.streaming')",
+  "timeout": 30
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "expect": "!document.querySelector('[data-answer]') && !document.querySelector('.job-unanswered')",
+  "label": "answered: Answer and the note are gone"
+ },
+ {
+  "expect": "(async()=>{const t=await __tk.thread();const r=t.messages.map(m=>m.role).join(',');return r==='user,assistant,tool,assistant'})()",
+  "label": "stored: the answer after the result"
+ },
+ {
+  "expect": "__tk.answerStatus().then(s => s === '409 nothing_to_answer')",
+  "label": "the route refuses with nothing left"
+ },
+ {
+  "click": ".composer-input"
+ },
+ {
+  "type": "deploy it"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "!!document.querySelector('.job-row.working')",
+  "timeout": 30
+ },
+ {
+  "until": "!!document.querySelector('.msg-job .job-card.failed')",
+  "timeout": 40
+ },
+ {
+  "wait": 1
+ },
+ {
+  "js": "__tk.open('.msg-job .job-card.failed')"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "document.querySelector('.job-card.failed .tool-io pre').textContent.includes('403')",
+  "label": "the failure's own words"
+ },
+ {
+  "expect": "!!document.querySelector('[data-answer]')",
+  "label": "the failed result waits for an answer too"
+ },
+ {
+  "click": "[data-answer]"
+ },
+ {
+  "until": "__tk.text().includes('Tool result: job t2 (builder__deploy) failed')",
+  "timeout": 30
+ },
+ {
+  "until": "!document.querySelector('.msg-assistant.streaming')",
+  "timeout": 30
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "!document.querySelector('[data-answer]')",
+  "label": "answered"
+ },
+ {
+  "click": ".composer-input"
+ },
+ {
+  "type": "index the archive"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "!!document.querySelector('.job-row.working')",
+  "timeout": 30
+ },
+ {
+  "until": "!document.querySelector('.msg-assistant.streaming')",
+  "timeout": 30
+ },
+ {
+  "click": ".composer-input"
+ },
+ {
+  "type": "index the archive again"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "!!document.querySelector('.job-row.working')",
+  "timeout": 30
+ },
+ {
+  "until": "!document.querySelector('.msg-assistant.streaming')",
+  "timeout": 30
+ },
+ {
+  "until": "document.querySelectorAll('.job-row.working').length === 2",
+  "timeout": 30,
+  "label": "two index jobs run"
+ },
+ {
+  "js": "(() => { if (!window.__cxFake) { const f = window.fetch; window.__cxMode = 'pass'; window.__cxFake = true; window.fetch = async (u, o) => { const s = String(u && u.url || u); if (/\\/tasks\\/[^/]+\\/cancel$/.test(s)) { if (window.__cxMode === 'fail') return new Response(JSON.stringify({code: 'upstream_error', message: 'fake cancel failure (drive)'}), {status: 502, headers: {'content-type': 'application/json'}}); if (window.__cxMode === 'slow') await new Promise((r) => setTimeout(r, 3000)); } return f(u, o); }; } window.__rows = () => [...document.querySelectorAll('.job-row.working')]; window.__a = window.__rows()[0].dataset.taskId; window.__b = window.__rows()[1].dataset.taskId; window.__cx = (id) => document.querySelector(`.job-row[data-task-id=\"${id}\"] .job-cancel .confirm > button:not(.danger):not(.confirm-cancel)`); return window.__a + ' and ' + window.__b; })()"
+ },
+ {
+  "js": "window.__cxMode = 'fail', window.__cx(window.__a).focus(), document.activeElement === window.__cx(window.__a)"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "document.activeElement?.matches('.job-cancel .confirm > button.danger')",
+  "timeout": 5,
+  "label": "(fail) Enter arms the Cancel, the question focused"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "expect": "document.activeElement === window.__cx(window.__a)",
+  "label": "a failed cancel: the focus is on that job's Cancel 0.3 s after the confirm"
+ },
+ {
+  "until": "[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('fake cancel failure (drive)'))",
+  "timeout": 5,
+  "label": "the failure is said"
+ },
+ {
+  "wait": 1.7
+ },
+ {
+  "expect": "document.activeElement === window.__cx(window.__a) && !!document.querySelector(`.job-row.working[data-task-id=\"${window.__a}\"]`) && window.__cx(window.__a).textContent.trim() === 'Cancel' && !window.__cx(window.__a).disabled",
+  "label": "and still there 2 s after it, the job running, its Cancel ready again"
+ },
+ {
+  "js": "window.__cxMode = 'slow', window.__cx(window.__a).focus(), document.activeElement === window.__cx(window.__a)"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "until": "document.activeElement?.matches('.job-cancel .confirm > button.danger')",
+  "timeout": 5,
+  "label": "(slow) Enter arms the Cancel, the question focused"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "expect": "document.activeElement === window.__cx(window.__a) && window.__cx(window.__a).getAttribute('aria-busy') === 'true' && !window.__cx(window.__a).disabled && window.__cx(window.__a).textContent.includes('Cancelling')",
+  "label": "a slow cancel: while it is on its way the focus stays on that Cancel (Cancelling…, aria-busy, not disabled)"
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "document.activeElement === window.__cx(window.__a)",
+  "label": "still there 1.1 s after the confirm (the cancel answers after 3 s)"
+ },
+ {
+  "until": "!document.querySelector(`.job-row[data-task-id=\"${window.__a}\"]`)",
+  "timeout": 20,
+  "label": "the cancelled job leaves the strip"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "expect": "document.activeElement === window.__cx(window.__b)",
+  "label": "and the focus goes on to the other job's Cancel"
+ }
+]

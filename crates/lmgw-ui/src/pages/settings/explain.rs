@@ -18,10 +18,10 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
             "settings.explain.responses",
             "Backs previous_response_id and MCP tool-approval round trips.".into(),
             view! {
-                "Eviction is chain-aware: the whole conversation goes at once, timed from its "
-                "most recent response — see "
+                "A stored conversation is deleted whole: every response in its chain goes at "
+                "once, timed from its newest. "
                 <a href="/traffic/conversations">"Traffic → Conversations"</a>
-                " for the stored list and a manual evict/clear."
+                " lists them and evicts or clears them by hand."
             }
             .into_any(),
         ),
@@ -29,7 +29,7 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
             "settings.explain.money",
             "The global budget is the ceiling on this gateway rather than on a credential.".into(),
             view! {
-                "So it applies even with " <b>"require gateway API keys"</b>
+                "So it applies even with " <b>"Require a client key on /v1"</b>
                 " off. Crossing it answers " <code>"403 key_budget"</code>
                 " — not a 429, because a monthly budget will not clear inside any retry window. "
                 "Catalog prices arrive in USD. Changing the currency relabels every amount on the "
@@ -49,7 +49,7 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
         ),
         "admission" => (
             "settings.explain.gpu",
-            "lmgw is the only ingress for all three containers, so it decides whether a model will fit before the request goes out.".into(),
+            "lmgw starts every local model itself, so it checks that a model fits on the graphics card before it sends the request.".into(),
             view! {
                 "It evicts the least recently used idle model when it has to, never one that is "
                 "still generating. Both routers run with --models-max 0 so their own count-based "
@@ -62,7 +62,7 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
                 "Headroom is that remainder. Telemetry comes from NVML on NVIDIA and from "
                 "amdgpu's sysfs counters on AMD; where neither answers there is nothing to "
                 "measure, so set a budget to plan against estimates alone, or leave it at 0 and "
-                "admission stays inactive, which the ledger says out loud."
+                "admission stays inactive, which the GPU page says."
             }
             .into_any(),
         ),
@@ -87,7 +87,7 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
                 "A class's settings below are the defaults each of its models inherits; they "
                 "reach a running model only when it restarts, or at once with Apply to running "
                 "containers. A request timeout is how long one call may take once the model is "
-                "up — not the start, which has its own limit under Runtime — and 0 means no "
+                "up — not the start, which has its own limit (GPU → Admission → Load timeout) — and 0 means no "
                 "ceiling at all. "
                 "Every per-model container is named " <code>"<prefix>-<class>-<slug>-<hash6>"</code>
                 " — a dev instance pointed at the same podman socket as prod needs its own "
@@ -104,12 +104,12 @@ pub(super) fn explain(group: &'static str, page: Page) -> Option<AnyView> {
         ),
         "audio" => (
             "settings.explain.audio",
-            "Busy timeout, idle unload, min free memory and max request body go into every model's server.json.".into(),
+            "Busy timeout, unloading when idle, min free memory and max request body go into every model's server.json.".into(),
             view! {
                 "Busy timeout bounds the wait for a model that is already running (a second "
                 "request fails with 503 rather than parking forever behind a wedged GPU call) — "
                 "raise it above the slowest generation this class does, or set a per-model value. "
-                "Idle unload frees the model's VRAM without stopping its container; the next "
+                "Unload when idle frees the model's VRAM without stopping its container; the next "
                 "request reloads it. Min free memory refuses a load that would not leave that "
                 "much free. The voice library is a directory of <name>.wav clips plus a "
                 "prompt_text file, as the container sees it: /models/voices is the Audio lab's "

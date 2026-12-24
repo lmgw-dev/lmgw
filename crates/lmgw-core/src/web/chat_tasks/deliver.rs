@@ -16,16 +16,20 @@
 //!    From before that write until the message's turn has begun, the
 //!    thread counts as running ([`Sent`]): a result that ends meanwhile
 //!    waits for the turn's end, as one that ends while it runs;
-//! 4. **any other fresh turn starts** ([`at_start`]: an answer, an edit, a
-//!    regenerate — under its own save lock, before it reads the history),
-//!    so a result that ended a moment before is in its history. An edit or
-//!    a regenerate answers a message already stored, whose place is fixed:
-//!    what enters then follows it. So does a bound session's transcript
+//! 4. **any other fresh turn starts** ([`at_start`]: an answer, an edit —
+//!    under its own save lock, before it reads the history), so a result
+//!    that ended a moment before is in its history. An edit answers a
+//!    message already stored, whose place is fixed: what enters then
+//!    follows it. So does a bound session's transcript
 //!    retry (a heard response whose audio attempt began and was refused,
 //!    `realtime/thread/turn/audio.rs`): the user's row is stored by then,
 //!    the send's hold went to the first attempt, and the retry starts as
 //!    `Fresh {user_message_id: None}` with `sent: None`, so its start
-//!    delivers after that row (design §3.1, amended).
+//!    delivers after that row (design §3.1, amended). A regenerate
+//!    delivers nothing at its start: it answers the conversation up to a
+//!    message inside it, not its end, so what waits enters after its new
+//!    answer when the turn ends, at the line's end, unanswered
+//!    (chat-complete design §3).
 //!
 //! A continue and a resumed turn deliver nothing at their start: each
 //! extends the thread's last reply, which must stay the last message; what

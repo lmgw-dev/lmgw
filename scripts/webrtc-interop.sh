@@ -32,7 +32,9 @@
 # Env: WEBRTC_INTEROP_PORT (8897: the dev instance's HTTP port and its UDP
 # port), WEBRTC_INTEROP_MOCK_PORT (8896), WEBRTC_INTEROP_IMAGE (the Playwright
 # image, pinned by digest; npm runs in it too, with install scripts off),
-# WEBRTC_INTEROP_AGENTS_VERSION (0.20.0), INTEROP_CONSOLE=1 (the
+# WEBRTC_INTEROP_AGENTS_VERSION (0.20.0), WEBRTC_INTEROP_PAGE_TIMEOUT (300:
+# the seconds a page may take before it fails as unfinished and the next one
+# runs; a passing page took 8 to 21 s on 2026-11-25), INTEROP_CONSOLE=1 (the
 # page's console). Exit 0 when every check passed, 2 when one failed, 1 when
 # the rig itself could not run. A known finding (tagged with its question of
 # the calls design, Q5: estimatedPlayoutTimestamp absent on an audio-only
@@ -142,6 +144,7 @@ echo "==> Chromium calls $base (pasta: TCP and UDP port $port)"
 status=0
 podman run --rm --network="pasta:-T,$port,-U,$port" --shm-size=512m \
     -v "$(realpath "$work"):/probe:Z" -e INTEROP_CONSOLE="${INTEROP_CONSOLE:-}" \
+    -e WEBRTC_INTEROP_PAGE_TIMEOUT="${WEBRTC_INTEROP_PAGE_TIMEOUT:-300}" \
     "$image" node /probe/run.mjs "$base" /probe || status=$?
 if [ ! -f "$work/result.json" ]; then
     echo "the pages wrote no result (container exit $status)" >&2

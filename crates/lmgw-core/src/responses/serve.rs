@@ -351,10 +351,7 @@ async fn hand_on(
         let resp = reject(&state, &ctx, alias_hint, fallback, started, error).await;
         return ready.headers().stamp(resp);
     };
-    let walk = Walk {
-        check: crate::gate::RouteCheck::Text("/v1/responses"),
-        origin: ctx.origin(),
-    };
+    let walk = Walk::new(crate::gate::RouteCheck::Text("/v1/responses"), ctx.origin());
     let next = snap.next_hop(&key);
     let chain_now = ready.headers().chain().clone();
     let before = chain_now.hops().len();

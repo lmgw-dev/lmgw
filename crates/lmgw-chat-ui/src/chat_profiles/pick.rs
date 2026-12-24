@@ -45,7 +45,7 @@ pub(crate) fn ProfileField(
                 p.name
             ),
             Some(p) => format!(
-                "'{}' shapes this chat's system message, reasoning and voice.",
+                "'{}' shapes this conversation's system message, reasoning and voice.",
                 p.name
             ),
             None if folder => folder_default_hint(dir.and_then(|d| d.default_profile())),
@@ -57,7 +57,7 @@ pub(crate) fn ProfileField(
     view! {
         <div class="field" data-profile-field="">
             <label>"Profile"</label>
-            <Select value=value options=options placeholder="Default"/>
+            <Select value=value options=options placeholder="Default" label="Profile"/>
             <div class="field-hint">
                 {hint}
                 {move || href.get().map(|href| view! {
@@ -102,7 +102,7 @@ pub(crate) fn ProfileBadge(current: RwSignal<Option<ChatThread>>) -> impl IntoVi
                 type="button"
                 class="type-badge as-btn"
                 data-profile-badge=""
-                title="This chat's personality profile. Click to open the thread settings, where it is picked."
+                title="This conversation's personality profile. Click to open the conversation settings, where it is picked."
                 on:click=move |_| open_thread_settings()
             >
                 {name}

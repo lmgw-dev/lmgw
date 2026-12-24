@@ -14,7 +14,8 @@ use lmgw_api_types::aux_engine::{threads_in_effect, AuxThreadsSource};
 use lmgw_api_types::{public_names, AuxModel, SettingsFull};
 use serde_json::{json, Map, Value};
 
-use crate::widgets::Select;
+use super::field_input::FieldInput;
+use crate::widgets::{Field, Select};
 
 /// The five fields' drafts.
 #[derive(Clone, Copy)]
@@ -57,6 +58,9 @@ impl AuxFields {
     }
 }
 
+/// The fields' values for the patch, and the keys of the blank ones.
+pub(super) type FieldsPatch = (Map<String, Value>, Vec<&'static str>);
+
 /// The five fields as typed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FieldsDraft {
@@ -70,17 +74,18 @@ pub(super) struct FieldsDraft {
 impl FieldsDraft {
     /// The patch's values for the fields that are set, and the names of the
     /// blank ones for `clear` (llama-server's default, no projector, the
-    /// GPU, the thread count of [`threads_placeholder`]).
-    pub fn body(&self) -> Result<(Map<String, Value>, Vec<&'static str>), String> {
+    /// GPU, the thread count of [`threads_placeholder`]). A count that is no
+    /// count is refused with its request key, the row's `field`.
+    pub fn body(&self) -> Result<FieldsPatch, (&'static str, String)> {
         let mut set = Map::new();
         let mut clear = Vec::new();
         let counts = [
-            ("ubatch_size", "ubatch size", &self.ubatch_size),
-            ("batch_size", "batch size", &self.batch_size),
-            ("threads", "threads", &self.threads),
+            ("ubatch_size", "Physical batch", &self.ubatch_size),
+            ("batch_size", "Batch size", &self.batch_size),
+            ("threads", "Threads", &self.threads),
         ];
         for (key, label, raw) in counts {
-            match parse_count(label, raw)? {
+            match parse_count(label, raw).map_err(|m| (key, m))? {
                 Some(n) => {
                     set.insert(key.into(), json!(n));
                 }
@@ -103,7 +108,7 @@ impl FieldsDraft {
 }
 
 /// A count as typed: blank takes the default, otherwise a whole number of 1
-/// or more (the columns' CHECKs).
+/// or more (the columns' CHECKs). `label` is the field's label on the form.
 fn parse_count(label: &str, raw: &str) -> Result<Option<i64>, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -112,8 +117,7 @@ fn parse_count(label: &str, raw: &str) -> Result<Option<i64>, String> {
     match raw.parse::<i64>() {
         Ok(n) if n > 0 => Ok(Some(n)),
         _ => Err(format!(
-            "{label}: '{raw}' is not a count — a whole number of 1 or more, or blank for the \
-             default"
+            "{label}: '{raw}' is not a whole number of 1 or more; leave it blank for the default"
         )),
     }
 }
@@ -136,7 +140,7 @@ fn threads_placeholder(on_cpu: bool, args: &[String], s: Option<&SettingsFull>) 
     };
     match threads_in_effect(None, on_cpu, args, &s.host_cpu) {
         (Some(n), source) => format!("{n} · {}", source.label()),
-        (None, AuxThreadsSource::Args) => "from the extra args (not a number)".into(),
+        (None, AuxThreadsSource::Args) => "from the extra arguments (not a number)".into(),
         (None, AuxThreadsSource::LlamaServer) => "Server default".into(),
         (None, source) => source.label().into(),
     }
@@ -186,38 +190,21 @@ pub(super) fn EngineFields(
     };
     view! {
         <div class="field-grid">
-            <div class="field">
-                <label>"Runs on"</label>
-                <Select value=f.backend options=runs_on/>
-            </div>
-            <div class="field">
-                <label>"Threads" <span class="field-unit">"blank: as shown"</span></label>
-                <input class="input mono"
-                    placeholder=placeholder
-                    prop:value=move || f.threads.get()
-                    on:input=move |ev| f.threads.set(event_target_value(&ev))/>
-            </div>
-            <div class="field">
-                <label>"Ubatch size" <span class="field-unit">"blank = default"</span></label>
-                <input class="input mono"
-                    prop:value=move || f.ubatch_size.get()
-                    on:input=move |ev| f.ubatch_size.set(event_target_value(&ev))/>
-            </div>
-            <div class="field">
-                <label>"Batch size" <span class="field-unit">"blank = default"</span></label>
-                <input class="input mono"
-                    prop:value=move || f.batch_size.get()
-                    on:input=move |ev| f.batch_size.set(event_target_value(&ev))/>
-            </div>
+            <Field label="Runs on" field="backend"><Select value=f.backend options=runs_on/></Field>
+            <Field label="Threads" unit="blank: as shown" hint="CPU threads for the parts that do not run on the card" field="threads">
+                <FieldInput value=f.threads placeholder=Signal::derive(placeholder)/>
+            </Field>
+            <Field label="Physical batch" unit="blank = default" hint="Tokens the card works on at once inside a batch" field="ubatch_size"><FieldInput value=f.ubatch_size/></Field>
+            <Field label="Batch size" unit="blank = default" hint="Prompt tokens read per step; larger reads long prompts faster and takes more memory" field="batch_size"><FieldInput value=f.batch_size/></Field>
         </div>
         <p class="dim mini-note">
             "On the CPU the row takes no GPU memory and keeps serving while the GPU hold is on; "
-            "its inherited run args lose the GPU passthrough. A blank thread count yields to a "
+            "its inherited run arguments lose the GPU passthrough. A blank thread count yields to a "
             "--threads in the extra flags, else runs this machine's cores there, as shown. In embedding "
             "mode llama-server lowers the batch to the ubatch, so raise both together: an "
             "encoder it cannot split (any but a last-token embedder or a causal reranker) "
-            "reads each input in one ubatch. On the GPU the ledger charges the compute buffer "
-            "they grow."
+            "reads each input in one ubatch. On the GPU lmgw counts the compute buffer "
+            "they grow against the card."
         </p>
     }
 }
@@ -245,10 +232,10 @@ pub(super) fn CpuGpuArgsNote(f: AuxFields, own: RwSignal<String>) -> impl IntoVi
         (f.on_cpu() && own.with(|o| passes_gpu(&lines(o)))).then(|| {
             view! {
                 <div class="notice warn">
-                    "This row runs on the CPU, but these args still pass the GPU to its "
+                    "This row runs on the CPU, but these arguments still pass the GPU to its "
                     "container. They are used as written, so llama-server can still open a CUDA "
                     "context on the card: remove those flags, or clear the override to inherit "
-                    "the class args without them."
+                    "the class arguments without them."
                 </div>
             }
         })
@@ -320,7 +307,7 @@ mod tests {
         );
         assert_eq!(
             threads_placeholder(false, &lines("-t=x"), Some(&s)),
-            "from the extra args (not a number)"
+            "from the extra arguments (not a number)"
         );
         let odd = settings(32, "logical");
         assert!(threads_placeholder(true, &[], Some(&odd)).starts_with("32 · logical CPUs"));
@@ -329,13 +316,15 @@ mod tests {
 
     #[test]
     fn a_count_is_whole_and_positive_or_blank() {
-        assert_eq!(parse_count("ubatch size", " 8192 "), Ok(Some(8192)));
-        assert_eq!(parse_count("ubatch size", ""), Ok(None));
-        assert!(parse_count("ubatch size", "0").is_err());
-        assert!(parse_count("ubatch size", "-1").is_err());
-        assert!(parse_count("batch size", "lots")
-            .unwrap_err()
-            .starts_with("batch size: 'lots'"));
+        assert_eq!(parse_count("Physical batch", " 8192 "), Ok(Some(8192)));
+        assert_eq!(parse_count("Physical batch", ""), Ok(None));
+        assert!(parse_count("Physical batch", "0").is_err());
+        assert!(parse_count("Physical batch", "-1").is_err());
+        assert_eq!(
+            parse_count("Physical batch", "abc").unwrap_err(),
+            "Physical batch: 'abc' is not a whole number of 1 or more; leave it blank for the \
+             default"
+        );
     }
 
     #[test]
@@ -357,7 +346,9 @@ mod tests {
             assert_eq!(set["mmproj_path"], json!("mm/proj.gguf"));
             assert_eq!(clear, ["batch_size", "backend"]);
             f.batch_size.set("0".into());
-            assert!(f.draft().body().is_err());
+            let (field, msg) = f.draft().body().unwrap_err();
+            assert_eq!(field, "batch_size");
+            assert!(msg.starts_with("Batch size: '0'"), "{msg}");
         });
     }
 

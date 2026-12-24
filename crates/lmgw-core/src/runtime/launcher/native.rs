@@ -28,7 +28,7 @@
 //! Linux every child gets `PR_SET_PDEATHSIG(SIGKILL)` and a process group of
 //! its own. The death signal follows the *thread* that forked the child, not
 //! the process, so every child is spawned from one thread this launcher owns
-//! ([`spawner`]) and that thread ends only with the launcher: a dropped
+//! ([`crate::child::spawner`]) and that thread ends only with the launcher: a dropped
 //! launcher, or a dead lmgw, kills its engines.
 //!
 //! **Stop.** Linux: `SIGTERM` to the child's process group, `SIGKILL` after
@@ -61,7 +61,8 @@ use std::time::Duration;
 
 use super::seam::Launcher;
 use super::types::{
-    Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared, Presence,
+    Ended, Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared,
+    Presence,
 };
 use crate::erased::Erased;
 use crate::runtime::argv::RenderSpec;
@@ -74,7 +75,6 @@ pub mod gpu;
 pub mod limits;
 mod process;
 pub mod ring;
-mod spawner;
 mod start;
 mod stop;
 #[cfg(unix)]
@@ -127,7 +127,7 @@ pub struct Native {
     /// running or exited (an exited one keeps its log ring until the next
     /// start under its name or a remove). Never held across an await.
     children: Mutex<HashMap<String, Arc<Proc>>>,
-    spawner: spawner::Spawner,
+    spawner: crate::child::spawner::Spawner,
     #[cfg(windows)]
     job: windows::Job,
 }
@@ -146,7 +146,7 @@ impl Native {
             engines: Arc::new(engines),
             launched: Mutex::new(HashMap::new()),
             children: Mutex::new(HashMap::new()),
-            spawner: spawner::Spawner::new()?,
+            spawner: crate::child::spawner::Spawner::new()?,
             #[cfg(windows)]
             job: windows::Job::new()?,
         })
@@ -201,6 +201,19 @@ impl Launcher for Native {
 
     fn exited<'a>(&'a self, name: &'a str) -> Erased<'a, Option<Exited>> {
         Box::pin(async move { self.exit_or_fall_back(name).await })
+    }
+
+    fn wait_ended<'a>(&'a self, name: &'a str) -> Erased<'a, Option<Ended>> {
+        Box::pin(async move {
+            let child = self.child(name)?;
+            Some(match child.until_ended().await {
+                Some(how) => Ended {
+                    outside: process::ended_from_outside(&how),
+                    how: format!("the engine process {how}"),
+                },
+                None => Ended::plain("the engine process ended without saying how"),
+            })
+        })
     }
 
     fn stop<'a>(&'a self, name: &'a str, unload_timeout: Duration) -> Erased<'a, Option<String>> {

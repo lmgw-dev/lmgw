@@ -38,6 +38,9 @@ pub enum ChatEvent {
     Error {
         message: String,
         code: Option<String>,
+        /// What the failure's own sentence needs beside the code (the
+        /// numbers of a context too small, the row that did not start).
+        facts: Option<frames::TurnErrorFacts>,
     },
     /// An `error` frame about an MCP label the thread or its folder
     /// attached that offered the turn no tools (`ErrorFrame::label_notice`):
@@ -111,6 +114,7 @@ pub fn frame(event: &str, v: Value) -> Option<ChatEvent> {
                 code => ChatEvent::Error {
                     code: code.filter(|c| !c.is_empty()).map(str::to_string),
                     message: e.message,
+                    facts: e.facts,
                 },
             }
         }
@@ -226,11 +230,27 @@ mod tests {
     #[test]
     fn an_error_frame_keeps_its_code() {
         match frame("error", json!({"message": "held", "code": "gpu_hold"})) {
-            Some(ChatEvent::Error { message, code }) => {
+            Some(ChatEvent::Error {
+                message,
+                code,
+                facts,
+            }) => {
                 assert_eq!(
                     (message.as_str(), code.as_deref()),
                     ("held", Some("gpu_hold"))
                 );
+                assert_eq!(facts, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The facts the page words its sentence by.
+        match frame(
+            "error",
+            json!({"message": "too long", "code": "context_length_exceeded",
+                   "facts": {"model": "q", "prompt_tokens": 20480, "limit": 16384}}),
+        ) {
+            Some(ChatEvent::Error { facts: Some(f), .. }) => {
+                assert_eq!((f.model.as_str(), f.limit), ("q", Some(16_384)))
             }
             other => panic!("{other:?}"),
         }

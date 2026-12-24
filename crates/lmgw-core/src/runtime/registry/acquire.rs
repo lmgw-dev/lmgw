@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
@@ -74,6 +74,11 @@ impl Registry {
             gpu_lease: Mutex::new(None),
             owner: std::sync::OnceLock::new(),
             on_started: std::sync::OnceLock::new(),
+            exit_watch: std::sync::atomic::AtomicBool::new(false),
+            on_exited: std::sync::OnceLock::new(),
+            on_start_failed: std::sync::OnceLock::new(),
+            on_changed: std::sync::OnceLock::new(),
+            seen: std::sync::atomic::AtomicU64::new(0),
             pass: tokio::sync::Mutex::new(Default::default()),
             image_caps_seen: Mutex::new(HashMap::new()),
             cdi,
@@ -113,8 +118,11 @@ impl Registry {
     /// only code that panics while holding it would be a panicking `Drop`,
     /// and letting that wedge every model on the box until restart is a far
     /// worse failure than continuing with a map that is structurally intact.
-    pub(super) fn map(&self) -> MutexGuard<'_, HashMap<Key, Entry>> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    ///
+    /// Its release is where a change of a model's runtime state is noticed
+    /// (`changes.rs`): the only way to the map, so no transition goes untold.
+    pub(super) fn map(&self) -> MapGuard<'_> {
+        MapGuard::new(self, self.map.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Residency + claim, atomically (§3.2).
@@ -462,6 +470,11 @@ impl Registry {
         // server says about itself (llama egress design §8.2): the start
         // row's, read from the same descriptor, once per start.
         let advisory = llama_props::ubatch_advisory(runtime, spec.models_dir).await;
+        // And the key its `/props` answer about the chat template belongs
+        // to, from the template as it is now, read ahead of the container
+        // (model-capabilities design §3.7): an edit while it runs is not
+        // its configuration.
+        let mut template_key = llama_props::started_template_key(runtime, spec.models_dir);
         // A start on the CPU says so once: no VRAM figure will ever show for
         // it, and the thread count is the one setting that matters there.
         if let (Some(m), Some(engine)) = (&runtime.audio, &runtime.audio_settings) {
@@ -595,10 +608,15 @@ impl Registry {
                                 }
                             }
                             let decision_route = ready.decision_route;
+                            let template_key = match template_key.take() {
+                                Some(read) => read.await.ok().flatten(),
+                                None => None,
+                            };
                             let llama = ready.props.map(|props| LlamaEntry {
                                 props,
                                 ubatch_advisory: advisory.clone(),
                                 decision_route,
+                                template_key,
                             });
                             let unread = llama.as_ref().and_then(|l| l.props.as_ref().err());
                             let no_route = llama
@@ -687,8 +705,13 @@ impl Registry {
                 let _ = self.launcher.remove(name).await;
                 continue;
             }
-            let logs = self.launcher.log_excerpt(name).await;
-            return Err(fail(after_fallback(failure.message, &fell_back), logs));
+            // A launch that failed started nothing of this start, so the
+            // name's log, if there is one, is an earlier container's: the
+            // failure is the launcher's own message (Podman's text).
+            return Err(fail(
+                after_fallback(failure.message, &fell_back),
+                Vec::new(),
+            ));
         }
     }
 
@@ -721,10 +744,7 @@ impl Registry {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(NotReady::plain(format!(
-                    "no HTTP 200 from {url} within the load timeout ({load_timeout:?}, {})",
-                    crate::config::LOAD_TIMEOUT_LABEL
-                )));
+                return Err(NotReady::not_answered(load_timeout));
             }
             // One probe may take until the next look at the container's own
             // state is due — [`CONTAINER_EXIT_POLL`], the interval this poll
@@ -742,14 +762,11 @@ impl Registry {
                 }
             }
             if let Some(dead) = self.exited_since(name, &mut next_state_check).await {
-                return Err(NotReady::exited(dead, format!("before {url} answered 200")));
+                return Err(NotReady::exited(dead));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(NotReady::plain(format!(
-                    "no HTTP 200 from {url} within the load timeout ({load_timeout:?}, {})",
-                    crate::config::LOAD_TIMEOUT_LABEL
-                )));
+                return Err(NotReady::not_answered(load_timeout));
             }
             tokio::time::sleep(HEALTH_POLL.min(left)).await;
         }
@@ -798,13 +815,7 @@ impl Registry {
         let url = format!("http://127.0.0.1:{port}{}", render.health_path);
         // What this poll is waiting for, said in full: for this engine a 5xx
         // is an answer too, so "no HTTP 200" would name the wrong condition.
-        let timed_out = || {
-            NotReady::plain(format!(
-                "no HTTP 200 (ready) and no 5xx (ready, with a broken capabilities scan) from \
-                 {url} within the load timeout ({load_timeout:?}, {})",
-                crate::config::LOAD_TIMEOUT_LABEL
-            ))
-        };
+        let timed_out = || NotReady::not_answered(load_timeout);
         let deadline = Instant::now() + load_timeout;
         let mut next_state_check = Instant::now() + CONTAINER_EXIT_POLL;
         loop {
@@ -869,7 +880,7 @@ impl Registry {
                 // 404 from something else on the port) is "not yet".
             }
             if let Some(dead) = self.exited_since(name, &mut next_state_check).await {
-                return Err(NotReady::exited(dead, format!("before {url} answered")));
+                return Err(NotReady::exited(dead));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -913,6 +924,12 @@ struct NotReady {
 }
 
 impl NotReady {
+    /// The readiness route never answered as ready within `load_timeout`:
+    /// said for a person, as [`Self::exited`] is.
+    fn not_answered(load_timeout: Duration) -> Self {
+        Self::plain(not_answered_message(load_timeout))
+    }
+
     fn plain(message: String) -> Self {
         Self {
             message,
@@ -921,14 +938,26 @@ impl NotReady {
         }
     }
 
-    /// The launcher's exit report, said with when it came.
-    fn exited(dead: crate::runtime::launcher::Exited, when: String) -> Self {
+    /// The launcher's exit report ("the container exited with code 137
+    /// while the model was loading"): a sentence a person reads as the
+    /// start's error where the engine printed no error line
+    /// (`ops::failed_starts::cause_line`), so it names no address or port.
+    fn exited(dead: crate::runtime::launcher::Exited) -> Self {
         Self {
-            message: format!("{}, {when}", dead.message),
+            message: dead.message,
             port_in_use: dead.port_in_use,
             fallback: dead.fallback,
         }
     }
+}
+
+/// [`NotReady::not_answered`]'s sentence.
+pub(crate) fn not_answered_message(load_timeout: Duration) -> String {
+    format!(
+        "the model did not answer within the load timeout ({} s, {})",
+        load_timeout.as_secs(),
+        crate::config::LOAD_TIMEOUT_LABEL
+    )
 }
 
 /// A start's error after a fallback names the fallback too: what the

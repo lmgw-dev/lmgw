@@ -63,7 +63,7 @@ pub(crate) const TAGS: &[TagDef] = &[
             read), table_cell_matching and the table/layout presets (lmgw's tables and \
             layout), \
             pipeline (standard, legacy, native: lmgw's pipeline; vlm: the page-reading \
-            model; asr: the speech-to-text model chosen under Settings > Documents, which \
+            model; asr: the speech-to-text model chosen under Settings > Document conversion, which \
             transcribes audio and videos on every pipeline), the vlm_pipeline_* options (the page-reading model; an API url is not \
             followed), do_pdf_heading_hierarchy (lmgw's heading levels), picture \
             descriptions (the picture-description model, the caller's prompt kept; an API \
@@ -203,6 +203,16 @@ pub(crate) const TAGS: &[TagDef] = &[
                        and run it through the same handlers.",
     },
     TagDef {
+        id: "video-lab",
+        name: "Video lab",
+        group: Group::DashboardApi,
+        description: "The dashboard's video playground: the image rows whose pipelines make \
+                       video, a form and its input files kept as a group, the run that makes \
+                       the clip as a job on the row's stable-diffusion.cpp server and keeps \
+                       it, and the read of a running job's progress. No /v1 route serves \
+                       video.",
+    },
+    TagDef {
         id: "documents-lab",
         name: "Documents lab",
         group: Group::DashboardApi,
@@ -280,7 +290,7 @@ pub(crate) const TAGS: &[TagDef] = &[
                        with ranges and says it arrived; lmgw then deletes the bytes. The \
                        transfer capability: paired devices (on the device listener) send and \
                        receive; the owner lists every transfer and cancels any; a client key or \
-                       an agent token is refused 403 transfer_device_only. A refusal is the \
+                       an agent key is refused 403 transfer_device_only. A refusal is the \
                        flat {code, message}, with free_bytes, received or state where its code \
                        names one. JSON bodies are at most 16 KiB (16384 bytes), refused 413 \
                        body_too_large; the only bound on a file is the free space of lmgw's \

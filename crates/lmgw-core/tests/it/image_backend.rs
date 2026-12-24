@@ -1422,22 +1422,146 @@ async fn a_failing_generation_reports_the_error_and_a_hint() {
 }
 
 /// The row says what it does, and the test sends only what the row advertises
-/// — the same rule the edits route applies to the `edit` column.
+/// — the same rule the edits route applies to the `edit` column. A row that
+/// makes neither a still nor a clip is not tested.
 #[tokio::test]
-async fn a_row_that_does_not_claim_img_gen_is_not_asked_to_draw_a_still() {
+async fn a_row_that_claims_neither_a_still_nor_a_clip_is_not_tested() {
     let mock = MockServer::start().await;
     mount_ready(&mock).await;
+    let mut row = image_row("upscaler");
+    row.modes = vec!["upscale".into()];
+    let (state, _base) = setup_local(&mock, &[row]).await;
+
+    let err = lmgw_core::modelinfo::local_model_test(&state, "upscaler", Some("image"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("upscale") && err.contains("img_gen"), "{err}");
+    assert!(
+        mock.received_requests().await.unwrap().is_empty(),
+        "nothing should have been sent"
+    );
+}
+
+/// sd-server with a video pipeline loaded: its capabilities, a clip job's
+/// submit, and the job's poll answered with `poll`.
+async fn mount_video(mock: &MockServer, poll: Value) {
+    Mock::given(method("GET"))
+        .and(path("/sdcpp/v1/capabilities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "supported_modes": ["vid_gen"],
+            "current_mode": "vid_gen",
+            "limits": {"min_width": 64, "max_width": 4096},
+            "samplers": ["euler"],
+            "output_formats_by_mode": {"vid_gen": ["webm", "webp", "avi"]},
+        })))
+        .mount(mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sdcpp/v1/vid_gen"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({
+            "id": "job_1", "kind": "vid_gen", "status": "queued", "created": 1000,
+            "poll_url": "/sdcpp/v1/jobs/job_1",
+        })))
+        .mount(mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sdcpp/v1/jobs/job_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(poll))
+        .mount(mock)
+        .await;
+}
+
+/// A row that makes video and no still is proven by a short clip, made as a
+/// job on the image server's own route (video-generation design §6): the
+/// OpenAI images route refuses such a pipeline.
+#[tokio::test]
+async fn load_testing_a_video_row_makes_one_short_clip() {
+    use base64::Engine as _;
+    let mock = MockServer::start().await;
+    let clip = b"\x1a\x45\xdf\xa3 not really a webm";
+    mount_video(
+        &mock,
+        json!({
+            "id": "job_1", "kind": "vid_gen", "status": "completed", "created": 1000,
+            "started": 1000, "completed": 1009, "queue_position": 0, "error": null,
+            "result": {
+                "output_format": "webm", "mime_type": "video/webm", "fps": 16,
+                "frame_count": 5,
+                "b64_json": base64::engine::general_purpose::STANDARD.encode(clip),
+            },
+        }),
+    )
+    .await;
     let mut row = image_row("wan-video");
     row.modes = vec!["vid_gen".into()];
     let (state, _base) = setup_local(&mock, &[row]).await;
 
-    let err = lmgw_core::modelinfo::local_model_test(&state, "wan-video", Some("image"))
+    let out = crate::common::model_test_wire(
+        lmgw_core::modelinfo::local_model_test(&state, "wan-video", Some("image"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["probe"], "video_generation");
+    assert_eq!(out["endpoint"], "/sdcpp/v1/vid_gen");
+    assert_eq!(out["public_name"], "image/wan-video");
+    assert_eq!(out["frames_asked"], 5);
+    assert_eq!(out["frames"], 5);
+    assert_eq!(out["fps"], 16.0);
+    assert_eq!(out["output_format"], "webm");
+    assert_eq!(out["bytes"], clip.len());
+    assert!(out["note"].as_str().unwrap().contains("0.31 s"), "{out}");
+
+    let sent: Vec<_> = mock
+        .received_requests()
         .await
-        .unwrap_err();
-    assert!(err.contains("vid_gen") && err.contains("img_gen"), "{err}");
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .collect();
+    assert_eq!(sent.len(), 1, "one job and nothing on the images route");
+    assert_eq!(sent[0].url.path(), "/sdcpp/v1/vid_gen");
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body["video_frames"], 5, "{body}");
+    assert_eq!(body["width"], 256, "{body}");
+    assert_eq!(body["sample_params"]["sample_steps"], 4, "{body}");
+    assert_eq!(body["seed"], 42, "{body}");
+
+    // One row in Logs, as a request on the images route leaves one.
+    let l = logs(&state).await;
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(l[0].class, Some("image".to_string()));
+    assert_eq!(l[0].requested_alias, "image/wan-video");
+    assert_eq!(l[0].status, 200);
+}
+
+/// A clip job that fails is the test's error, with the image server's words.
+#[tokio::test]
+async fn a_failing_clip_reports_the_image_servers_error() {
+    let mock = MockServer::start().await;
+    mount_video(
+        &mock,
+        json!({
+            "id": "job_1", "kind": "vid_gen", "status": "failed", "created": 1000,
+            "started": 1000, "completed": 1001, "queue_position": 0, "result": null,
+            "error": {"code": "generation_failed", "message": "CUDA error: out of memory"},
+        }),
+    )
+    .await;
+    let mut row = image_row("wan-video");
+    row.modes = vec!["vid_gen".into()];
+    let (state, _base) = setup_local(&mock, &[row]).await;
+
+    let out = crate::common::model_test_wire(
+        lmgw_core::modelinfo::local_model_test(&state, "wan-video", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["probe"], "video_generation", "{out}");
     assert!(
-        mock.received_requests().await.unwrap().is_empty(),
-        "nothing should have been sent"
+        out["error"].as_str().unwrap().contains("out of memory"),
+        "{out}"
     );
 }
 

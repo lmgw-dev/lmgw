@@ -27,7 +27,7 @@ pub(super) const CATS: &[(&str, &str, &str)] = &[
     (
         "gpu",
         labels::GPU,
-        "this computer's graphics card, admission control and the manual hold",
+        "this computer's graphics card, the check that models fit and the GPU hold",
     ),
     (
         "runtimes",
@@ -46,7 +46,7 @@ pub(super) const CATS: &[(&str, &str, &str)] = &[
     ),
     (
         "documents",
-        "Documents",
+        "Document conversion",
         "what files lmgw can turn into text on this computer, and what one install would add",
     ),
     (
@@ -151,7 +151,7 @@ pub(super) const GROUPS: &[Group] = &[
     g("retention", "logs", "Request log"),
     g("retention", "jobs", "Job history"),
     g("retention", "conversions", "Document conversions"),
-    g("retention", "chat", "Chat threads"),
+    g("retention", "chat", "Chat conversations"),
     g("retention", "rollups", "Usage rollups"),
     g("retention", "responses", "Responses storage"),
     g("usage-cost", "money", "Currency & budget"),
@@ -198,7 +198,7 @@ pub(super) const GROUPS: &[Group] = &[
     g("documents", "doc-web", "Web addresses").wide(),
     g("documents", "doc-models", "Layout model").wide(),
     g("documents", "doc-model", "Model help").wide(),
-    g("documents", "doc-callers", "Who calls the docling route").wide(),
+    g("documents", "doc-callers", "Who calls the conversion route").wide(),
     g("documents", "doc-bounds", "How much conversions may hold").wide(),
     g("realtime", "rt-cascade", labels::VOICE_CASCADE),
     g("realtime", "rt-budget", "GPU memory of the cascade").wide(),
@@ -349,7 +349,7 @@ pub(super) enum Ctl {
     /// This lmgw's version, data dir, deployment and stop budget — read,
     /// never part of the draft ([`about::AboutPanel`]).
     About,
-    /// One of Settings → Documents' panels: what can be converted, the
+    /// One of Settings → Document conversion's panels: what can be converted, the
     /// tools found, the ones missing — read, never part of the draft
     /// ([`documents::DocPanel`]).
     Documents(documents::DocPart),

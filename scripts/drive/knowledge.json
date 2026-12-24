@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: EMBED_DIMS=64 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/knowledge-setup.sh <owner token>  (dev instance on :8899; needs pdftotext for the PDF). Run: scripts/ui-drive.py scripts/drive/knowledge.json --token <token> --base http://127.0.0.1:8899. Deletes every knowledge base of that instance first.'"
+  "js": "'SETUP: EMBED_DIMS=64 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/knowledge-setup.sh <owner token> <base> <mock port> <data dir>  (dev instance on :8899; needs pdftotext for the PDF). Run: scripts/ui-drive.py scripts/drive/knowledge.json --token <token> --base http://127.0.0.1:8899. Deletes every knowledge base of that instance first.'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/api/knowledge/bases');for(const k of r.bases)await j('/api/knowledge/bases/'+k.id+'/delete',{});return 'clean'})()"
@@ -80,7 +80,7 @@
   "timeout": 30
  },
  {
-  "until": "document.querySelector('.detail-hero h1')&&document.querySelector('.detail-hero h1').textContent==='Taxes'",
+  "until": "document.querySelector('.detail-hero h2')&&document.querySelector('.detail-hero h2').textContent==='Taxes'",
   "label": "the base's name is the title",
   "timeout": 30
  },
@@ -292,7 +292,7 @@
   "label": "the base is still there while it asks"
  },
  {
-  "click": "dialog[open] .btn.destructive"
+  "click": "dialog[open] .btn.danger"
  },
  {
   "until": "location.pathname==='/knowledge'",

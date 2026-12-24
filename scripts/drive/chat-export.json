@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-export.json --token <token> --base http://127.0.0.1:8899. Wipes every chat thread and folder of that instance first. Checks the Export entries exist and that their hrefs answer 200 with the right Content-Disposition; the file save itself is not clicked (a headless browser has no Downloads UI; the desktop app path is in the release notes).'"
+  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-export.json --token <token> --base http://127.0.0.1:8899. Wipes every chat thread and folder of that instance first. Checks the Export entries exist and that their hrefs answer 200 with the right Content-Disposition; the file save itself is not clicked (a headless browser has no Downloads UI; the desktop app path is in the release notes).'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=await j('/chat/api/folders');for(const x of f.folders)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});const fo=await j('/chat/api/folders',{name:'Reports',defaults:{}});const th=await j('/chat/api/threads',{model_alias:'fake-echo',folder_id:fo.id});await (await fetch('/chat/api/threads/'+th.id+'/send',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({content:'Viele Grüße'})})).text();const t2=await j('/chat/api/threads',{model_alias:'fake-echo'});await (await fetch('/chat/api/threads/'+t2.id+'/send',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({content:'second thread'})})).text();window.__ids={folder:fo.id,thread:th.id,other:t2.id};return JSON.stringify(window.__ids)})()"
@@ -12,7 +12,7 @@
   "wait": 1
  },
  {
-  "click": ".thread-row .row-menu-btn",
+  "click": ".thread-row + .thread-row-menu .row-menu-btn",
   "nth": 0
  },
  {
@@ -29,7 +29,7 @@
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
@@ -70,7 +70,7 @@
  {
   "wait": 0.3
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='Download every chat']"},
+ {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='Download every conversation']"},
  {
   "wait": 0.5
  },
@@ -98,7 +98,7 @@
   "expect": "window.__exp[0].includes(\"filename*=UTF-8''lmgw-chat-\") && window.__exp[0].includes('gr%C3%BC%C3%9Fe')",
   "label": "a non-ASCII title is in the RFC 5987 filename*"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='New temporary chat']"},
+ {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='New temporary conversation']"},
  {
   "wait": 1
  },

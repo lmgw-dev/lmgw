@@ -32,6 +32,7 @@ const PROMOTED_ARGS: &[&str] = &[
     "kv-unified",
     "no-kv-unified",
     "kv-unified-per-slot",
+    "lazy-mode",
     // `spec-type`/`model-draft` are deliberately *not* here (second-pass
     // review finding S5, reverting review finding 12's fix): promoting them
     // would hoist a freeform speculative-decode flag on every row at every
@@ -67,10 +68,10 @@ const VALUELESS_PROMOTED_ARGS: &[&str] = &[
 /// is also where this fold already ran (`store::list_local_models` →
 /// [`LocalModel::hoist_promoted_args`](crate::config::LocalModel::hoist_promoted_args)).
 ///
-/// The short spellings (`-kvu`, `-no-kvu`) this phase's own promoted flags
-/// use, canonicalized before the [`PROMOTED_ARGS`] check so they hoist
-/// exactly like their long twins instead of silently staying freeform text
-/// nothing here recognizes.
+/// The short spellings (`-kvu`, `-no-kvu`, and `-lzm` of the later
+/// `--lazy-mode`) promoted flags use, canonicalized before the
+/// [`PROMOTED_ARGS`] check so they hoist exactly like their long twins
+/// instead of silently staying freeform text nothing here recognizes.
 ///
 /// Deliberately narrower than [`crate::runtime::argv::canonical_key`]'s full
 /// `SHORT_ALIASES` table: that table also maps short flags with no promoted
@@ -88,6 +89,9 @@ fn hoist_canonical_key(key: &str) -> &str {
     match key {
         "kvu" => "kv-unified",
         "no-kvu" => "no-kv-unified",
+        // The field owns the flag under both spellings, so the editor's
+        // control shows what a freeform `-lzm` set.
+        "lzm" => "lazy-mode",
         other => other,
     }
 }
@@ -164,6 +168,7 @@ pub fn hoist_promoted_args_into(params: &mut LlamaParams, args: &mut Vec<String>
             "kv-unified" => set_bool(&mut params.kv_unified, &value, true),
             "no-kv-unified" => set_bool(&mut params.kv_unified, &value, false),
             "kv-unified-per-slot" => set_int(&mut params.kv_unified_per_slot, &value),
+            "lazy-mode" => set_str(&mut params.lazy_mode, value.clone()),
             "chat-template-kwargs" => {
                 match parse_chat_template_kwargs(value.as_deref().unwrap_or_default()) {
                     Ok(obj) if !obj.is_empty() => {
@@ -339,6 +344,16 @@ pub struct LlamaParams {
     /// disabled. `None` leaves llama.cpp's own default (8192 MiB) in place —
     /// this is an override, not a cap lmgw invents.
     pub cache_ram: Option<i64>,
+    /// `--lazy-mode` (`-lzm`): `on` / `auto` / `off`, where llama.cpp keeps
+    /// the tensors an architecture marks for reading on demand (the
+    /// per-layer embeddings `per_layer_token_embd.weight`: Qwen4's and
+    /// DeepSeek 4.1's hashed n-gram table, Gemma 4 E-models' per-layer
+    /// table). `off` keeps them resident in host memory, `on` reads their
+    /// rows from disk as a batch needs them (needs mmap), `auto` does that
+    /// only for one larger than 4 GiB. `None` leaves llama.cpp's own default
+    /// (`auto`). Never on the card either way, so the VRAM footprint does
+    /// not read it.
+    pub lazy_mode: Option<String>,
     /// `--jinja`: use the model's embedded chat template.
     pub jinja: bool,
     /// `--chat-template-file`: override the embedded template. Relative to the

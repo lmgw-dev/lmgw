@@ -420,7 +420,7 @@ async fn the_trusted_proxies_are_a_dashboard_setting_the_patch_op_refuses() {
         res["message"]
             .as_str()
             .unwrap_or("")
-            .starts_with("invalid arguments: unknown field `trusted_proxies`"),
+            .starts_with("Invalid arguments: unknown field `trusted_proxies`"),
         "{res}"
     );
     assert_eq!(gw.state.snapshot().settings.trusted_proxies.len(), 2);

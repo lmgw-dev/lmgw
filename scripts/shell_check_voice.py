@@ -30,9 +30,14 @@ WP6_JS = r"""(async () => {
   window.__wp6 = {
     async open() {
       for (let i = 0; i < 300 && !q('[data-voice-devices-btn]'); i++) {
-        const b = [...document.querySelectorAll('button')]
-          .find((x) => (x.title || '').startsWith('New temporary chat'));
-        if (b && i % 10 === 0) b.click();
+        // New temporary conversation: an entry of the list head's More menu,
+        // which a first pass opens.
+        if (i % 10 === 0) {
+          const b = [...document.querySelectorAll('button, .menu-item')]
+            .find((x) => (x.title || '').startsWith('New temporary conversation'));
+          const more = q('.chat-list-more button');
+          if (b) b.click(); else if (more && more.getAttribute('aria-expanded') !== 'true') more.click();
+        }
         await sleep(100);
       }
       const btn = q('[data-voice-devices-btn]');

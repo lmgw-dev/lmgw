@@ -71,7 +71,7 @@ pub(super) fn StatusPage(page: AgentsCtx, narrow: Memo<bool>, back: Callback<()>
                         <Icon ico=Ico::Bot/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Agents"</h1>
+                        <h2>"Agents"</h2>
                         <div class="sub">
                             "A manifest each: the model, the prompts, the tools and a config form. "
                             "Pick one in the list, or add one."

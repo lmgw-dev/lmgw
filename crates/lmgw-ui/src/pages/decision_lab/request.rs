@@ -29,7 +29,7 @@ fn edit_as_json(lab: Lab) {
         .with_untracked(|v| v.iter().map(Img::sent).collect());
     match form.body(&model, Variant::AsWritten, &images) {
         Ok(b) => lab.override_text.set(Some(b)),
-        Err(e) => lab.toasts.err(format!("the form builds no body yet: {e}")),
+        Err(e) => lab.toasts.err(format!("The form builds no body yet: {e}")),
     }
 }
 

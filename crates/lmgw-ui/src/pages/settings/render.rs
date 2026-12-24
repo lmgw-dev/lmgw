@@ -119,14 +119,44 @@ pub(super) fn cat_view(
             page.active.get() == slug
         }
     };
+    // The category's page while another shows: a field in it that the save
+    // pill leads to opens it through this (the kit opens a hidden block
+    // through the control that names it, as a fold's button does). For the
+    // field a refused save named, at the field's anchor: the route's move
+    // puts the pane back at its top, and the anchor scrolls to the row after
+    // that.
+    let flow_id = format!("set-cat-{slug}");
+    let opens = flow_id.clone();
+    let all: Vec<&'static Group> = GROUPS.iter().filter(|g| g.cat == slug).collect();
+    // A short category (one or two groups) is one column; the class says so,
+    // where a `:has()` on the flow would match again on every change in the
+    // page.
+    let short = all.len() < 3;
     view! {
-        <div class="detail-flow set-flow" data-cat=slug hidden=move || !shown()>
+        <div
+            class="detail-flow set-flow"
+            class:short=short
+            id=flow_id
+            data-cat=slug
+            hidden=move || !shown()
+        >
+            <button
+                type="button"
+                hidden
+                tabindex="-1"
+                aria-controls=opens
+                aria-expanded="false"
+                on:click=move |_| match super::fix::refused_def(page).filter(|d| d.cat == slug) {
+                    Some(d) => super::fix::go_to_refused(page, d),
+                    None => page.go.run((format!("/settings/{slug}"), false)),
+                }
+            ></button>
             <div class="detail-hero set-hero">
                 <div class="glyph">
                     <Icon ico=cat_icon(slug)/>
                 </div>
                 <div class="hero-text">
-                    <h1>
+                    <h2>
                         {move || {
                             if page.searching() {
                                 view! { <a href=format!("/settings/{slug}")>{label}</a> }.into_any()
@@ -134,7 +164,7 @@ pub(super) fn cat_view(
                                 label.into_any()
                             }
                         }}
-                    </h1>
+                    </h2>
                     <div class="sub">{super::prow::sentence(blurb)}</div>
                 </div>
                 // The one category with actions of its own in its hero:
@@ -146,7 +176,6 @@ pub(super) fn cat_view(
             // above it to cut). One column puts every group back in the table's
             // order by CSS (`order`).
             {{
-                let all: Vec<&'static Group> = GROUPS.iter().filter(|g| g.cat == slug).collect();
                 let lead = all.iter().take_while(|g| g.wide).count();
                 all[..lead]
                     .iter()
@@ -231,6 +260,7 @@ fn group_view(grp: &'static Group, at: usize, page: Page) -> AnyView {
         Some(u) => u,
         None => what(),
     };
+    let body_id = format!("set-group-{}", grp.id);
     let head = match open {
         None => view! {
             <div class="pref-head">
@@ -244,6 +274,7 @@ fn group_view(grp: &'static Group, at: usize, page: Page) -> AnyView {
                     type="button"
                     class="pref-fold"
                     class:open=is_open
+                    aria-controls=body_id.clone()
                     aria-expanded=move || is_open().to_string()
                     disabled=move || page.searching()
                     on:click=move |_| o.update(|v| *v = !*v)
@@ -278,7 +309,7 @@ fn group_view(grp: &'static Group, at: usize, page: Page) -> AnyView {
             hidden=move || !any_shown()
         >
             {head}
-            <div class="set-group-body" hidden=move || !is_open()>
+            <div class="set-group-body" id=body_id hidden=move || !is_open()>
                 {explain(grp.id, page)}
                 <div class="boxed set-box">{rows}</div>
             </div>

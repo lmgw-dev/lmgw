@@ -3,7 +3,7 @@ name = "lmgw"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Self-hosted LLM API gateway (tray app)"
+description = "Local model gateway (tray app)"
 
 [dependencies]
 lmgw-core = { path = "../crates/lmgw-core" }

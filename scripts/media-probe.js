@@ -229,15 +229,25 @@
   }
 
   const q = (s) => document.querySelector(s);
+  // The New temporary conversation entry of the list head's More menu (the
+  // menu is opened here while it is closed, so a later call finds the entry),
+  // or a button of that title.
+  const tempChat = () => {
+    const hit = [...document.querySelectorAll("button, .menu-item")]
+      .find((x) => (x.title || "").startsWith("New temporary conversation"));
+    if (hit) return hit;
+    const more = q(".chat-list-more button");
+    if (more && more.getAttribute("aria-expanded") !== "true") more.click();
+    return null;
+  };
 
   // The composer's devices button (a temporary chat opened if no thread is),
   // and the popover's root once open.
   async function popover(check) {
     if (!q("[data-voice-devices-btn]")) {
-      const b = await until(() => [...document.querySelectorAll("button")]
-        .find((x) => (x.title || "").startsWith("New temporary chat")), 15000);
+      const b = await until(() => tempChat(), 15000);
       if (!b) {
-        check("a temporary chat to work in", false, "no 'New temporary chat' button");
+        check("a temporary chat to work in", false, "no 'New temporary conversation' entry");
         return {};
       }
       b.click();
@@ -613,8 +623,7 @@
     const restore = mockAsr(mock);
     try {
       const was = location.search;
-      const b = await until(() => [...document.querySelectorAll("button")]
-        .find((x) => (x.title || "").startsWith("New temporary chat")), 15000);
+      const b = await until(() => tempChat(), 15000);
       if (b) b.click();
       await until(() => location.search !== was && location.search.startsWith("?t=-"), 15000);
       check("a fresh temporary chat to dictate into", location.search.startsWith("?t=-"), location.search);
@@ -936,8 +945,7 @@
   // A new temporary chat, opened; its id.
   async function newTemp() {
     const was = location.search;
-    const b = await until(() => [...document.querySelectorAll("button")]
-      .find((x) => (x.title || "").startsWith("New temporary chat")), 15000);
+    const b = await until(() => tempChat(), 15000);
     if (b) b.click();
     await until(() => location.search !== was && location.search.startsWith("?t=-"), 15000);
     return Number(new URLSearchParams(location.search).get("t"));
@@ -1429,7 +1437,7 @@
     stage("realtime: an Admin Chat thread");
     mode.admin = true;
     const was = location.search;
-    const nb = [...document.querySelectorAll("button")].find((x) => (x.title || "").startsWith("New temporary chat"));
+    const nb = await until(tempChat, 10000);
     if (nb) nb.click();
     await until(() => location.search !== was, 10000);
     const ab = await until(() => q("[data-voice-mode-btn]")?.dataset.disabledReason && q("[data-voice-mode-btn]"), 10000);
@@ -1483,7 +1491,9 @@
       if (!/\/messages\/\d+\/speak$/.test(url)) return realFetch.apply(this, arguments);
       speak.calls++;
       const signal = (init && init.signal) || (typeof input !== "string" && input.signal);
-      // A stored reply read aloud: a second of a quiet tone every 400 ms,
+      // A stored reply read aloud, its frames shaped as the gateway's typed
+      // ones (lmgw-api-types chat_frames: the page drops a frame that does not
+      // read as one): a second of a quiet tone every 400 ms,
       // until the page aborts the fetch (nothing is audible: the probe's
       // output is muted or a null sink).
       const pcm = new Int16Array(24000);
@@ -1498,11 +1508,12 @@
           if (signal) signal.addEventListener("abort", () => { speak.aborted++; try { c.error(new DOMException("aborted", "AbortError")); } catch (_) { /* closed */ } });
           c.enqueue(enc.encode(sseBody([["voice", { tts: "mock/tts", voice: "F2", tts_answered_by: null }]])));
           for (let i = 0; i < 20 && !(signal && signal.aborted); i++) {
-            c.enqueue(enc.encode(sseBody([["speech", { pcm: chunk }]])));
+            c.enqueue(enc.encode(sseBody([["speech", { seq: i, text: "", pcm: chunk }]])));
             await sleep(400);
           }
           if (!(signal && signal.aborted)) {
-            c.enqueue(enc.encode(sseBody([["speech_done", { first_audio_ms: 40, audio_ms: 20000, tts: "mock/tts" }]])));
+            c.enqueue(enc.encode(sseBody([["speech_done", { chars: 0, audio_ms: 20000, first_audio_ms: 40,
+              tts: "mock/tts", tts_answered_by: null, stopped: false }]])));
             c.close();
           }
         },

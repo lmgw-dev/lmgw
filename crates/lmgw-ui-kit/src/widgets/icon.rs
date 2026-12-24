@@ -19,8 +19,10 @@ pub enum Ico {
     Close,
     /// A window's minimize.
     WinMin,
-    /// A window's maximize (and restore).
+    /// A window's maximize.
     WinMax,
+    /// A window's restore: two offset squares.
+    WinRestore,
     /// A chevron down: a dropdown's arrow.
     Down,
     /// A chevron right: a row that leads on.
@@ -29,6 +31,7 @@ pub enum Ico {
     More,
     Check,
     Play,
+    /// A filled square: stop what runs.
     Stop,
     Download,
     /// A sun: the light theme.
@@ -45,6 +48,8 @@ pub enum Ico {
     Wave,
     /// A picture: image models.
     Image,
+    /// A film frame with its sprocket holes: video.
+    Film,
     /// A cloud: models served by an upstream.
     Cloud,
     /// Crossing arrows: a candidate alias.
@@ -83,7 +88,7 @@ pub enum Ico {
     Send,
     /// Three sliders: settings of the thing in view.
     Sliders,
-    /// A list of lines: a list to show or hide.
+    /// Bullets and lines: a list to show or hide.
     List,
     /// A circling arrow: read again.
     Refresh,
@@ -109,6 +114,20 @@ pub enum Ico {
     Stream,
     /// A chevron up: move up.
     Up,
+    /// A pencil: edit.
+    Edit,
+    /// A loudspeaker with its waves: read aloud.
+    Speaker,
+    /// Two arrowheads: continue (a cut-off reply).
+    Continue,
+    /// Four corners out: focus, the view to itself.
+    Focus,
+    /// Four corners in: back from focus.
+    Unfocus,
+    /// A microphone struck through: muted.
+    MicOff,
+    /// A handset laid down: leave a call.
+    HangUp,
 }
 
 impl Ico {
@@ -123,6 +142,7 @@ impl Ico {
         Ico::Close,
         Ico::WinMin,
         Ico::WinMax,
+        Ico::WinRestore,
         Ico::Down,
         Ico::Right,
         Ico::More,
@@ -137,6 +157,7 @@ impl Ico {
         Ico::Split,
         Ico::Wave,
         Ico::Image,
+        Ico::Film,
         Ico::Cloud,
         Ico::Shuffle,
         Ico::Layers,
@@ -169,6 +190,13 @@ impl Ico {
         Ico::Plug,
         Ico::Stream,
         Ico::Up,
+        Ico::Edit,
+        Ico::Speaker,
+        Ico::Continue,
+        Ico::Focus,
+        Ico::Unfocus,
+        Ico::MicOff,
+        Ico::HangUp,
     ];
 
     /// The SVG body in a 24×24 box.
@@ -180,10 +208,13 @@ impl Ico {
             Self::Menu => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
             Self::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>"#,
             Self::Plus => r#"<path d="M5 12h14M12 5v14"/>"#,
-            Self::Minus => r#"<path d="M6 12h12"/>"#,
+            Self::Minus => r#"<path d="M5 12h14"/>"#,
             Self::Close => r#"<path d="M7 7l10 10M17 7 7 17"/>"#,
             Self::WinMin => r#"<path d="M6 12.5h12"/>"#,
             Self::WinMax => r#"<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>"#,
+            Self::WinRestore => {
+                r#"<rect x="5.5" y="8.5" width="10" height="10" rx="1.5"/><path d="M8.5 8.5V7A1.5 1.5 0 0 1 10 5.5h7A1.5 1.5 0 0 1 18.5 7v7a1.5 1.5 0 0 1-1.5 1.5h-1.5"/>"#
+            }
             Self::Down => r#"<path d="m6 9 6 6 6-6"/>"#,
             Self::Right => r#"<path d="m9 6 6 6-6 6"/>"#,
             Self::More => {
@@ -191,7 +222,9 @@ impl Ico {
             }
             Self::Check => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
             Self::Play => r#"<path d="M7 5.5v13l11-6.5z"/>"#,
-            Self::Stop => r#"<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>"#,
+            Self::Stop => {
+                r#"<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>"#
+            }
             Self::Download => r#"<path d="M12 4v11M7 10.5l5 5 5-5M4.5 19.5h15"/>"#,
             Self::Sun => {
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/>"#
@@ -205,6 +238,9 @@ impl Ico {
             Self::Wave => r#"<path d="M3 12h1.5M7 8v8M10.5 5v14M14 9v6M17.5 7v10M21 12h-1"/>"#,
             Self::Image => {
                 r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/>"#
+            }
+            Self::Film => {
+                r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>"#
             }
             Self::Cloud => {
                 r#"<path d="M7 18.5a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.4 1.6A3.8 3.8 0 0 1 17.5 18.5z"/>"#
@@ -257,7 +293,9 @@ impl Ico {
             Self::Sliders => {
                 r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
             }
-            Self::List => r#"<path d="M4 7h16M4 12h16M4 17h10"/>"#,
+            Self::List => {
+                r#"<path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.5" cy="7" r=".9"/><circle cx="4.5" cy="12" r=".9"/><circle cx="4.5" cy="17" r=".9"/>"#
+            }
             Self::Refresh => r#"<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/>"#,
             Self::Bookmark => r#"<path d="M7 4.5h10v15l-5-3.5-5 3.5z"/>"#,
             Self::Trash => {
@@ -284,6 +322,23 @@ impl Ico {
                 r#"<path d="M4 8c2.5-2 5.5 2 8 0s5.5-2 8 0M4 12c2.5-2 5.5 2 8 0s5.5-2 8 0M4 16c2.5-2 5.5 2 8 0s5.5-2 8 0"/>"#
             }
             Self::Up => r#"<path d="m6 15 6-6 6 6"/>"#,
+            Self::Edit => {
+                r#"<path d="M4 20l1-4.5L16.2 4.3a2.3 2.3 0 0 1 3.3 3.3L8.5 19z"/><path d="m14.5 6 3.3 3.3"/>"#
+            }
+            Self::Speaker => {
+                r#"<path d="M3.5 9.3h3.6l5.1-4.2v13.8l-5.1-4.2H3.5z"/><path d="M15.8 8.4a5.1 5.1 0 0 1 0 7.2M18.5 5.7a8.9 8.9 0 0 1 0 12.6"/>"#
+            }
+            Self::Continue => {
+                r#"<path d="M3.75 5.25 11.25 12l-7.5 6.75zM12.75 5.25 20.25 12l-7.5 6.75z"/>"#
+            }
+            Self::Focus => r#"<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>"#,
+            Self::Unfocus => r#"<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>"#,
+            Self::MicOff => {
+                r#"<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5M4 4l16 16"/>"#
+            }
+            Self::HangUp => {
+                r#"<path d="M2.75 12.25C7.6 6.6 16.4 6.6 21.25 12.25l-1.75 4.75-4-1.5v-3.25c-2.3-.9-4.7-.9-7 0v3.25l-4 1.5z"/>"#
+            }
         }
     }
 }

@@ -49,6 +49,13 @@ fn free_port() -> u16 {
 /// pick, stored as 0): the database made and migrated, the lock held until
 /// the answer is dropped.
 async fn prepared(dir: &Path, port: u16) -> start::Ready {
+    try_prepared(dir, port)
+        .await
+        .unwrap()
+        .expect("no signal: ready")
+}
+
+async fn try_prepared(dir: &Path, port: u16) -> anyhow::Result<Option<start::Ready>> {
     let mut env = container_env(dir, false);
     env.container.bind_addr = Some(format!("127.0.0.1:{port}").parse().unwrap());
     let (exit, _) = recorder();
@@ -60,8 +67,22 @@ async fn prepared(dir: &Path, port: u16) -> start::Ready {
         &exit,
     )
     .await
-    .unwrap()
-    .expect("no signal: ready")
+}
+
+/// [`prepared`] on a [`free_port`], and that port. The port is free when it
+/// is read and taken when the start binds it, and another test or process
+/// can bind it in between: a start that finds it taken goes again on a new
+/// one, a few times.
+async fn prepared_on_a_free_port(dir: &Path) -> (start::Ready, u16) {
+    let mut tries = 0;
+    loop {
+        let port = free_port();
+        match try_prepared(dir, port).await {
+            Ok(ready) => return (ready.expect("no signal: ready"), port),
+            Err(e) if tries < 5 && format!("{e:#}").contains("in use") => tries += 1,
+            Err(e) => panic!("the start on port {port} failed: {e:#}"),
+        }
+    }
 }
 
 /// The new password twice, as a pipe gives it.
@@ -251,8 +272,7 @@ async fn a_held_lock_nothing_answers_for_is_refused_naming_the_holder() {
 #[tokio::test]
 async fn through_the_running_gateway() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let ready = prepared(dir.path(), port).await;
+    let (ready, port) = prepared_on_a_free_port(dir.path()).await;
     let (signals, rx) = mpsc::channel(2);
     let serving = tokio::spawn(start::serve_until_quit(
         ready.state.clone(),
@@ -424,7 +444,7 @@ async fn the_calls_never_take_a_proxy() {
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let ready = prepared(dir.path(), free_port()).await;
+    let (ready, _) = prepared_on_a_free_port(dir.path()).await;
     let (signals, rx) = mpsc::channel(2);
     let serving = tokio::spawn(start::serve_until_quit(
         ready.state.clone(),

@@ -91,10 +91,19 @@ pub fn meta_of(c: &AgentCard) -> String {
     parts.join(" · ")
 }
 
+/// A shipped agent that cannot run yet: it has no model, or its tools do
+/// not resolve. It waits in its own folded group until it is set up.
+pub(super) fn shipped_unset(c: &AgentCard) -> bool {
+    c.source == "builtin" && c.error.is_none() && (c.effective_model.is_empty() || !c.requires_ok)
+}
+
+/// The folded group's heading.
+const SHIPPED_UNSET: &str = "Shipped, not set up";
+
 /// What a list line is.
 #[derive(Clone, PartialEq)]
 enum Entry {
-    /// A kind's sticky heading and how many rows it shows.
+    /// A group's sticky heading and how many rows it shows.
     Head(&'static str, usize),
     Row(Box<AgentCard>),
 }
@@ -109,8 +118,12 @@ fn entry_key(e: &Entry) -> String {
     }
 }
 
-/// The lines under the search, and how many agents they show.
-fn entries_of(cards: &[AgentCard], query: &str) -> (Vec<Entry>, usize) {
+/// The lines under the search, how many agents they show, and how many
+/// shipped agents that are not set up the search leaves: each run kind's
+/// rows under its heading, then those shipped agents under a heading of
+/// their own while their fold is open (`open`, or while a search is typed,
+/// so a hit is never hidden).
+fn entries_of(cards: &[AgentCard], query: &str, open: bool) -> (Vec<Entry>, usize, usize) {
     let mut out = Vec::new();
     let mut shown = 0;
     let mut kinds: Vec<&str> = KINDS.iter().map(|(k, _, _)| *k).collect();
@@ -124,7 +137,7 @@ fn entries_of(cards: &[AgentCard], query: &str) -> (Vec<Entry>, usize) {
     for kind in kinds {
         let mine: Vec<&AgentCard> = cards
             .iter()
-            .filter(|c| c.kind == kind && matches_query(c, query))
+            .filter(|c| c.kind == kind && !shipped_unset(c) && matches_query(c, query))
             .collect();
         if mine.is_empty() {
             continue;
@@ -133,7 +146,17 @@ fn entries_of(cards: &[AgentCard], query: &str) -> (Vec<Entry>, usize) {
         out.push(Entry::Head(kind_heading(kind), mine.len()));
         out.extend(mine.into_iter().cloned().map(|c| Entry::Row(Box::new(c))));
     }
-    (out, shown)
+    let unset: Vec<&AgentCard> = cards
+        .iter()
+        .filter(|c| shipped_unset(c) && matches_query(c, query))
+        .collect();
+    let held = unset.len();
+    if held > 0 && (open || !query.trim().is_empty()) {
+        shown += held;
+        out.push(Entry::Head(SHIPPED_UNSET, held));
+        out.extend(unset.into_iter().cloned().map(|c| Entry::Row(Box::new(c))));
+    }
+    (out, shown, held)
 }
 
 /// The ways to add an agent, behind the header's +.
@@ -169,12 +192,30 @@ pub(super) fn ListPane(
     let query = crate::url_state::use_query_signal("q");
     let cards = page.cards;
 
+    // The shipped agents that are not set up wait folded; the fold's state
+    // is kept. A selected one (a deep link) opens it for this visit only.
+    let unset_open = crate::prefs::persisted_bool("open.agents.group.shipped", false);
+    let revealed = RwSignal::new(false);
+    Effect::new(move |_| {
+        let Some(id) = sel.get() else { return };
+        let hidden = cards.with(|cs| {
+            cs.as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|c| c.id == id && shipped_unset(c))
+        });
+        if hidden && !unset_open.get_untracked() && !revealed.get_untracked() {
+            revealed.set(true);
+        }
+    });
+    let fold_open = Memo::new(move |_| unset_open.get() || revealed.get());
     let shown = Memo::new(move |_| {
         let q = query.get();
-        cards.with(|c| entries_of(c.as_deref().unwrap_or_default(), &q))
+        let open = fold_open.get();
+        cards.with(|c| entries_of(c.as_deref().unwrap_or_default(), &q, open))
     });
     let order = Memo::new(move |_| {
-        shown.with(|(es, _)| {
+        shown.with(|(es, _, _)| {
             es.iter()
                 .filter_map(|e| match e {
                     Entry::Row(c) => Some(c.id.clone()),
@@ -183,6 +224,20 @@ pub(super) fn ListPane(
                 .collect::<Vec<_>>()
         })
     });
+    // The fold's button stands under the list, outside it: a listbox holds
+    // options only. It is there while some of those agents are held back
+    // and no search is typed (a search shows every hit under the group's
+    // heading in the list).
+    let held = Memo::new(move |_| shown.with(|(_, _, n)| *n));
+    let has_fold = Memo::new(move |_| held.get() > 0 && query.with(|q| q.trim().is_empty()));
+    let toggle_fold = move |_| {
+        if fold_open.get_untracked() {
+            unset_open.set(false);
+            revealed.set(false);
+        } else {
+            unset_open.set(true);
+        }
+    };
     // Which agents have a run in flight: the jobs frame, keyed `agent:<id>`.
     let running = Memo::new(move |_| {
         live.jobs.with(|j| {
@@ -207,7 +262,7 @@ pub(super) fn ListPane(
                     all
                 } else {
                     // What the search holds back is said: "1 of 3 agents".
-                    format!("{} of {all}", shown.with(|(_, n)| *n))
+                    format!("{} of {all}", shown.with(|(_, n, _)| *n))
                 }
             }
         }
@@ -216,6 +271,7 @@ pub(super) fn ListPane(
     let nav = ListNav::new(refs, order, sel, narrow, open_row, |id: &String| {
         format!("/agents/{id}")
     });
+    page.list.set_value(Some(nav));
 
     let render = move |e: Entry| -> AnyView {
         match e {
@@ -300,27 +356,58 @@ pub(super) fn ListPane(
         />
         <ListNotice
             error=page.error
-            stale=Signal::derive(move || cards.with(Option::is_some))
-            failed="Loading agents failed: "
+            what="the agent list"
             retry=page.reload
         />
         <ListBox nav=nav label="Agents">
             <ListEmpty
                 loaded=Signal::derive(move || cards.with(Option::is_some))
                 error=page.error
-                empty=Signal::derive(move || shown.with(|(es, _)| es.is_empty()))
+                empty=Signal::derive(move || shown.with(|(es, _, _)| es.is_empty()) && !has_fold.get())
                 query=query
-                none="No agents yet: add one with +"
-                no_match="No agents match"
+                things="agents"
+                action="add one with +"
+                what="the agent list"
+                retry=page.reload
             />
             <For
-                each=move || shown.with(|(es, _)| es.clone())
+                each=move || shown.with(|(es, _, _)| es.clone())
                 key=entry_key
                 let:e
             >
                 {render(e)}
             </For>
         </ListBox>
+        <Show when=move || has_fold.get()>
+            <button
+                type="button"
+                class="list-head list-fold"
+                aria-expanded=move || fold_open.get().to_string()
+                title=move || {
+                    if fold_open.get() {
+                        "Fold the shipped agents that cannot run yet"
+                    } else {
+                        "Show the shipped agents that cannot run yet: they have no model, or their tools are missing"
+                    }
+                }
+                on:click=toggle_fold
+            >
+                <span class="caret-icon" aria-hidden="true">"▸"</span>
+                // Open, the group's heading in the list names it and
+                // counts it: the button only says what it does.
+                {move || {
+                    if fold_open.get() {
+                        view! { "Hide shipped, not set up" }.into_any()
+                    } else {
+                        view! {
+                            {SHIPPED_UNSET}
+                            <span class="n">{move || held.get()}</span>
+                        }
+                            .into_any()
+                    }
+                }}
+            </button>
+        </Show>
     }
 }
 
@@ -406,7 +493,7 @@ mod tests {
         odd.id = "future".into();
         odd.kind = String::new();
         let cards = vec![card(), odd, chat];
-        let (es, n) = entries_of(&cards, "");
+        let (es, n, _) = entries_of(&cards, "", false);
         assert_eq!(n, 3);
         let heads: Vec<&str> = es
             .iter()
@@ -416,7 +503,40 @@ mod tests {
             })
             .collect();
         assert_eq!(heads, ["Chat agents", "Batch agents", "Not readable"]);
-        let (_, n) = entries_of(&cards, "folder");
+        let (_, n, _) = entries_of(&cards, "folder", false);
         assert_eq!(n, 1);
+    }
+
+    /// A shipped agent with no model or missing tools waits in the folded
+    /// group, after the others; set up, it is back under its kind.
+    #[test]
+    fn shipped_agents_that_cannot_run_wait_folded() {
+        let mut shipped = card();
+        shipped.id = "docs-librarian".into();
+        shipped.source = "builtin".into();
+        shipped.effective_model.clear();
+        let cards = vec![card(), shipped.clone()];
+        let (es, n, held) = entries_of(&cards, "", false);
+        assert_eq!(
+            (n, held),
+            (1, 1),
+            "folded: only the set-up agent counts as shown"
+        );
+        assert!(
+            !es.iter()
+                .any(|e| matches!(e, Entry::Head(SHIPPED_UNSET, _))),
+            "a folded group has no heading in the list: its button stands under it"
+        );
+        let (es, n, held) = entries_of(&cards, "", true);
+        assert_eq!((n, held), (2, 1));
+        assert!(matches!(&es[es.len() - 2], Entry::Head(SHIPPED_UNSET, 1)));
+        assert!(matches!(es.last(), Some(Entry::Row(c)) if c.id == "docs-librarian"));
+        // A search shows a hit inside the fold.
+        let (_, n, _) = entries_of(&cards, "librarian", false);
+        assert_eq!(n, 1);
+        shipped.effective_model = "gemma4-e4b".into();
+        assert!(!shipped_unset(&shipped));
+        shipped.requires_ok = false;
+        assert!(shipped_unset(&shipped), "tools missing");
     }
 }

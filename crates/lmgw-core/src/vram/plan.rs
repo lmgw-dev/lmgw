@@ -46,6 +46,10 @@ use crate::config::{AudioModel, ImageModel};
 use crate::gguf::{self, ModelSummary};
 use crate::runtime::argv::flag_value;
 
+/// What lmgw knows of a chat row's llama-server, for the graph a
+/// sparse-attention indexer is charged by ([`chat`], `vram::compute::qsa`).
+pub use crate::vram::compute::qsa::engine::{Backend as LlamaBackend, Engine as LlamaEngine};
+
 pub(crate) mod aux_models;
 pub(crate) mod chat;
 pub(crate) mod image;

@@ -146,7 +146,7 @@ pub async fn image_recipe_add(
 ) -> Result<dto::ImageRecipeAddResult, String> {
     let recipe = image_recipes::find(key).ok_or_else(|| {
         format!(
-            "unknown recipe '{key}' — this build ships {}",
+            "Unknown recipe '{key}' — this build ships {}",
             image_recipes::keys().join(", ")
         )
     })?;
@@ -200,15 +200,14 @@ pub async fn image_recipe_add(
     }
 
     let files = recipe.files_json(diffusion_file)?;
-    // `local_model_test` draws a still, so it is only the last step for a row
-    // that claims `img_gen`. A `vid_gen`-only pipeline (Wan) refuses that
-    // request by design, and telling the caller to end there would hand them
-    // an error as the happy path.
+    // `local_model_test` proves either kind of row: a still for one that
+    // claims `img_gen`, a short clip for a video-only one (video-generation
+    // design §6).
     let finish = match recipe.modes.contains(&"img_gen") {
         true => "and finish with local_model_test target=image",
         false => {
-            "then start it with container model=<id> action=apply — local_model_test draws a \
-             still, which this vid_gen-only row does not serve"
+            "and finish with local_model_test target=image, which makes a short clip on this \
+             vid_gen-only row; its clips are made in the dashboard's Video lab"
         }
     };
     let queued = queued_rows.len() as u32;

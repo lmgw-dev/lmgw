@@ -51,10 +51,26 @@ pub enum Via {
     Default,
 }
 
-/// Resolve the client's chat model name — `None` when it sent none.
+/// The name the client sent when rule 3 or 4 decides it: a name of its own,
+/// not a `realtime.model_map` name and not an OpenAI Realtime name. The key's
+/// scope is checked on it **before** it is resolved (`handshake::unbound`,
+/// `session.update`), as `POST /v1/chat/completions` checks the name it is
+/// sent: a name outside the scope is refused alike whether it exists or not,
+/// while `?model=gpt-realtime` still reaches the default for a scoped key.
+pub fn asked_alias<'a>(snap: &Snapshot, requested: Option<&'a str>) -> Option<&'a str> {
+    let name = requested.map(str::trim).filter(|n| !n.is_empty())?;
+    let own =
+        !snap.settings.realtime.model_map.contains_key(name) && !is_openai_realtime_name(name);
+    own.then_some(name)
+}
+
+/// Resolve the client's chat model name — `None` when it sent none — for the
+/// key named `key` (`None`: no key), which a refusal of a broken setting
+/// does not tell the name of a model outside its scope.
 pub fn resolve_chat(
     snap: &Snapshot,
     requested: Option<&str>,
+    key: Option<&str>,
 ) -> Result<ChatResolution, GatewayError> {
     let rt = &snap.settings.realtime;
     let default = || {
@@ -64,7 +80,7 @@ pub fn resolve_chat(
     let Some(name) = requested.map(str::trim).filter(|n| !n.is_empty()) else {
         let alias = default();
         if let Some(a) = &alias {
-            check_setting(snap, "realtime.default_model", a)?;
+            check_setting(snap, key, "realtime.default_model", a)?;
         }
         return Ok(ChatResolution {
             alias,
@@ -73,7 +89,12 @@ pub fn resolve_chat(
     };
 
     if let Some(mapped) = rt.model_map.get(name) {
-        check_setting(snap, &format!("realtime.model_map[\"{name}\"]"), mapped)?;
+        check_setting(
+            snap,
+            key,
+            &format!("realtime.model_map[\"{name}\"]"),
+            mapped,
+        )?;
         return Ok(ChatResolution {
             alias: Some(mapped.clone()),
             via: Via::ModelMap,
@@ -86,7 +107,7 @@ pub fn resolve_chat(
                  realtime.default_model — and that is not set)"
             )));
         };
-        check_setting(snap, "realtime.default_model", &alias)?;
+        check_setting(snap, key, "realtime.default_model", &alias)?;
         return Ok(ChatResolution {
             alias: Some(alias),
             via: Via::RealtimeName,
@@ -124,13 +145,24 @@ pub fn is_chat_alias(snap: &Snapshot, name: &str) -> bool {
 
 /// A setting that names an alias must name a chat alias — and when it does
 /// not, the refusal names the *setting*, because that is what the owner has
-/// to fix, not the name the client sent.
-fn check_setting(snap: &Snapshot, setting: &str, alias: &str) -> Result<(), GatewayError> {
+/// to fix, not the name the client sent. The name the setting holds only
+/// when the key may use it ([`crate::policy::in_scope`]).
+fn check_setting(
+    snap: &Snapshot,
+    key: Option<&str>,
+    setting: &str,
+    alias: &str,
+) -> Result<(), GatewayError> {
     if is_chat_alias(snap, alias) {
         return Ok(());
     }
+    let named = if crate::policy::in_scope(snap, key, alias) {
+        alias
+    } else {
+        super::policy::OUTSIDE_SCOPE
+    };
     Err(GatewayError::UnknownAlias(format!(
-        "{alias} (named by the setting {setting}, and not a chat alias this gateway serves)"
+        "{named} (named by the setting {setting}, and not a chat alias this gateway serves)"
     )))
 }
 

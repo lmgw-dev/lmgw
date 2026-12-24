@@ -36,6 +36,7 @@ mod tests {
         min: None,
         max: None,
         digits: 0,
+        money: false,
     };
 
     #[test]

@@ -4,23 +4,33 @@
 //! lmgw exits.
 //!
 //! Threads, messages and attachments all take their ids from one counter
-//! going down from −1, so an id's sign says where it lives and every
+//! going down, so an id's sign says where it lives and every
 //! `/chat/api/threads/{id}/…` and `/chat/api/attachments/{id}` route
 //! dispatches on it ([`super::chat_repo::ChatRepo::of`]). One counter per
 //! gateway rather than a `static`, for the reason [`AppState`]'s other
 //! in-memory desks give: two gateways in one test process must not see each
 //! other's threads.
 //!
+//! The counter starts at minus the gateway's start time in microseconds
+//! ([`Inner::starting_at`]), never at −1: a page or a device that still
+//! holds the id of a temporary chat from before a restart must never reach
+//! the one the next run hands the same id to (keep it, write into it, throw
+//! it away). Each run's ids lie below every id an earlier run gave out as
+//! long as it gave out fewer than one per microsecond it ran, and they stay
+//! within the 2^53 a JSON number holds exactly.
+//!
 //! The semantics mirror the DB's ([`crate::store`]'s chat functions)
 //! operation for operation, so the handlers cannot tell the two apart:
-//! messages keep the conversation's order (a `Vec`, since the ids run
-//! backwards), a write bumps the thread's `updated_at`, deleting a message
-//! takes its attachments with it, and a draft binds to a message in the order
-//! the send listed it.
+//! messages keep the order they were written in (a `Vec`, since the ids run
+//! backwards) and the tree the store keeps ([`tree`]), a write bumps the
+//! thread's `updated_at`, deleting a message takes what follows it and the
+//! attachments with it, and a draft binds to a message in the order the send
+//! listed it.
 //!
 //! [`AppState`]: crate::state::AppState
 
 mod approvals;
+mod tree;
 mod voice;
 
 use lmgw_api_types::chat_media::SOURCE_UPLOAD;
@@ -30,19 +40,30 @@ use std::sync::{Mutex, MutexGuard};
 use crate::store::{
     self, ChatAttachmentFull, ChatAttachmentMeta, ChatContext, ChatMessageRow, ChatMessageUpdate,
     ChatReply, ChatThread, ContinueSave, DeleteAttachmentOutcome, KeptAttachment, MessageVoice,
-    NewAttachment, SeedWrite, SendMessageOutcome, SetModeOutcome,
+    MessagesDeleted, NewAttachment, SeedWrite, SendMessageOutcome, SetModeOutcome,
 };
 
 /// Every temporary thread of this gateway. `state.chat_temp`.
-#[derive(Default)]
 pub struct TempChats {
     inner: Mutex<Inner>,
 }
 
+impl Default for TempChats {
+    fn default() -> Self {
+        let micros = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        Self {
+            inner: Mutex::new(Inner::starting_at(micros)),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
-    /// The id handed out last; the next one is one below it. `0` before the
-    /// first, so the first id is −1.
+    /// The id handed out last; the next one is one below it. Minus the
+    /// gateway's start time in microseconds before the first (module doc).
     last_id: i64,
     threads: BTreeMap<i64, TempThread>,
     /// Threads being kept right now: out of `threads` while their DB insert
@@ -62,6 +83,15 @@ pub(crate) enum TakeForKeep {
 }
 
 impl Inner {
+    /// The desk of a gateway started `micros` microseconds after the Unix
+    /// epoch: its first id is one below minus that.
+    fn starting_at(micros: i64) -> Self {
+        Self {
+            last_id: -micros.max(0),
+            ..Self::default()
+        }
+    }
+
     fn next_id(&mut self) -> i64 {
         self.last_id -= 1;
         self.last_id
@@ -72,7 +102,8 @@ impl Inner {
 #[derive(Debug, Clone)]
 pub(crate) struct TempThread {
     pub thread: ChatThread,
-    /// In conversation order.
+    /// In the order they were written: the tree's nodes (`tree`), not the
+    /// conversation as it reads ([`TempThread::line`]).
     pub messages: Vec<ChatMessageRow>,
     /// Drafts and sent ones, in upload order.
     pub attachments: Vec<TempAttachment>,
@@ -81,18 +112,6 @@ pub(crate) struct TempThread {
 impl TempThread {
     fn touch(&mut self) {
         self.thread.updated_at = now();
-    }
-
-    fn position(&self, message_id: i64) -> Option<usize> {
-        self.messages.iter().position(|m| m.id == message_id)
-    }
-
-    /// Drop messages `from..`, and their attachments.
-    fn cut(&mut self, from: usize) -> u64 {
-        let gone: Vec<i64> = self.messages.drain(from..).map(|m| m.id).collect();
-        self.attachments
-            .retain(|a| !a.message_id.is_some_and(|m| gone.contains(&m)));
-        gone.len() as u64
     }
 }
 
@@ -225,7 +244,7 @@ impl TempChats {
         let at = now();
         let thread = ChatThread {
             id,
-            title: "New chat".to_string(),
+            title: crate::store::UNTITLED.to_string(),
             model_alias: model_alias.to_string(),
             system_prompt: system_prompt.to_string(),
             kind: kind.to_string(),
@@ -365,8 +384,9 @@ impl TempChats {
         self.lock().threads.remove(&id).is_some()
     }
 
+    /// The conversation as it is followed: the chosen line.
     pub fn messages(&self, thread_id: i64) -> Vec<ChatMessageRow> {
-        self.with_thread(thread_id, |t| t.messages.clone())
+        self.with_thread(thread_id, |t| t.line())
             .unwrap_or_default()
     }
 
@@ -377,8 +397,9 @@ impl TempChats {
         .flatten()
     }
 
+    /// The last message of the chosen line.
     pub fn last_message(&self, thread_id: i64) -> Option<ChatMessageRow> {
-        self.with_thread(thread_id, |t| t.messages.last().cloned())
+        self.with_thread(thread_id, |t| t.line_end_mut().map(|m| m.clone()))
             .flatten()
     }
 
@@ -399,9 +420,12 @@ impl TempChats {
         let mut inner = self.lock();
         let id = inner.next_id();
         let t = inner.threads.get_mut(&thread_id)?;
+        let parent_id = t.line_end();
         t.messages.push(ChatMessageRow {
             id,
             thread_id,
+            parent_id,
+            chosen: true,
             role: role.to_string(),
             content: content.to_string(),
             reasoning: reasoning.to_string(),
@@ -415,14 +439,25 @@ impl TempChats {
         Some(id)
     }
 
-    /// Append a turn's reply; `None` when the thread is gone.
-    pub fn append_reply(&self, thread_id: i64, r: &ChatReply) -> Option<i64> {
+    /// Append a turn's reply where [`ChatReply::under`] puts it; `None`
+    /// when the thread is gone, or the message it answers is (or is not in
+    /// the conversation as it reads now). `by` declines what a regenerate's
+    /// answer sets aside while it waits on approvals.
+    pub fn append_reply_by(
+        &self,
+        thread_id: i64,
+        r: &ChatReply,
+        by: &crate::store::Decider,
+    ) -> Option<i64> {
         let mut inner = self.lock();
         let id = inner.next_id();
         let t = inner.threads.get_mut(&thread_id)?;
+        let parent_id = t.place_reply(r.under, by)?;
         t.messages.push(ChatMessageRow {
             id,
             thread_id,
+            parent_id,
+            chosen: true,
             role: "assistant".to_string(),
             content: r.content.clone(),
             reasoning: r.reasoning.clone(),
@@ -436,6 +471,10 @@ impl TempChats {
             notices: r.notices.clone(),
             voice: r.voice.clone(),
             pending_approvals: r.pending_approvals.clone(),
+            end: r.end,
+            error: r.error.clone(),
+            error_code: r.error_code.clone(),
+            error_facts: r.error_facts.clone(),
             created_at: now(),
             ..Default::default()
         });
@@ -474,6 +513,10 @@ impl TempChats {
             row.images_note = r.images_note.clone();
             row.notices = crate::store::merged_notices(&row.notices, &r.notices);
             row.voice = row.voice.take().map(MessageVoice::continued);
+            row.end = r.end;
+            row.error = r.error.clone();
+            row.error_code = r.error_code.clone();
+            row.error_facts = r.error_facts.clone();
             t.touch();
             ContinueSave::Saved
         })
@@ -514,7 +557,7 @@ impl TempChats {
             row.content = content.to_string();
             row.kb_refs = kb_refs.to_vec();
             row.context = None;
-            t.cut(pos + 1);
+            t.cut_under(id);
             t.touch();
             true
         })
@@ -575,16 +618,21 @@ impl TempChats {
             }
             seen.push(*aid);
         }
-        approvals::decline_on_message(&mut t.messages, by);
+        if let Some(last) = t.line_end_mut() {
+            approvals::decline_on_message(last, by);
+        }
         for (ord, aid) in attachment_ids.iter().enumerate() {
             if let Some(a) = t.attachments.iter_mut().find(|a| a.id == *aid) {
                 a.message_id = Some(id);
                 a.ord = ord as i64;
             }
         }
+        let parent_id = t.line_end();
         t.messages.push(ChatMessageRow {
             id,
             thread_id,
+            parent_id,
+            chosen: true,
             role: "user".to_string(),
             content: content.to_string(),
             kb_refs: kb_refs.to_vec(),
@@ -637,33 +685,23 @@ impl TempChats {
         .unwrap_or(false)
     }
 
-    pub fn delete_message(&self, thread_id: i64, id: i64) -> bool {
+    /// Delete message `id` as a stored thread's delete does: with
+    /// everything under it, or alone (`take`); `None` when it is not in the
+    /// thread.
+    pub fn delete_message(
+        &self,
+        thread_id: i64,
+        id: i64,
+        take: crate::store::chat_tree::delete::Take,
+    ) -> Option<Result<MessagesDeleted, crate::store::chat_tree::delete::Following>> {
         self.with_thread(thread_id, |t| {
-            let Some(pos) = t.position(id) else {
-                return false;
-            };
-            t.messages.remove(pos);
-            t.attachments.retain(|a| a.message_id != Some(id));
-            t.touch();
-            true
-        })
-        .unwrap_or(false)
-    }
-
-    /// Cut back to message `id` (dropping it too when `inclusive`); how many
-    /// messages went — `0` also when `id` is not in the thread.
-    pub fn truncate(&self, thread_id: i64, id: i64, inclusive: bool) -> u64 {
-        self.with_thread(thread_id, |t| {
-            let Some(pos) = t.position(id) else {
-                return 0;
-            };
-            let n = t.cut(if inclusive { pos } else { pos + 1 });
-            if n > 0 {
+            let gone = t.delete(id, take)?;
+            if gone.is_ok() {
                 t.touch();
             }
-            n
+            Some(gone)
         })
-        .unwrap_or(0)
+        .flatten()
     }
 
     /// Store an upload as a draft; `None` when the thread is gone.
@@ -894,24 +932,60 @@ impl TempChats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::chat_tree::delete::Take;
+
+    /// A desk started at `micros`, as a gateway started then has it.
+    fn started_at(micros: i64) -> TempChats {
+        TempChats {
+            inner: Mutex::new(Inner::starting_at(micros)),
+        }
+    }
 
     #[test]
     fn ids_come_from_one_counter_going_down() {
-        let c = TempChats::default();
+        let c = started_at(1_000);
         let t = c.create("m", "chat", "");
-        assert_eq!(t.id, -1);
+        assert_eq!(t.id, -1_001);
         let a = c.insert_attachment(
             t.id,
             &NewAttachment::plain("text", "a.txt", "text/plain", b"x"),
         );
-        assert_eq!(a, Some(-2));
+        assert_eq!(a, Some(-1_002));
         let m = c.append_message(t.id, "user", "hi", "", None, None, None);
-        assert_eq!(m, Some(-3));
-        assert_eq!(c.create("m", "chat", "").id, -4);
+        assert_eq!(m, Some(-1_003));
+        assert_eq!(c.create("m", "chat", "").id, -1_004);
+    }
+
+    /// A restart: the next run's ids lie below every id the run before gave
+    /// out, so a page holding an old id never reaches a new chat with it.
+    #[test]
+    fn a_restart_never_hands_out_an_id_again() {
+        // 2026-11-26 10:00:00 UTC, and the restart 2 s later.
+        let first = started_at(1_795_687_200_000_000);
+        let old: Vec<i64> = (0..1_000)
+            .map(|_| first.create("m", "chat", "").id)
+            .collect();
+        let lowest_old = *old.iter().min().unwrap();
+        let second = started_at(1_795_687_202_000_000);
+        let new = second.create("m", "chat", "").id;
+        assert!(new < lowest_old, "{new} vs {lowest_old}");
+        // The old id is no thread of the new run: keep, write and delete
+        // find nothing.
+        assert!(second.thread(old[0]).is_none());
+        assert!(matches!(
+            second.take_for_keep(old[0]),
+            TakeForKeep::NotFound
+        ));
+        assert!(!second.delete(old[0]));
+        // The ids still read exactly as JSON numbers.
+        assert!(new.unsigned_abs() < 1 << 53);
+        // A gateway started now counts from below its start time.
+        let now = TempChats::default().create("m", "chat", "").id;
+        assert!(now < -1_795_687_200_000_000, "{now}");
     }
 
     #[test]
-    fn truncating_keeps_order_and_drops_attachments_of_what_went() {
+    fn a_delete_takes_what_follows_and_the_attachments_of_what_went() {
         let c = TempChats::default();
         let t = c.create("m", "chat", "").id;
         let a1 = c
@@ -934,14 +1008,23 @@ mod tests {
         };
         c.append_message(t, "assistant", "r2", "", None, None, None);
 
-        assert_eq!(c.truncate(t, r1, false), 2);
+        // A delete takes what follows the message with it.
+        assert_eq!(
+            c.delete_message(t, u2, Take::Following { expect: None })
+                .map(|d| d.unwrap().ids.len()),
+            Some(2)
+        );
         let ids: Vec<i64> = c.messages(t).iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![u1, r1]);
         assert!(c.attachment(a2).is_none(), "u2's file went with it");
         assert!(c.attachment(a1).is_some());
         assert!(c.message(t, u2).is_none());
 
-        assert_eq!(c.truncate(t, u1, true), 2);
+        assert_eq!(
+            c.delete_message(t, u1, Take::Following { expect: Some(1) })
+                .map(|d| d.unwrap().ids.len()),
+            Some(2)
+        );
         assert!(c.messages(t).is_empty());
         assert!(c.attachment(a1).is_none());
     }
@@ -1029,8 +1112,9 @@ mod tests {
             .append_message(t1, "user", "hi", "", None, None, None)
             .unwrap();
         assert!(c.message(t2, m).is_none());
-        assert!(!c.delete_message(t2, m));
-        assert_eq!(c.truncate(t2, m, true), 0);
+        assert!(c
+            .delete_message(t2, m, Take::Following { expect: None })
+            .is_none());
         assert!(c.message(t1, m).is_some());
     }
 
@@ -1056,7 +1140,9 @@ mod tests {
     fn a_spoken_reply_edits_and_continues_as_the_db_does() {
         let c = TempChats::default();
         let t = c.create("m", "chat", "").id;
-        let r = c.append_reply(t, &spoken_reply()).unwrap();
+        let r = c
+            .append_reply_by(t, &spoken_reply(), &crate::store::Decider::gateway())
+            .unwrap();
         let edited = c.message(t, r).unwrap().voice.map(MessageVoice::edited);
         assert!(c.update_message(
             t,
@@ -1073,7 +1159,9 @@ mod tests {
             (None, None, Some("tts"))
         );
 
-        let r = c.append_reply(t, &spoken_reply()).unwrap();
+        let r = c
+            .append_reply_by(t, &spoken_reply(), &crate::store::Decider::gateway())
+            .unwrap();
         let saved = c.continue_reply(
             t,
             r,

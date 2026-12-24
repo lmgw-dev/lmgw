@@ -12,8 +12,9 @@
 //! <blobs>                              raw bytes back to back, each length named in the header
 //! ```
 //!
-//! The blobs are what would be wasteful as JSON: an e-mail's attachments (in
-//! the order of [`Mail::attachments`]), a page's grey pixels ([`Pixels`])
+//! The blobs are what would be wasteful as JSON: an e-mail's or an Outlook
+//! message's attachments (in the order of [`Mail::attachments`]), a page's
+//! grey pixels ([`Pixels`])
 //! and a page's pictures cut out as PNGs ([`Answer::Crops`]). A failure the reader can name travels in the frame
 //! ([`Answer::Failed`]) with exit status 0; anything else (no frame, another
 //! status, a signal) is the reader stopping, which the gateway words itself.
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 /// The frame's version: raised whenever [`Op`]'s command line or [`Answer`]
 /// changes shape. A reader of another version is refused by name (an lmgw
 /// updated under a running gateway), never half understood.
-pub const WIRE_VERSION: u32 = 2;
+pub const WIRE_VERSION: u32 = 3;
 
 /// What every frame of every version starts with.
 const MAGIC_PREFIX: &str = "lmgw-doc-reader/";
@@ -74,6 +75,11 @@ pub enum Op {
     Epub { budget: u64 },
     /// An e-mail message ([`Answer::Mail`]), its attachments as blobs.
     Email,
+    /// An Outlook message (`.msg`, [`Answer::Mail`]), its attachments as
+    /// blobs; `budget` bounds the bytes read out of its streams and the
+    /// blobs together (a compound file can name the same bytes from many
+    /// streams, so the file's size does not bound them).
+    Msg { budget: u64 },
     /// A legacy Excel workbook's cells ([`Answer::Sheets`]).
     Xls,
     /// An image file's pages by their headers, no pixel decoded
@@ -105,6 +111,7 @@ impl Op {
             Self::Html => vec!["html".into()],
             Self::Epub { budget } => vec!["epub".into(), budget.to_string()],
             Self::Email => vec!["email".into()],
+            Self::Msg { budget } => vec!["msg".into(), budget.to_string()],
             Self::Xls => vec!["xls".into()],
             Self::ImageInfo => vec!["image-info".into()],
             Self::ImagePage { max_pixels, ifd } => {
@@ -151,6 +158,7 @@ impl Op {
             ("html", 1) => Self::Html,
             ("epub", 2) => Self::Epub { budget: num(1)? },
             ("email", 1) => Self::Email,
+            ("msg", 2) => Self::Msg { budget: num(1)? },
             ("xls", 1) => Self::Xls,
             ("image-info", 1) => Self::ImageInfo,
             ("image-page", 2) => Self::ImagePage {
@@ -230,7 +238,7 @@ pub struct Attachment {
     pub len: u64,
 }
 
-/// An e-mail message.
+/// An e-mail message ([`Op::Email`]) or an Outlook message ([`Op::Msg`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Mail {
     /// The subject, if it has one.
@@ -388,6 +396,7 @@ mod tests {
             Op::Html,
             Op::Epub { budget: 1 << 30 },
             Op::Email,
+            Op::Msg { budget: 1 << 30 },
             Op::Xls,
             Op::ImageInfo,
             Op::ImagePage {
@@ -435,6 +444,8 @@ mod tests {
             s(&["html", "x"]),
             s(&["epub"]),
             s(&["epub", "-1"]),
+            s(&["msg"]),
+            s(&["msg", "lots"]),
             s(&["image-page", "x"]),
             s(&["crop", "1", "1"]),
             s(&["crop", "1", "1", "1", "1,2,3"]),

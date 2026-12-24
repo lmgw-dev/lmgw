@@ -1,14 +1,16 @@
 [
+ {"fresh_only": "pairs a real device key and turns the device listener on"},
+ {"js": "'Pair a device at the admin-tools level read only, its chip and level on its page in Keys & budgets, Off at once, Full only after its question, then Delete. PAIRS A REAL DEVICE KEY on the instance (the pairing link is minted and shown once) and deletes it again: a fresh instance only (scripts/dev-copy.sh fresh <dir> <addr>), never a copy of production. Run: scripts/ui-drive.py scripts/drive/devices-admin-tools.json --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"},
  {
-  "nav": "/usage/keys"
+  "nav": "/apps"
  },
  {
-  "until": "document.querySelector('.kstatus')",
+  "until": "document.querySelector('.apps-flow')",
   "timeout": 10,
-  "label": "the status page is up"
+  "label": "Apps & devices is up"
  },
  {
-  "js": "[...document.querySelectorAll('.kstatus .prow.action')].find(r => r.textContent.startsWith('Pair a device')).click(); 'pair'"
+  "js": "[...document.querySelectorAll('.apps-flow .prow.action')].find(r => r.textContent.startsWith('Pair a device')).click(); 'pair'"
  },
  {
   "wait": 0.4
@@ -25,10 +27,10 @@
   "click": "dialog[open] input[aria-label='Device name']"
  },
  {
-  "js": "(() => { const i = document.querySelector(\"dialog[open] input[aria-label='Device name']\"); i.value = 'drive-admin-' + Date.now().toString(36); i.dispatchEvent(new Event('input', {bubbles: true})); window.__driveName = i.value; return i.value; })()"
+  "js": "(() => { const i = document.querySelector(\"dialog[open] input[aria-label='Device name']\"); i.value = 'drive-admin-' + Date.now().toString(36); i.dispatchEvent(new Event('input', {bubbles: true})); window.__driveName = i.value; sessionStorage.setItem('drive.deviceName', i.value); return i.value; })()"
  },
  {
-  "js": "[...document.querySelectorAll('dialog[open] .pair-form .prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Admin tools').querySelector('.select > button').click(); 'open level'"
+  "js": "(r => { r.scrollIntoView({block: 'center'}); r.querySelector('.select > button').click(); return 'open level'; })([...document.querySelectorAll('dialog[open] .pair-form .prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Admin tools'))"
  },
  {
   "wait": 0.2
@@ -71,7 +73,7 @@
   "wait": 0.4
  },
  {
-  "expect": "[...document.querySelectorAll('dialog[open] h2, dialog[open] .modal-title')].some(h => h.textContent.includes('End the pairing code?'))",
+  "expect": "[...document.querySelectorAll('dialog[open] h2, dialog[open] .modal-title')].some(h => h.textContent.includes('End pairing code'))",
   "label": "closing the card asks about the pairing code"
  },
  {
@@ -79,6 +81,15 @@
  },
  {
   "wait": 0.4
+ },
+ {
+  "nav": "/usage/keys"
+ },
+ {"js": "window.__driveName = sessionStorage.getItem('drive.deviceName'), window.__driveName"},
+ {
+  "until": "document.querySelector('.mlist .lrow')",
+  "timeout": 10,
+  "label": "Keys & budgets lists the keys, the devices among them"
  },
  {
   "until": "!!([...document.querySelectorAll('.mlist .lrow')].find(r => r.querySelector('.lrow-name')?.textContent === window.__driveName))",
@@ -179,8 +190,9 @@
   "click": "dialog[open] .modal-foot button.danger"
  },
  {
-  "until": "location.pathname === '/usage/keys' && !([...document.querySelectorAll('.mlist .lrow')].find(r => r.querySelector('.lrow-name')?.textContent === window.__driveName))",
+  "until": "/^\\/usage\\/keys(\\/\\d+)?$/.test(location.pathname) && document.querySelector('.kdetail .detail-hero h2')?.textContent !== window.__driveName && !([...document.querySelectorAll('.mlist .lrow')].find(r => r.querySelector('.lrow-name')?.textContent === window.__driveName))",
   "timeout": 10,
   "label": "the drive's device is deleted: no live credential is left behind"
- }
+ },
+ {"expect": "(async () => { const name = sessionStorage.getItem('drive.deviceName'); if (!name) return true; const r = await (await fetch('/api/usage/keys')).json(); let n = 0; for (const k of r.keys || []) if (k.name === name || k.name === 'device:' + name) { await fetch('/api/op/key_delete', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id: k.id})}); n++; } sessionStorage.removeItem('drive.deviceName'); const after = await (await fetch('/api/usage/keys')).json(); return n === 0 && !(after.keys || []).some(k => k.name === name || k.name === 'device:' + name); })()", "label": "put back: no key of this run's device is left (one an earlier step failed to delete is deleted here, and this step FAILs to say so)"}
 ]

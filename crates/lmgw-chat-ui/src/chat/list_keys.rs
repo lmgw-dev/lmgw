@@ -2,8 +2,11 @@
 //! conversations and the folders' heads, as they are listed), Home and End
 //! to the first and the last. The focus moves, nothing opens: Enter opens a
 //! conversation (or folds a folder), as a click does, so walking the list
-//! never switches the open thread or stops a reply.
+//! never switches the open thread or stops a reply. A conversation opened
+//! with Enter takes the keyboard in its composer; a click keeps it in the
+//! list.
 
+use leptos::prelude::request_animation_frame;
 use wasm_bindgen::JsCast;
 
 /// The rows the keys walk, in the list's order.
@@ -43,6 +46,16 @@ pub(crate) fn on_key(ev: &web_sys::KeyboardEvent) {
         return;
     };
     if !target.matches(ROWS).unwrap_or(false) {
+        return;
+    }
+    // The row's own handler has opened it by now (this listener is the
+    // list's, the event bubbles up from the row).
+    if ev.key() == "Enter" && target.matches(".thread-row").unwrap_or(false) {
+        if target.matches(".open").unwrap_or(false) {
+            request_animation_frame(super::focus_composer);
+        } else {
+            super::open::composer_on_open();
+        }
         return;
     }
     let Ok(nodes) = list.query_selector_all(ROWS) else {

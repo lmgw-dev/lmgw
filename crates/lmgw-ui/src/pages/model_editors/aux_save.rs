@@ -36,14 +36,23 @@ pub(super) fn takes_no_pooling(kind: &str) -> bool {
     matches!(kind, "rerank" | "decision")
 }
 
-/// The `aux_model_set` patch for `d`, or what in it cannot be saved.
-pub(super) fn save_body(d: &Draft) -> Result<Value, String> {
-    let ctx: Option<i64> = num_field("context size", &d.ctx_size)?;
+/// An "Unload when idle" that is no whole number of seconds.
+pub(in crate::pages) const IDLE_ERROR: &str =
+    "Unload when idle: a whole number of seconds (0 = never unload)";
+
+/// What "Unload when idle" means, under the field.
+pub(in crate::pages) const IDLE_HINT: &str =
+    "Seconds without a request before the model is unloaded; 0 = never";
+
+/// The `aux_model_set` patch for `d`, or what in it cannot be saved and the
+/// request key of the field it is about.
+pub(super) fn save_body(d: &Draft) -> Result<Value, (&'static str, String)> {
+    let ctx: Option<i64> = num_field("context size", &d.ctx_size).map_err(|m| ("ctx_size", m))?;
     let idle: i64 = d
         .idle_seconds
         .trim()
         .parse()
-        .map_err(|_| "idle seconds must be an integer".to_string())?;
+        .map_err(|_| ("idle_seconds", IDLE_ERROR.to_string()))?;
     let (row_fields, mut clear) = d.fields.body()?;
     if ctx.is_none() {
         clear.push("ctx_size");
@@ -215,13 +224,23 @@ mod tests {
         d.idle_seconds = "soon".into();
         assert_eq!(
             save_body(&d).unwrap_err(),
-            "idle seconds must be an integer"
+            (
+                "idle_seconds",
+                "Unload when idle: a whole number of seconds (0 = never unload)".to_string()
+            )
         );
         let mut d = draft("embed");
         d.ctx_size = "big".into();
-        assert!(save_body(&d).unwrap_err().starts_with("context size"));
+        let (field, msg) = save_body(&d).unwrap_err();
+        assert_eq!(field, "ctx_size");
+        assert!(msg.starts_with("Context size"), "{msg}");
         let mut d = draft("decision");
         d.fields.threads = "0".into();
-        assert!(save_body(&d).unwrap_err().starts_with("threads"));
+        let (field, msg) = save_body(&d).unwrap_err();
+        assert_eq!(field, "threads");
+        assert!(
+            msg.starts_with("Threads: '0' is not a whole number"),
+            "{msg}"
+        );
     }
 }

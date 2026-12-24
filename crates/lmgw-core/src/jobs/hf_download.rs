@@ -194,7 +194,7 @@ async fn request(
         headers.insert(reqwest::header::RANGE, range);
     }
     let token = state.snapshot().settings.hf_token.clone();
-    hf::get_with_commit(&state.proxy_http, &state.http, &token, url, &headers).await
+    hf::get_with_commit(&state.proxy_http, &state.fetch_http, &token, url, &headers).await
 }
 
 /// The sentence a failed resolve answers with (design §2.7): the body is read
@@ -268,7 +268,7 @@ async fn canceled(ctx: &JobCtx, row: &HfModelRow, tmp: &Path) -> Result<JobOutco
     store::set_hf_status(&state.db, row.id, "failed", Some(CANCELED_NOTE))
         .await
         .map_err(|e| e.to_string())?;
-    tracing::info!("hf download canceled: {}/{}", row.repo, row.file);
+    tracing::info!("hf download cancelled: {}/{}", row.repo, row.file);
     Ok(JobOutcome::Canceled)
 }
 
@@ -589,7 +589,7 @@ async fn finish_kept(
         Some(e) => Some(e),
         None => {
             let token = state.snapshot().settings.hf_token.clone();
-            hf::remote_etag(&state.http, &token, &row.repo, revision, &row.file)
+            hf::remote_etag(&state.fetch_http, &token, &row.repo, revision, &row.file)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::info!(

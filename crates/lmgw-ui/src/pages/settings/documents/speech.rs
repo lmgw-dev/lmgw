@@ -114,8 +114,8 @@ pub(super) fn SpeechRow(model: PageReader) -> impl IntoView {
         spawn_local(async move {
             let body = json!({ "documents_asr_alias": picked });
             match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
-                Ok(_) => toasts.ok(done),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for("Saving the speech model", done),
+                Err(e) => toasts.err_for("Saving the speech model", e),
             }
             saving.try_set(false);
             // Drawn again from what is stored now, a refused choice included.

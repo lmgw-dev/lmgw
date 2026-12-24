@@ -43,7 +43,7 @@ pub(super) fn UpscalerSection(
                     reload.update(|n| *n += 1);
                     toasts.ok(r.message);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Adding the upscaler", e),
             }
         });
     };
@@ -58,7 +58,7 @@ pub(super) fn UpscalerSection(
             <h3 class="cat-group-head">"Upscalers"</h3>
             <p class="dim mini-note">
                 "An upscaler makes a picture larger (the Chat's Upscale, the image__upscale tool). "
-                "It is one file in the image models dir's " <span class="mono-sm">{dir}</span>
+                "It is one file in the image models directory's " <span class="mono-sm">{dir}</span>
                 ", which every image model reads, a running one too: the image server looks in "
                 "it again whenever it is asked to upscale, so the next Upscale finds a new file."
             </p>

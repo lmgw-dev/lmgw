@@ -142,7 +142,7 @@ pub(super) const OPS: &[OpDoc] = &[
         tag: TAG,
         summary: "Enable or disable an agent",
         description: Some(
-            "Disable is the kill switch: the agent's token stops authenticating anywhere, and \
+            "Disable is the kill switch: the agent's key stops authenticating anywhere, and \
              a running app container is stopped (`service_stopped` names it; the sentence is \
              in `message`).",
         ),
@@ -264,7 +264,7 @@ pub(super) const OPS: &[OpDoc] = &[
         tag: TAG,
         summary: "Mint a new token for an agent, invalidating the old one",
         description: Some(
-            "Replaces the agent's token in one write. A running service container is holding \
+            "Replaces the agent's key in one write. A running service container is holding \
              the old one, so it is stopped — the next request to the agent's origin starts it \
              again with the new token. What the old token holds open ends at once: its \
              realtime sessions close with 4003, and its /mcp notification streams end.",

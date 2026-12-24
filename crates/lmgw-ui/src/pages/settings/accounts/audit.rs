@@ -206,12 +206,22 @@ pub(in crate::pages::settings) fn AuditPanel(
         <div class="set-about set-audit" id=id hidden=move || hidden.get()>
             <div class="row" style="gap:8px;align-items:center;margin-bottom:6px">
                 <span>"Whose entries"</span>
-                <Select value=who options=options/>
+                <Select value=who options=options label="Whose entries"/>
             </div>
-            <Suspense fallback=|| view! { <span class="dim">"…"</span> }>
+            <Suspense fallback=|| view! { <crate::widgets::Loading what="the audit log"/> }>
                 {move || {
                     list.get().map(|r| match r {
-                        Err(e) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
+                        Err(e) => {
+                        let e = e.to_string();
+                        view! {
+                            <crate::widgets::LoadError
+                                what="the audit log"
+                                error=Signal::stored(Some(e))
+                                retry=Callback::new(move |()| list.refetch())
+                            />
+                        }
+                            .into_any()
+                    }
                         Ok(p) => view! { <Shown p=p cursors=cursors/> }.into_any(),
                     })
                 }}
@@ -228,9 +238,9 @@ fn Shown(p: AuditPage, cursors: RwSignal<Vec<Option<i64>>>) -> impl IntoView {
         view! {
             <div class="notice warn">
                 {format!(
-                    "{} audit write(s) failed since the gateway started; the requests were \
-                     answered, and each failure is an error line in the log.",
-                    p.failed_writes,
+                    "{} failed since the gateway started; the requests were answered, and each \
+                     failure is an error line in the log.",
+                    crate::fmt::count_of(p.failed_writes as usize, "audit writes"),
                 )}
             </div>
         }

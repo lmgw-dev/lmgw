@@ -313,11 +313,11 @@ fn hidden(c: char) -> bool {
 /// dropped, trimmed; or the refusal naming the field.
 fn checked(ask: &TransferCreate) -> Result<String, String> {
     if let Some(why) = wire::app_id_refusal(&ask.app_id) {
-        return Err(format!("app_id: {why}"));
+        return Err(format!("The app id: {why}"));
     }
     if ask.kind.trim().is_empty() || ask.kind.chars().any(hidden) {
         return Err(
-            "kind is the app's own word for what the file is: required, without \
+            "The kind is the app's own word for what the file is: required, without \
                     control or invisible characters"
                 .into(),
         );
@@ -325,21 +325,21 @@ fn checked(ask: &TransferCreate) -> Result<String, String> {
     let f = &ask.filename;
     if f.is_empty() || f == "." || f == ".." || f.contains(['/', '\\']) || f.chars().any(hidden) {
         return Err(format!(
-            "filename '{}' is no file name: required, without '/', '\\', control or invisible \
+            "The file name '{}' is no file name: required, without '/', '\\', control or invisible \
              characters, and not '.' or '..'",
             f.escape_debug()
         ));
     }
     if ask.size == 0 {
         return Err(
-            "size is at least 1 byte: an upload's Content-Range names no empty range".into(),
+            "The size is at least 1 byte: an upload's Content-Range names no empty range".into(),
         );
     }
     if i64::try_from(ask.size).is_err() {
-        return Err(format!("size {} is past 2^63 - 1 bytes", ask.size));
+        return Err(format!("The size {} is past 2^63 - 1 bytes", ask.size));
     }
     if !wire::is_sha256_hex(&ask.sha256) {
-        return Err("sha256 is the file's SHA-256 as 64 lowercase hex digits".into());
+        return Err("The checksum is the file's SHA-256 as 64 lowercase hex digits".into());
     }
     Ok(ask
         .title
@@ -472,7 +472,7 @@ async fn list(
         (Party::Owner, None) => Listed::All,
         (Party::Owner, Some(role)) => {
             return bad_request(format!(
-                "role={} is a device's: the owner is no party to a transfer, and lists every \
+                "The role {} is a device's: the owner is no party to a transfer, and lists every \
                  one without it",
                 role.as_str()
             ));

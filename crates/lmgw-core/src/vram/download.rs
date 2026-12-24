@@ -184,6 +184,9 @@ impl VramScheduler {
             }
             Presence::Missing => {}
         }
+        if !state.auto_pull() {
+            return Err(could_not_start(state, target, image, PullFailed::Off));
+        }
         let id = self.next_id();
         let first = WaitPhase::Downloading {
             image: image.to_string(),

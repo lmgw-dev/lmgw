@@ -54,8 +54,8 @@ pub(crate) fn over_body_limit(bytes: usize, max_body_mb: u32) -> Option<String> 
     let max = u64::from(max_body_mb) * 1024 * 1024;
     (max_body_mb > 0 && bytes as u64 > max).then(|| {
         format!(
-            "{} recorded, over max_body_mb = {max_body_mb} MiB (Settings → Network & \
-             access → Max request body): nothing was sent",
+            "Recording too large: {} recorded, the limit is {max_body_mb} MiB (Settings → \
+             Network & access → Max request body). Nothing was sent.",
             lmgw_api_types::units::fmt_bytes(bytes as u64)
         )
     })
@@ -175,8 +175,8 @@ mod tests {
         assert_eq!(
             over_body_limit(41 * 1024 * 1024, 32).as_deref(),
             Some(
-                "41.0 MiB recorded, over max_body_mb = 32 MiB (Settings → Network & access → Max \
-                 request body): nothing was sent"
+                "Recording too large: 41.0 MiB recorded, the limit is 32 MiB (Settings → Network & \
+                 access → Max request body). Nothing was sent."
             )
         );
     }

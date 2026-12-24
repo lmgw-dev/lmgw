@@ -1,17 +1,19 @@
-//! The results column: the round in flight, then every kept round, newest
-//! first — each with what it asked, who answered it (a fallback named as
-//! one), and its candidates, which play inline. Save puts a candidate into
-//! the voice library under a name; a taken name warns and asks before it
-//! replaces anything.
+//! The results column: the round in flight, the last round that failed,
+//! then every kept round, newest first — each with what it asked, who
+//! answered it (a fallback named as one), and its candidates, which play
+//! inline. Save puts a candidate into the voice library under a name; a
+//! taken name warns and asks before it replaces anything.
 
 use leptos::prelude::*;
 use lmgw_api_types::voice_lab::{
     VoiceCandidate, VoiceRound, VoiceRounds, VoiceSampleSaveArgs, VoiceSampleSaved,
 };
 
+use super::super::lab_frame::Asking;
 use super::page::{enc, Lab};
 use crate::api;
-use crate::widgets::{AudioPlayer, ConfirmButton};
+use crate::widgets::Busy;
+use crate::widgets::{AudioPlayer, ConfirmDelete, LoadError};
 
 /// The one save being written at a time, and the session's saves.
 #[derive(Clone, Copy)]
@@ -72,7 +74,47 @@ fn when(rfc3339: &str) -> String {
 
 #[component]
 pub(super) fn RoundsList(lab: Lab) -> impl IntoView {
+    // The round a card's Discard asks about (its id and its model), and
+    // that dialog's delete.
+    let discard_of = RwSignal::new(None::<(String, String)>);
+    let discarding = Asking::new();
+    let discard = Callback::new(move |()| {
+        let Some((id, _)) = discard_of.get_untracked() else {
+            return;
+        };
+        if !discarding.start() {
+            return;
+        }
+        lab.scope.spawn(async move {
+            let url = format!("/voice-lab/api/rounds/{}/delete", enc(&id));
+            match api::post::<VoiceRounds, _>(url, &()).await {
+                Ok(r) => {
+                    lab.set_rounds(r);
+                    discarding.done("Discarding the round", Ok(()));
+                    lab.toasts.ok_for("Discarding the round", "Round discarded");
+                }
+                Err(e) => discarding.done("Discarding the round", Err(e.to_string())),
+            }
+        });
+    });
     view! {
+        <ConfirmDelete
+            open=discarding.open
+            kind="round"
+            verb="Discard"
+            name=Signal::derive(move || discard_of.get().map(|(_, m)| m).unwrap_or_default())
+            consequence=Signal::derive(|| {
+                "Its candidates' audio is deleted. Saved samples stay in the library.".to_string()
+            })
+            busy=discarding.busy
+            error=discarding.error
+            on_confirm=discard
+        />
+        <LoadError
+            what="the rounds"
+            error=Signal::derive(move || Lab::failure(lab.rounds_read))
+            retry=Callback::new(move |()| lab.load_rounds())
+        />
         {move || {
             lab.pending.get().map(|p| {
                 view! {
@@ -96,43 +138,72 @@ pub(super) fn RoundsList(lab: Lab) -> impl IntoView {
                 }
             })
         }}
+        {move || {
+            lab.failed.get().map(|f| {
+                view! {
+                    <div class="card result-card failed">
+                        <div class="run-head">
+                            <span class="run-model mono-sm" title=f.alias.clone()>{f.alias.clone()}</span>
+                            <span class="spacer"></span>
+                            <span class="chip err">"failed"</span>
+                        </div>
+                        <div class="notice err" role="alert">{f.message}</div>
+                    </div>
+                }
+            })
+        }}
         <For each=move || lab.rounds.get() key=|r| (r.id.clone(), r.candidates.len()) let:r>
-            <RoundCard lab=lab round=r/>
+            <RoundCard
+                lab=lab
+                round=r
+                ask=Callback::new(move |of: (String, String)| {
+                    discard_of.set(Some(of));
+                    discarding.open.set(true);
+                })
+            />
         </For>
+    }
+}
+
+/// Why a fallback answered, after its name.
+fn why_fallback(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("hold") => " — the GPU hold's fallback",
+        Some("external_vram") => " — the card was taken by another program",
+        Some("benchmark") => " — a benchmark holds the card",
+        Some("gpu_setup") => " — the graphics card isn't ready for local models",
+        Some("engine_download") => " — the model's engine could not be downloaded",
+        Some("unreachable") => " — its fallback: the cloud upstream could not be reached",
+        Some("quota") => " — its fallback: the provider's quota is used up",
+        Some(_) | None => " — its configured fallback",
     }
 }
 
 /// Who answered, when it was not the model asked.
 fn answered_line(r: &VoiceRound) -> Option<String> {
     (r.answered_by != r.alias).then(|| {
-        let why = match r.fallback_reason.as_deref() {
-            Some("hold") => " — the GPU hold's fallback",
-            Some("external_vram") => " — the card was taken by another program",
-            Some("benchmark") => " — a benchmark holds the card",
-            Some("gpu_setup") => " — the graphics card isn't ready for local models",
-            Some("engine_download") => " — the model's engine could not be downloaded",
-            Some(_) | None => " — its configured fallback",
-        };
+        let why = why_fallback(r.fallback_reason.as_deref());
         format!("answered by {}{why}", r.answered_by)
     })
 }
 
+/// Who spoke a candidate, when it was not the round's speaker.
+fn spoken_line(c: &VoiceCandidate) -> Option<String> {
+    c.spoken_by.as_ref().map(|b| {
+        let why = why_fallback(b.fallback_reason.as_deref());
+        format!("by {}{why}", b.answered_by)
+    })
+}
+
 #[component]
-fn RoundCard(lab: Lab, round: VoiceRound) -> impl IntoView {
-    let id = round.id.clone();
-    let discard = Callback::new(move |()| {
-        let id = id.clone();
-        lab.scope.spawn(async move {
-            let url = format!("/voice-lab/api/rounds/{}/delete", enc(&id));
-            match api::post::<VoiceRounds, _>(url, &()).await {
-                Ok(r) => lab.set_rounds(r),
-                Err(e) => lab.toasts.err(e.to_string()),
-            }
-        });
-    });
+fn RoundCard(lab: Lab, round: VoiceRound, ask: Callback<(String, String)>) -> impl IntoView {
+    let of = (
+        round.id.clone(),
+        format!("{} · {}", round.alias, when(&round.created_at)),
+    );
     let mut meta: Vec<String> = Vec::new();
     if let Some(d) = &round.description {
-        meta.push(format!("“{d}”"));
+        meta.push(format!("\"{d}\""));
     }
     if let Some(v) = &round.voice {
         meta.push(format!("voice {v}"));
@@ -156,20 +227,21 @@ fn RoundCard(lab: Lab, round: VoiceRound) -> impl IntoView {
             <div class="run-head">
                 <span class="run-model mono-sm" title=model>{round.alias.clone()}</span>
                 {answered_line(&round).map(|a| view! {
-                    <span class="chip info" title="a configured fallback answered this round">
+                    <span class="chip info" title="A configured fallback answered this round">
                         <i class="dot"></i>
                         {a}
                     </span>
                 })}
                 <span class="spacer"></span>
                 <span class="mono-sm dim" title=round.created_at.clone()>{when(&round.created_at)}</span>
-                <ConfirmButton
-                    label="Discard"
-                    confirm="Discard this round? Saved samples stay."
+                <button
+                    type="button"
                     class="btn ghost sm"
                     title="Delete this round and its candidates' audio"
-                    on_confirm=discard
-                />
+                    on:click=move |_| ask.run(of.clone())
+                >
+                    "Discard…"
+                </button>
             </div>
             <div class="dim mini-note vl-meta">{meta.join(" · ")}</div>
             {round.licence.as_ref().and_then(|l| l.label().map(|x| x.to_string())).map(|l| view! {
@@ -177,13 +249,13 @@ fn RoundCard(lab: Lab, round: VoiceRound) -> impl IntoView {
             })}
             {round.language_note.clone().map(|n| view! { <div class="mini-note vl-warn">{n}</div> })}
             {round.shaping.clone().map(|s| view! {
-                <div class="dim mini-note mono-sm" title="x-lmgw-speech: what lmgw changed in the request for this model">
+                <div class="dim mini-note mono-sm" title="The x-lmgw-speech header: what lmgw changed in the request for this model">
                     {format!("shaped: {s}")}
                 </div>
             })}
             {round.sent_text.clone().map(|t| view! {
                 <div class="dim mini-note vl-meta" title="lmgw's speech shaping changed the text for this model: this is what the candidates say, and the transcript a saved sample gets">
-                    {format!("sent as: “{t}”")}
+                    {format!("sent as: \"{t}\"")}
                 </div>
             })}
             {round.stopped.clone().map(|s| view! {
@@ -237,7 +309,8 @@ fn Candidate(lab: Lab, round: VoiceRound, c: VoiceCandidate) -> impl IntoView {
                     });
                     s.open.set(None);
                     s.taken.set(None);
-                    lab.toasts.ok(saved.message.clone());
+                    lab.toasts
+                        .ok_for("Saving the sample", saved.message.clone());
                     lab.load_samples();
                     lab.clone.sample.set(saved.voice);
                 }
@@ -251,7 +324,7 @@ fn Candidate(lab: Lab, round: VoiceRound, c: VoiceCandidate) -> impl IntoView {
         <div class="vl-cand">
             <div class="vl-cand-head">
                 <b>{format!("#{}", c.index)}</b>
-                {c.seed.map(|seed| view! { <span class="mono-sm dim" title="the seed it was sent">{format!("seed {seed}")}</span> })}
+                {c.seed.map(|seed| view! { <span class="mono-sm dim" title="The seed it was sent">{format!("seed {seed}")}</span> })}
                 <span class="mono-sm dim">{secs(c.duration_ms)}</span>
                 {looks_short(&c, &round).then(|| view! {
                     <span
@@ -261,12 +334,20 @@ fn Candidate(lab: Lab, round: VoiceRound, c: VoiceCandidate) -> impl IntoView {
                         "shorter"
                     </span>
                 })}
+                {spoken_line(&c).map(|s| view! {
+                    <span
+                        class="chip info"
+                        title="The round's model handed the rest of the round to its fallback before this candidate"
+                    >
+                        {s}
+                    </span>
+                })}
             </div>
             <AudioPlayer src=Some(c.url.clone()) preload="none"/>
             <div class="vl-cand-foot">
                 {move || match saved_as() {
                     Some(n) => view! {
-                        <span class="chip ok" title="saved to the voice library this session">
+                        <span class="chip ok" title="Saved to the voice library this session">
                             {format!("saved as {n}")}
                         </span>
                     }
@@ -291,8 +372,10 @@ fn Candidate(lab: Lab, round: VoiceRound, c: VoiceCandidate) -> impl IntoView {
                     />
                     <button
                         class="btn primary sm"
-                        disabled=move || s.busy.get() || s.name.get().trim().is_empty() || s.taken.get().is_some()
-                        on:click=move |_| submit.run(false)
+                        disabled=move || s.name.get().trim().is_empty() || s.taken.get().is_some()
+                        aria-disabled=Busy::new(s.busy).aria_disabled()
+                        aria-busy=Busy::new(s.busy).aria_busy()
+                        on:click=Busy::new(s.busy).press(move |_| submit.run(false))
                     >
                         "Save"
                     </button>
@@ -305,8 +388,9 @@ fn Candidate(lab: Lab, round: VoiceRound, c: VoiceCandidate) -> impl IntoView {
                             <div class="row" style="margin-top:6px">
                                 <button
                                     class="btn danger sm"
-                                    disabled=move || s.busy.get()
-                                    on:click=move |_| submit.run(true)
+                                    aria-disabled=Busy::new(s.busy).aria_disabled()
+                                    aria-busy=Busy::new(s.busy).aria_busy()
+                                    on:click=Busy::new(s.busy).press(move |_| submit.run(true))
                                 >
                                     "Replace it"
                                 </button>
@@ -365,6 +449,19 @@ mod tests {
             ..VoiceRound::default()
         };
         assert_eq!(answered_line(&own), None);
+        let handed = VoiceCandidate {
+            spoken_by: Some(lmgw_api_types::voice_lab::VoiceSpeaker {
+                answered_by: "f".into(),
+                fallback_reason: Some("quota".into()),
+                ..Default::default()
+            }),
+            ..VoiceCandidate::default()
+        };
+        assert_eq!(
+            spoken_line(&handed).as_deref(),
+            Some("by f — its fallback: the provider's quota is used up")
+        );
+        assert_eq!(spoken_line(&VoiceCandidate::default()), None);
         let cand = |ms| VoiceCandidate {
             duration_ms: Some(ms),
             ..VoiceCandidate::default()

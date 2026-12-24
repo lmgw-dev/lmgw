@@ -32,7 +32,7 @@ pub struct ChatVoicePatch {
 pub fn validate_chat_voice_language(v: &str) -> Result<String, String> {
     lmgw_api_types::chat_voice::language_hint(v).ok_or_else(|| {
         format!(
-            "chat_voice_language '{v}' is not an ISO 639-1 code (two letters, such as de or en); \
+            "The voice language '{v}' is not an ISO 639-1 code (two letters, such as de or en); \
              empty is none"
         )
     })
@@ -43,8 +43,8 @@ pub fn validate_chat_voice_language(v: &str) -> Result<String, String> {
 pub fn validate_chat_voice_reply_language(v: &str) -> Result<String, String> {
     lmgw_api_types::chat_voice::language_hint(v).ok_or_else(|| {
         format!(
-            "chat_voice_reply_language '{v}' is not an ISO 639-1 code (two letters, such as de \
-             or en); empty follows chat_voice_language"
+            "The reply language '{v}' is not an ISO 639-1 code (two letters, such as de or en); \
+             empty follows the voice language"
         )
     })
 }
@@ -55,7 +55,7 @@ pub fn validate_chat_turn_detection(v: &str) -> Result<String, String> {
         .map(|t| t.as_str().to_string())
         .ok_or_else(|| {
             format!(
-                "chat_turn_detection '{v}' is not one of {}",
+                "The turn detection '{v}' is not one of {}",
                 TurnDetection::NAMES.join(", ")
             )
         })
@@ -67,7 +67,7 @@ pub fn validate_chat_voice_audio_input(v: &str) -> Result<String, String> {
         .map(|m| m.as_str().to_string())
         .ok_or_else(|| {
             format!(
-                "chat_voice_audio_input '{v}' is not one of {}",
+                "The audio input mode '{v}' is not one of {}",
                 AudioInputMode::NAMES.join(", ")
             )
         })
@@ -149,14 +149,15 @@ pub async fn apply_chat_voice(
     state: &SharedState,
     s: &mut Settings,
     p: ChatVoicePatch,
-) -> Result<Vec<&'static str>, String> {
+) -> Result<Vec<&'static str>, crate::principal::Refusal> {
+    use crate::principal::Refusal;
     let mut changed = Vec::new();
     if let Some(v) = p.chat_tts_alias {
         let v = v.trim();
         if !v.is_empty() {
             super::validate_tts_alias(state, v)
                 .await
-                .map_err(|e| format!("chat_tts_alias: {e}"))?;
+                .map_err(|e| Refusal::invalid("chat_tts_alias", e))?;
         }
         s.chat_tts_alias = v.to_string();
         changed.push("chat_tts_alias");
@@ -171,11 +172,13 @@ pub async fn apply_chat_voice(
         changed.push("chat_speech_style");
     }
     if let Some(v) = p.chat_voice_language {
-        s.chat_voice_language = validate_chat_voice_language(&v)?;
+        s.chat_voice_language = validate_chat_voice_language(&v)
+            .map_err(|m| Refusal::invalid("chat_voice_language", m))?;
         changed.push("chat_voice_language");
     }
     if let Some(v) = p.chat_voice_reply_language {
-        s.chat_voice_reply_language = validate_chat_voice_reply_language(&v)?;
+        s.chat_voice_reply_language = validate_chat_voice_reply_language(&v)
+            .map_err(|m| Refusal::invalid("chat_voice_reply_language", m))?;
         changed.push("chat_voice_reply_language");
     }
     if let Some(v) = p.chat_read_aloud {
@@ -183,11 +186,13 @@ pub async fn apply_chat_voice(
         changed.push("chat_read_aloud");
     }
     if let Some(v) = p.chat_turn_detection {
-        s.chat_turn_detection = validate_chat_turn_detection(&v)?;
+        s.chat_turn_detection = validate_chat_turn_detection(&v)
+            .map_err(|m| Refusal::invalid("chat_turn_detection", m))?;
         changed.push("chat_turn_detection");
     }
     if let Some(v) = p.chat_voice_audio_input {
-        s.chat_voice_audio_input = validate_chat_voice_audio_input(&v)?;
+        s.chat_voice_audio_input = validate_chat_voice_audio_input(&v)
+            .map_err(|m| Refusal::invalid("chat_voice_audio_input", m))?;
         changed.push("chat_voice_audio_input");
     }
     Ok(changed)
@@ -208,7 +213,7 @@ mod tests {
         assert_eq!(validate_chat_voice_reply_language("").unwrap(), "");
         for bad in ["eng", "english", "auto", "en-GB"] {
             let e = validate_chat_voice_reply_language(bad).unwrap_err();
-            assert!(e.starts_with("chat_voice_reply_language"), "{e}");
+            assert!(e.starts_with("The reply language"), "{e}");
         }
         assert_eq!(
             validate_chat_turn_detection(" Push_To_Talk ").unwrap(),

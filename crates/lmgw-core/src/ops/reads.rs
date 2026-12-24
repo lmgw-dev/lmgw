@@ -191,7 +191,7 @@ pub async fn models(
     let kind = kind.unwrap_or("all");
     if !matches!(kind, "all" | "alias" | "local" | "aux" | "audio" | "image") {
         return Err(format!(
-            "unknown kind '{kind}' (expected all, alias, local, aux, audio or image)"
+            "Unknown kind '{kind}' (expected all, alias, local, aux, audio or image)"
         ));
     }
     let needle = search.map(|s| s.to_lowercase());
@@ -504,6 +504,7 @@ pub async fn mcp_servers(state: &SharedState) -> Result<dto::McpServersResponse,
                     ),
                     _ => live.and_then(|v| v.detail.clone()),
                 },
+                status_last_seen: live.and_then(|v| v.last_seen.clone()),
             }
         })
         .collect();
@@ -563,7 +564,7 @@ pub async fn tool_set(
 ) -> Result<dto::MessageAck, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("pass the fully-qualified tool name".into());
+        return Err("Pass the fully-qualified tool name".into());
     }
     if enabled {
         // The write, the reload and the nudge are a task of their own
@@ -603,7 +604,7 @@ pub async fn tool_set(
         .iter()
         .find(|t| t.name == name && !t.stale)
         .map(|t| t.source_label.clone())
-        .ok_or_else(|| format!("no tool named '{name}' is offered by this gateway right now"))?;
+        .ok_or_else(|| format!("No tool named '{name}' is offered by this gateway right now"))?;
     // The write, the reload and the nudge are a task of their own (*changed
     // 2026-10-24*, see [`crate::detached::detached`]): a dropped request
     // would leave the snapshot offering a tool the store has switched off.
@@ -792,6 +793,7 @@ pub async fn settings(state: &SharedState) -> Result<self_admin::SettingsRead, S
         chat_turn_detection: s.chat_turn_detection.clone(),
         chat_voice_audio_input: s.chat_voice_audio_input.clone(),
         chat_kb_budget_tokens: s.chat_kb_budget_tokens,
+        chat_titles_from_cloud: s.chat_titles_from_cloud,
         // The media tools' default models (chat-media-tools design §3.8),
         // in the shape `lmgw__settings_set chat_media_defaults` takes back.
         chat_media_defaults: s.chat_media_defaults.clone(),

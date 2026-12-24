@@ -1,0 +1,131 @@
+[
+ {"js": "'The kit\\'s load states: on Usage \\u2192 Keys a Retry that fails again keeps the focus on Retry and one that loads hands it to the loaded list; on the components sampler the sign-in mounts the page anew when nothing was typed and keeps the page and its note when something was. Every failure is made up in the page by states-fake.js; it changes nothing. Steps from the /dev/components nav on need a debug build (a release bundle answers it as not found). Any dev instance or dev copy. --var TOKEN is that instance\\'s owner token, typed into the sign-in (the contents of <dir>.token). Sizes 1152x768 and 800x600. Chrome only: webkit-check.py has no trusted key steps, --init-script or --var yet. Run: scripts/ui-drive.py scripts/drive/kit-states.json --dsf 1.25 --size 1152x768 --token-file <dir>.token --base http://<addr> --init-script scripts/drive/states-fake.js --var TOKEN=$(cat <dir>.token)'"},
+ {
+  "nav": "/usage/prices"
+ },
+ {
+  "js": "window.__sf({rules:[{m:'/api/usage/keys', a:'500'}]}), true"
+ },
+ {
+  "nav": "/usage/keys"
+ },
+ {
+  "until": "document.querySelector('.load-error.mlist-notice .btn')",
+  "timeout": 10
+ },
+ {
+  "focus": ".load-error.mlist-notice .btn"
+ },
+ {
+  "click": ".load-error.mlist-notice .btn"
+ },
+ {
+  "wait": 1.2
+ },
+ {
+  "js": "'after a failed Retry: ' + document.activeElement.tagName + '.' + document.activeElement.className + ' in notice: ' + !!document.activeElement.closest('.load-error')"
+ },
+ {
+  "expect": "document.activeElement && document.activeElement.closest('.load-error') && document.activeElement.textContent.trim() === 'Retry'",
+  "label": "a Retry that fails again keeps the focus on Retry"
+ },
+ {
+  "js": "window.__sf({}), true"
+ },
+ {
+  "click": ".load-error.mlist-notice .btn"
+ },
+ {
+  "until": "!document.querySelector('.load-error.mlist-notice')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "'after a good Retry: ' + document.activeElement.tagName + '.' + document.activeElement.className"
+ },
+ {
+  "expect": "document.activeElement && document.activeElement !== document.body && document.querySelector('.mlist-pane').contains(document.activeElement)",
+  "label": "a Retry that loads hands the focus to the loaded list, not BODY"
+ },
+ {
+  "nav": "/dev/components"
+ },
+ {
+  "until": "document.querySelector('#cs-held-input')",
+  "timeout": 10
+ },
+ {
+  "js": "document.querySelector('#cs-held-input').scrollIntoView({block: 'center'}); document.querySelector('#cs-held-input').dataset.mark = 'before'; true"
+ },
+ {
+  "js": "fetch('/api/session', {method: 'DELETE'}).then(r => r.status)"
+ },
+ {
+  "click": "#cs-held-read"
+ },
+ {
+  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Sign in again'))",
+  "timeout": 10
+ },
+ {
+  "focus": "dialog[open] input"
+ },
+ {
+  "type": "@TOKEN@"
+ },
+ {
+  "click": "dialog[open] .btn.primary"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 10
+ },
+ {
+  "wait": 1.0
+ },
+ {
+  "expect": "document.querySelector('#cs-held-input') && !document.querySelector('#cs-held-input').dataset.mark",
+  "label": "nothing typed: the sign-in mounts the page anew"
+ },
+ {
+  "js": "document.querySelector('#cs-held-input').scrollIntoView({block: 'center'}); document.querySelector('#cs-held-input').dataset.mark = 'before'; true"
+ },
+ {
+  "focus": "#cs-held-input"
+ },
+ {
+  "type": "kept note"
+ },
+ {
+  "js": "fetch('/api/session', {method: 'DELETE'}).then(r => r.status)"
+ },
+ {
+  "click": "#cs-held-read"
+ },
+ {
+  "until": "[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Sign in again'))",
+  "timeout": 10
+ },
+ {
+  "focus": "dialog[open] input"
+ },
+ {
+  "type": "@TOKEN@"
+ },
+ {
+  "click": "dialog[open] .btn.primary"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 10
+ },
+ {
+  "wait": 1.0
+ },
+ {
+  "expect": "document.querySelector('#cs-held-input').value === 'kept note' && document.querySelector('#cs-held-input').dataset.mark === 'before'",
+  "label": "typed input: the sign-in keeps the page and the note"
+ }
+]

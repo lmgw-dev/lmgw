@@ -34,7 +34,7 @@ fn db(e: GatewayError) -> String {
 /// `bench_plan`: what a start would do, and whether it can.
 pub async fn bench_plan(state: &SharedState, args: BenchArgs) -> Result<BenchPlan, String> {
     if args.model_id.trim().is_empty() {
-        return Err("model_id is required: a local chat model's id".into());
+        return Err("A model id is needed: a local chat model's id".into());
     }
     Ok(plan::plan(state, &args).await)
 }
@@ -47,7 +47,7 @@ pub async fn bench_start(
     args: BenchArgs,
 ) -> Result<BenchStarted, crate::principal::Refusal> {
     if args.model_id.trim().is_empty() {
-        return Err("model_id is required: a local chat model's id".into());
+        return Err("A model id is needed: a local chat model's id".into());
     }
     let snap = state.snapshot();
     if let Some(b) = plan::blocked_now(state, &snap) {
@@ -129,13 +129,13 @@ async fn record_and_spawn(
                 .map_err(db)?;
             let message = if stops.is_empty() {
                 format!(
-                    "benchmark run {run_id} of '{model_id}' started (job {job_id}); nothing \
+                    "Benchmark run {run_id} of '{model_id}' started (job {job_id}); nothing \
                      else was on the GPU. Local models are refused or served by their fallback \
                      until it ends."
                 )
             } else {
                 format!(
-                    "benchmark run {run_id} of '{model_id}' started (job {job_id}); it stops {} \
+                    "Benchmark run {run_id} of '{model_id}' started (job {job_id}); it stops {} \
                      first ({}), waiting for busy ones to finish. Local models are refused or \
                      served by their fallback until it ends.",
                     stops.len(),
@@ -170,7 +170,7 @@ async fn record_and_spawn(
             .await;
             let _ = store::delete_bench_run(&state.db, run_id).await;
             Err(
-                format!("a benchmark run is already going (job {job_id}) — one run at a time")
+                format!("A benchmark run is already going (job {job_id}): one run at a time")
                     .into(),
             )
         }
@@ -241,7 +241,7 @@ pub async fn bench_runs(
 ) -> Result<BenchRunsResponse, String> {
     let threshold = compare::threshold(args.threshold_pct)?;
     if args.limit == Some(0) {
-        return Err("limit must be at least 1 — omit it for every run".into());
+        return Err("The limit must be at least 1: omit it for every run".into());
     }
     let model = args
         .model_id
@@ -293,7 +293,7 @@ pub async fn bench_run(state: &SharedState, args: BenchRunArgs) -> Result<BenchR
     let mut run = store::get_bench_run(&state.db, args.id)
         .await
         .map_err(db)?
-        .ok_or_else(|| format!("no benchmark run {}", args.id))?;
+        .ok_or_else(|| format!("No benchmark run {}", args.id))?;
     if args.timeline == Some(false) {
         run.timeline.samples.clear();
     }
@@ -325,11 +325,11 @@ pub async fn bench_run(state: &SharedState, args: BenchRunArgs) -> Result<BenchR
 /// row finalised `canceled` with what was measured.
 pub async fn bench_cancel(state: &SharedState, args: BenchCancelArgs) -> Result<BenchDone, String> {
     let Some(cur) = state.bench.current() else {
-        return Err("no benchmark run is going".into());
+        return Err("No benchmark run is going".into());
     };
     if let Some(id) = args.run_id.filter(|id| *id != cur.run_id) {
         return Err(format!(
-            "run {id} is not the running one — benchmark run {} is",
+            "Run {id} is not the running one: benchmark run {} is",
             cur.run_id
         ));
     }
@@ -337,7 +337,7 @@ pub async fn bench_cancel(state: &SharedState, args: BenchCancelArgs) -> Result<
     Ok(BenchDone {
         ok: true,
         run_id: cur.run_id,
-        message: format!("benchmark run {}: {message}", cur.run_id),
+        message: format!("Benchmark run {}: {message}", cur.run_id),
     })
 }
 
@@ -349,17 +349,17 @@ pub async fn bench_run_set(
     let model_id = store::bench_run_model_id(&state.db, args.id)
         .await
         .map_err(db)?
-        .ok_or_else(|| format!("no benchmark run {}", args.id))?;
+        .ok_or_else(|| format!("No benchmark run {}", args.id))?;
     if !store::set_bench_run_notes(&state.db, args.id, args.notes.trim())
         .await
         .map_err(db)?
     {
-        return Err(format!("no benchmark run {}", args.id));
+        return Err(format!("No benchmark run {}", args.id));
     }
     Ok(BenchDone {
         ok: true,
         run_id: args.id,
-        message: format!("notes of benchmark run {} of '{model_id}' saved", args.id),
+        message: format!("Notes of benchmark run {} of '{model_id}' saved", args.id),
     })
 }
 
@@ -368,10 +368,10 @@ pub async fn bench_delete(state: &SharedState, args: BenchDeleteArgs) -> Result<
     let run = store::get_bench_run(&state.db, args.id)
         .await
         .map_err(db)?
-        .ok_or_else(|| format!("no benchmark run {}", args.id))?;
+        .ok_or_else(|| format!("No benchmark run {}", args.id))?;
     if run.status == BenchStatus::Running {
         return Err(format!(
-            "benchmark run {} is still going — cancel it first (bench_cancel)",
+            "Benchmark run {} is still going: cancel it first",
             args.id
         ));
     }
@@ -382,7 +382,7 @@ pub async fn bench_delete(state: &SharedState, args: BenchDeleteArgs) -> Result<
         ok: true,
         run_id: args.id,
         message: format!(
-            "benchmark run {} of '{}' deleted",
+            "Benchmark run {} of '{}' deleted",
             args.id, run.model.model_id
         ),
     })

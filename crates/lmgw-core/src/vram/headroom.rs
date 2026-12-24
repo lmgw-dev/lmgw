@@ -444,10 +444,14 @@ impl VramScheduler {
     /// (the floor and its margin) once the room is given up and `floor` once
     /// the margin is too (module doc): what it went ahead without — the
     /// room, where other programs held that much, the margin — and what
-    /// that means. `None` where it kept them.
+    /// that means. `None` where it kept them. `cards`: the cards it starts
+    /// on, whose room `headroom` is; the warning names the one of them
+    /// where other programs held the most beyond what they hold now, not a
+    /// card the start does not touch. Empty: no placement, every card.
     pub(crate) fn growth_let_go(
         &self,
         target: &super::Target,
+        cards: &[DeviceId],
         bytes: u64,
         (headroom, margin, floor): (u64, u64, u64),
         free: u64,
@@ -484,13 +488,14 @@ impl VramScheduler {
         }
         let room = headroom - margin;
         let now = growth::now_hour();
-        // The card where other programs held the most beyond what they hold
-        // now, and when.
+        // The card of the start's where other programs held the most beyond
+        // what they hold now, and when.
         let (most, several) = {
             let record = self.growth.lock().unwrap();
             let counted = record.counted();
             let most = counted
                 .iter()
+                .filter(|c| cards.is_empty() || c.id.as_ref().is_some_and(|id| cards.contains(id)))
                 .filter_map(|c| {
                     let g = record.card(c.id.as_ref()?)?;
                     let (m, hour) = g.most(now)?;
@@ -765,7 +770,7 @@ impl VramScheduler {
                     })
                     .collect();
                 return Err(format!(
-                    "vram.keep_free: no graphics card {id} is listed here or has readings; {}",
+                    "No graphics card {id} is listed here or has readings; {}",
                     match names.is_empty() {
                         true => "no card is known yet".to_string(),
                         false => format!("the cards are {}", names.join(", ")),
@@ -785,12 +790,16 @@ impl VramScheduler {
         &self,
         keep_free: &mut std::collections::BTreeMap<DeviceId, KeepFree>,
         patch: std::collections::BTreeMap<DeviceId, KeepFree>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::principal::Refusal> {
+        use crate::principal::Refusal;
         for (id, k) in &patch {
             if k.mode == KeepFreeMode::Always && k.mb == 0 {
-                return Err(format!(
-                    "vram.keep_free: {id} is set to always keep 0 MiB free; give at least 1 MiB, \
-                     or mode \"nothing\""
+                return Err(Refusal::invalid(
+                    "vram.keep_free",
+                    format!(
+                        "Card {id} is set to always keep 0 MiB free; give at least 1 MiB, or \
+                         mode \"nothing\""
+                    ),
                 ));
             }
         }
@@ -799,7 +808,8 @@ impl VramScheduler {
             .filter(|(id, k)| k.mode != KeepFreeMode::Automatic && keep_free.get(*id) != Some(*k))
             .map(|(id, _)| id)
             .collect();
-        self.known_cards(&declared)?;
+        self.known_cards(&declared)
+            .map_err(|m| Refusal::invalid("vram.keep_free", m))?;
         for (id, k) in patch {
             match k.mode {
                 KeepFreeMode::Automatic => {

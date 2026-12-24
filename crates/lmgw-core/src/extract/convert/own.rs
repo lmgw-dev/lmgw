@@ -13,13 +13,15 @@
 //! - **A file it refuses** is sniffed again by the conversion's sniffer
 //!   and, when the table has a reader for it that needs no model, read by
 //!   the conversion's own handler ([`super::file::convert`], markdown):
-//!   old Word and PowerPoint files through LibreOffice, old Excel files and
-//!   EPUB books through lmgw's reader. Its steps take tool-pool slots as
-//!   lmgw's own caller, as the other Chat and knowledge-base reads do.
+//!   old Word and PowerPoint files through LibreOffice, old Excel files,
+//!   EPUB books and Outlook messages (`.msg`, each attachment read like a
+//!   file of its own, by what needs no model) through lmgw's reader. Its
+//!   steps take tool-pool slots as lmgw's own caller, as the other Chat and
+//!   knowledge-base reads do.
 //! - **What the table cannot read here is refused by name**: a missing tool
 //!   with what to install (the conversion's `tool_missing` words), a
-//!   password-protected Office file, an Outlook message; anything else
-//!   keeps the old refusal and its list of what is accepted.
+//!   password-protected Office file; anything else keeps the old refusal
+//!   and its list of what is accepted.
 //!
 //! Not yet: pictures (a TIFF scan, by text recognition) and videos (their
 //! sound) in Chat and knowledge bases, which the table reads with tools
@@ -46,7 +48,7 @@ use crate::state::SharedState;
 fn taken(format: Format) -> bool {
     matches!(
         format,
-        Format::Doc | Format::Ppt | Format::Xls | Format::Epub | Format::Rtf
+        Format::Doc | Format::Ppt | Format::Xls | Format::Epub | Format::Rtf | Format::Msg
     )
 }
 
@@ -71,7 +73,7 @@ pub async fn accepted(
 ) -> Result<Sniffed, String> {
     let s = match sniff_convert_async(bytes.clone()).await {
         Ok(s) => s,
-        Err(e @ (SniffError::Encrypted | SniffError::OutlookMessage)) => return Err(e.to_string()),
+        Err(e @ SniffError::Encrypted) => return Err(e.to_string()),
         Err(_) => return Err(refused.to_string()),
     };
     let format = Format::of(&s);
@@ -101,9 +103,14 @@ pub async fn accepted(
                     hint = format!(" ({})", h.text);
                 }
             }
+            // An old Office file has a newer format to be saved as; a book
+            // and an Outlook message have none.
+            let newer = match format {
+                Format::Epub | Format::Msg => "",
+                _ => ", or save it as a newer format (.docx, .pptx, .xlsx) and send that",
+            };
             Err(format!(
-                "this {} file is {why}{hint}, or save it as a newer format (.docx, .pptx, \
-                 .xlsx) and send that",
+                "this {} file is {why}{hint}{newer}",
                 format.as_str()
             ))
         }

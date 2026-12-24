@@ -1,0 +1,95 @@
+[
+ {
+  "js": "'A reader who turns the wheel up while a reply streams stays where they scrolled, however little: the wheel lets go of the end as it turns, before the smooth scroll it starts has moved the pane past the 120 px a scroll the page made may leave (WebKitGTK moves it 15 to 30 px a frame, and a line landing in between pulled it back: the wheel could not leave the end of a streaming reply, chat/tail.rs). Then back at the very end it follows again. Neither engine takes a synthetic wheel as a scroll: the drive sends the wheel event and moves the pane itself, 20 px every 30 ms four times, as a smooth scroll does (frames under Broadway come too late to pace it); a real wheel was checked by hand in the app window (scripts/kwin-nested). Run: scripts/webkit-check.py --backend broadway --drive scripts/drive/chat-stream-wheel.json --token <owner token> --base http://<addr>, or scripts/ui-drive.py with the same file, against the mock with a long answer (ECHO=0 STREAM_TOKENS=300 STREAM_DELAY=0.03 scripts/mock-openai.py PORT, or ECHO=1 with a slower STREAM_DELAY) and the fake-echo alias, as scripts/drive/chat-stream-scroll.json. Writes one thread and four messages.'"
+ },
+ {
+  "size": "1100x800"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "js": "(() => { localStorage.removeItem('lmgw.streamWheel.tid'); (async () => { const j = (u, b) => fetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(b)}); const t = await (await j('/chat/api/threads', {model_alias: 'fake-echo', kind: 'chat'})).json(); await (await j(`/chat/api/threads/${t.id}/send`, {content: 'a long answer first'})).text(); localStorage.setItem('lmgw.streamWheel.tid', String(t.id)); })(); return 'seeding a thread with a long answer'; })()"
+ },
+ {
+  "until": "localStorage.getItem('lmgw.streamWheel.tid')",
+  "timeout": 120,
+  "label": "a thread with one long answer"
+ },
+ {
+  "js": "(location.href = '/chat?t=' + localStorage.getItem('lmgw.streamWheel.tid'), 'opening it')"
+ },
+ {
+  "wait": 2
+ },
+ {
+  "until": "!!document.getElementById('chat-scroll') && document.querySelectorAll('.chat-col .msg-assistant').length === 1",
+  "timeout": 20,
+  "label": "the thread is open"
+ },
+ {
+  "js": "(() => { const ta = document.querySelector('.composer-input'); ta.value = 'line 0 of a long question the echo mock reads back word by word; line 1 of a long question the echo mock reads back word by word; line 2 of a long question the echo mock reads back word by word; line 3 of a long question the echo mock reads back word by word; line 4 of a long question the echo mock reads back word by word; line 5 of a long question the echo mock reads back word by word; line 6 of a long question the echo mock reads back word by word; line 7 of a long question the echo mock reads back word by word; line 8 of a long question the echo mock reads back word by word; line 9 of a long question the echo mock reads back word by word; line 10 of a long question the echo mock reads back word by word; line 11 of a long question the echo mock reads back word by word; line 12 of a long question the echo mock reads back word by word; line 13 of a long question the echo mock reads back word by word; line 14 of a long question the echo mock reads back word by word; line 15 of a long question the echo mock reads back word by word; line 16 of a long question the echo mock reads back word by word; line 17 of a long question the echo mock reads back word by word; line 18 of a long question the echo mock reads back word by word; line 19 of a long question the echo mock reads back word by word; line 20 of a long question the echo mock reads back word by word; line 21 of a long question the echo mock reads back word by word; line 22 of a long question the echo mock reads back word by word; line 23 of a long question the echo mock reads back word by word; line 24 of a long question the echo mock reads back word by word; line 25 of a long question the echo mock reads back word by word; line 26 of a long question the echo mock reads back word by word; line 27 of a long question the echo mock reads back word by word; line 28 of a long question the echo mock reads back word by word; line 29 of a long question the echo mock reads back word by word; line 30 of a long question the echo mock reads back word by word; line 31 of a long question the echo mock reads back word by word; line 32 of a long question the echo mock reads back word by word; line 33 of a long question the echo mock reads back word by word; line 34 of a long question the echo mock reads back word by word; line 35 of a long question the echo mock reads back word by word; line 36 of a long question the echo mock reads back word by word; line 37 of a long question the echo mock reads back word by word; line 38 of a long question the echo mock reads back word by word; line 39 of a long question the echo mock reads back word by word;'; ta.dispatchEvent(new Event('input', {bubbles: true})); return 'typed'; })()"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "(() => { document.querySelector('.composer-send.primary').click(); return 'sent'; })()"
+ },
+ {
+  "until": "!!document.querySelector('.chat-col .msg-assistant.streaming') && (() => { const p = document.getElementById('chat-scroll'); return p.scrollHeight - p.scrollTop - p.clientHeight; })() <= 1 && document.getElementById('chat-scroll').scrollTop > 100",
+  "timeout": 60,
+  "label": "the reply streams with the pane at its end"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "(() => { const p = document.getElementById('chat-scroll'); p.dispatchEvent(new WheelEvent('wheel', {deltaY: -100, bubbles: true, cancelable: true})); let n = 0; const step = () => { p.scrollTop -= 20; if (++n < 4) setTimeout(step, 30); else window.__wheelTop = p.scrollTop; }; setTimeout(step, 30); return 'the wheel turned up one notch'; })()"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "(() => { window.__t1 = document.getElementById('chat-scroll').scrollTop; return 'top ' + Math.round(window.__t1) + ' after the notch, gap ' + Math.round((() => { const p = document.getElementById('chat-scroll'); return p.scrollHeight - p.scrollTop - p.clientHeight; })()); })()"
+ },
+ {
+  "wait": 2
+ },
+ {
+  "js": "(() => { const p = document.getElementById('chat-scroll'); return 'top ' + Math.round(p.scrollTop) + ' (after the notch ' + Math.round(window.__wheelTop) + '), gap ' + Math.round(p.scrollHeight - p.scrollTop - p.clientHeight) + ', streaming ' + !!document.querySelector('.chat-col .msg-assistant.streaming'); })()"
+ },
+ {
+  "expect": "!!document.querySelector('.chat-col .msg-assistant.streaming') && Math.abs(document.getElementById('chat-scroll').scrollTop - window.__wheelTop) < 2 && (() => { const p = document.getElementById('chat-scroll'); return p.scrollHeight - p.scrollTop - p.clientHeight; })() > 60",
+  "label": "wheeled up 80 px while the reply streams: the pane stays where the reader left it (2.5 s, lines landing)"
+ },
+ {
+  "expect": "!!document.querySelector('.jump-latest')",
+  "label": "the jump to the end shows: nothing follows the reader until they are back"
+ },
+ {
+  "js": "(() => { const p = document.getElementById('chat-scroll'); p.scrollTop = p.scrollHeight; return 'back at the end'; })()"
+ },
+ {
+  "wait": 1.2
+ },
+ {
+  "expect": "!document.querySelector('.chat-col .msg-assistant.streaming') || (() => { const p = document.getElementById('chat-scroll'); return p.scrollHeight - p.scrollTop - p.clientHeight; })() <= 1",
+  "label": "back at the very end: it follows the stream again"
+ },
+ {
+  "until": "document.querySelectorAll('.chat-col .msg-assistant').length === 2 && !document.querySelector('.chat-col .msg-assistant.streaming') && !!document.querySelector('.composer-send[aria-label=\"Send\"]')",
+  "timeout": 120,
+  "label": "the second answer streamed to its end"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "expect": "(() => { const p = document.getElementById('chat-scroll'); return p.scrollHeight - p.scrollTop - p.clientHeight; })() <= 1",
+  "label": "at the end of the transcript once the reply is done"
+ },
+ {
+  "shot": "chat-stream-wheel"
+ }
+]

@@ -15,6 +15,29 @@
 //! The Models page and Settings are built on it; the pane classes keep the
 //! names the Models page gave them (`mlist-pane`, `mdetail-pane`,
 //! `mhandle`), which the drives select by.
+//!
+//! A selection that becomes a new record (the address's last segment is
+//! `new`: `/upstreams/new`, `/models/local/new`) focuses the detail's first
+//! field on the next frame: the first rendered `[data-autofocus]` outside
+//! a popover, else the first `.prow-entry`. A plain row selection leaves
+//! the focus where it is, so the keys keep walking the list.
+//!
+//! After the open record is deleted the next row as the list shows it is
+//! selected and has the focus, the previous one when the deleted row was
+//! the last, the list itself at its root when it was the only one; another
+//! row deleted leaves the selection and the open record's edits alone
+//! ([`after_delete`]; a page asks its list pane, `ListNav::before_delete`
+//! before the delete request and `Deleting::finish` with its answer).
+//!
+//! While the detail shows, the toasts stand over it, above its save pill
+//! (the kit's toast anchor); a narrow window showing the list gives them
+//! their own place back.
+//!
+//! Headings: one `h1` per page, the list pane's title (`ListHead`) or a
+//! [`super::PageFrame`]'s; the detail's header bar ([`DetailHead`]), a
+//! record's hero title and a status page's title are `h2`, and what is
+//! under them the next level down, never a skipped one. The styles key on
+//! the header classes, not on the level.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -22,6 +45,11 @@ use lmgw_ui_kit::element_size::use_element_size;
 use wasm_bindgen::JsCast;
 
 use super::split::{docked_width, drag_width, key_move, max_width, KeyMove, Side};
+
+mod neighbour;
+pub use neighbour::{after_delete, AfterDelete};
+/// The toasts over the shown detail.
+mod toasts;
 
 /// What one split view is: its page class, where its width is kept, and
 /// its bounds.
@@ -39,6 +67,20 @@ pub struct SplitConf {
     pub narrow_below: f64,
     /// The handle's name for assistive technology ("Resize the list").
     pub handle_label: &'static str,
+}
+
+#[allow(dead_code)] // the list pages take these as each moves to its tier
+impl SplitConf {
+    /// `list_width` of a record list, whose rows are short names: Agents,
+    /// Upstreams, MCP servers, Keys, Profiles, Engines, Docs, Knowledge, the
+    /// API reference and Benchmarks.
+    pub const RECORD_LIST: (u32, u32, u32) = (260, 32, 380);
+    /// `list_width` of a list of long names: Models, Traffic and
+    /// Conversations.
+    ///
+    /// Settings' category list is the one narrower list, `(210, 24, 300)`.
+    /// A width the user dragged stays theirs under `lmgw.ui.<width_key>`.
+    pub const LONG_LIST: (u32, u32, u32) = (300, 38, 480);
 }
 
 /// The measured pane, made before the panes are, since both read `narrow`.
@@ -67,12 +109,6 @@ impl SplitState {
         // WebKitGTK delays, as under Broadway, left a narrow window showing
         // both panes until it answered).
         let width_now = RwSignal::new(first_guess());
-        Effect::new(move |_| {
-            let w = observed.get().0;
-            if w > 0.0 && width_now.get_untracked() != w {
-                width_now.set(w);
-            }
-        });
         let measure = move || {
             if let Some(el) = root.get_untracked() {
                 let w = el.get_bounding_client_rect().width();
@@ -81,6 +117,16 @@ impl SplitState {
                 }
             }
         };
+        // An observation says only that the box changed, not how wide it is
+        // now: WebKitGTK can hand one over at a later rendering update, after
+        // a window resize the listener below has already measured (a wide
+        // size arriving after the narrow one kept a narrowed window showing
+        // both panes for a second), so the box is measured when it comes.
+        Effect::new(move |_| {
+            if observed.get().0 > 0.0 {
+                measure();
+            }
+        });
         Effect::new(move |_| {
             if root.get().is_some() {
                 measure();
@@ -227,6 +273,12 @@ pub fn NavSplit(
     } = split;
     let (lw, dmin) = (conf.list_width, conf.detail_min);
     page_keys(save_key, search, search_off);
+    focus_new_records(root);
+    let detail_pane: NodeRef<html::Section> = NodeRef::new();
+    toasts::anchor_detail(
+        detail_pane,
+        Signal::derive(move || !narrow.get() || has_sel.get()),
+    );
     let size = move || width_now.get();
 
     // The list's width: a chosen one, else the automatic share.
@@ -357,9 +409,52 @@ pub fn NavSplit(
         >
             <section class="mlist-pane">{list.run()}</section>
             <Show when=move || { !narrow.get() && size() > 0.0 }>{handle}</Show>
-            <section class="mdetail-pane">{detail.run()}</section>
+            <section class="mdetail-pane" node_ref=detail_pane>{detail.run()}</section>
         </div>
     }
+}
+
+/// A selection that becomes a new record focuses the detail's first field
+/// (module doc), on the next frame, without scrolling it into view.
+fn focus_new_records(root: NodeRef<html::Div>) {
+    let path = leptos_router::hooks::use_location().pathname;
+    let is_new = Memo::new(move |_| path.with(|p| p.trim_end_matches('/').ends_with("/new")));
+    Effect::new(move |was: Option<bool>| {
+        let now = is_new.get();
+        if now && was != Some(true) {
+            // The page can be gone by the next frame (left mid-load).
+            request_animation_frame(move || {
+                if let Some(el) = root
+                    .try_get_untracked()
+                    .flatten()
+                    .and_then(|r| first_field(&r))
+                {
+                    let opts = web_sys::FocusOptions::new();
+                    opts.set_prevent_scroll(true);
+                    let _ = el.focus_with_options(&opts);
+                }
+            });
+        }
+        now
+    });
+}
+
+/// The detail's first field: its first rendered `[data-autofocus]` outside
+/// a popover, else its first `.prow-entry`.
+fn first_field(root: &web_sys::HtmlDivElement) -> Option<web_sys::HtmlElement> {
+    let pick = |sel: &str| -> Option<web_sys::HtmlElement> {
+        let list = root.query_selector_all(sel).ok()?;
+        (0..list.length())
+            .filter_map(|i| list.item(i))
+            .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+            .find(|el| {
+                let r = el.get_bounding_client_rect();
+                el.closest("[popover]").ok().flatten().is_none()
+                    && r.width() > 0.0
+                    && r.height() > 0.0
+            })
+    };
+    pick(".mdetail-pane [data-autofocus]").or_else(|| pick(".mdetail-pane .prow-entry"))
 }
 
 /// Note on `scrolled` whether the scroller under a header has moved: the
@@ -377,7 +472,11 @@ pub fn track_scroll(ev: &web_sys::Event, scrolled: RwSignal<bool>) {
 /// The detail's header bar: in a narrow window the back button and the
 /// title (the list is not beside it), the tabs if the detail has any, the
 /// actions, the menu, and the window buttons at the end. In a wide window a
-/// bar without tabs shows the title once the scroller has moved.
+/// bar without tabs shows the title once the scroller has moved (hidden from
+/// readers until then: the hero is the heading). The title is an `h2`
+/// (module doc) and the record's name in the document title. `more` is the
+/// record's menu, shown once it holds an item and named "More actions for
+/// <title>".
 #[component]
 pub fn DetailHead(
     narrow: Memo<bool>,
@@ -398,6 +497,7 @@ pub fn DetailHead(
     let rail = expect_context::<crate::shell::SidebarState>().rail;
     let back_label = back_label.unwrap_or("Back to the list");
     let has_tabs = tabs.is_some();
+    crate::widgets::use_doc_record(title);
     // The scroller under the bar keeps its position when the detail changes
     // from one record to the next (the view is rebuilt over the same
     // elements), while `scrolled` starts again: read the position once the
@@ -437,7 +537,7 @@ pub fn DetailHead(
                         <Icon ico=Ico::Back/>
                     </button>
                     <div class="head-text">
-                        <h1 title=move || title.get()>{move || title.get()}</h1>
+                        <h2 title=move || title.get()>{move || title.get()}</h2>
                     </div>
                 </Show>
                 // A wide window with no tabs: the name appears once the
@@ -448,8 +548,14 @@ pub fn DetailHead(
                     .then(|| {
                         view! {
                             <Show when=move || !narrow.get()>
-                                <div class="head-text head-title-reveal" class:shown=move || scrolled.get()>
-                                    <h1 title=move || title.get()>{move || title.get()}</h1>
+                                // Hidden from readers while the hero, the
+                                // page's own heading, is on screen.
+                                <div
+                                    class="head-text head-title-reveal"
+                                    class:shown=move || scrolled.get()
+                                    aria-hidden=move || (!scrolled.get()).then_some("true")
+                                >
+                                    <h2 title=move || title.get()>{move || title.get()}</h2>
                                 </div>
                             </Show>
                         }
@@ -457,7 +563,15 @@ pub fn DetailHead(
                 {tabs.as_ref().map(|t| view! { <div class="head-tabs">{t.run()}</div> })}
                 <div class="actions">
                     {actions.as_ref().map(|a| a.run())}
-                    {more.map(|m| view! { <RowMenu items=m icon=Ico::More title="More"/> })}
+                    // Once there is something in it, named for its record
+                    // ("More actions for <title>").
+                    {more.map(|m| {
+                        view! {
+                            <Show when=move || m.with(|m| !m.is_empty())>
+                                <RowMenu items=m icon=Ico::More title="More actions" for_name=title/>
+                            </Show>
+                        }
+                    })}
                 </div>
             </div>
             <WindowButtons end=End::End/>

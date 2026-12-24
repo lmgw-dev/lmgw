@@ -80,6 +80,20 @@ pub(super) async fn config_warnings(
                 .into(),
         );
     }
+    if params.lazy_mode.is_some() && !caps.supports("lazy-mode") {
+        out.push(
+            "lazy_mode renders `--lazy-mode`, which this image's llama-server does not know: \
+             the model will not start with it set; clear it, or update the image"
+                .into(),
+        );
+    }
+    // Its values against the build's own list, where the build has the flag
+    // (where it hasn't, the line above said so once).
+    if let Some(v) = params.lazy_mode.as_deref().filter(|v| !v.is_empty()) {
+        if caps.supports("lazy-mode") {
+            out.extend(caps.validate_pair("lazy-mode", Some(v)));
+        }
+    }
 
     // A flag with a dedicated field must not also come through the escape
     // hatch: the renderer drops the duplicate, so the arg would silently do

@@ -139,6 +139,7 @@ const VT_I64: u32 = 11;
 const VT_F64: u32 = 12;
 
 pub mod embedded;
+mod indexer;
 pub mod licence;
 pub mod params;
 mod split_set;
@@ -411,8 +412,10 @@ impl InputTensors {
     /// With `complete` false (a split file's later parts not read, so an
     /// untied head could sit in one of them) `token_embd.weight`'s count
     /// whatever the head. `None` when a count that matters isn't known: a
-    /// dimension overflowed, or `token_embd.weight` isn't in the parts read
-    /// while it would count; a caller bounds by the file's bytes then.
+    /// dimension overflowed, `token_embd.weight` isn't in the parts read
+    /// while it would count, or the parts read are incomplete and hold no
+    /// `per_layer_token_embd.weight` (a part not read may: Qwen4's sits
+    /// alone in the second part); a caller bounds by the file's bytes then.
     pub fn host_elements(parts: &[&InputTensors], complete: bool) -> Option<u64> {
         let token_embd = parts.iter().find_map(|p| p.token_embd);
         let per_layer = parts.iter().find_map(|p| p.per_layer);
@@ -426,6 +429,8 @@ impl InputTensors {
         };
         let per_layer = match per_layer {
             Some(n) => n?,
+            // Perhaps in a part not read.
+            None if !complete => return None,
             None => 0,
         };
         embd.checked_add(per_layer)
@@ -826,7 +831,7 @@ pub fn ftype_name(id: u32) -> String {
 /// canonical order the design (§2.1) defines: `minimal < low < medium <
 /// high < xhigh < max`. `none` is deliberately absent — it means "off", not
 /// a level.
-const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The identifiers a template's reasoning-effort logic is written against —
 /// Qwen3.8 computes a `resolved_reasoning_effort` from `reasoning_effort`,
@@ -854,7 +859,7 @@ const THINKING_MARKERS: [&str; 6] = [
 /// (design §2.1). `<function=` (Qwen's XML-ish dialect) is checked before the
 /// bare `<tool_call>` wrapper (Hermes-style JSON) since Qwen's own tags
 /// contain `<tool_call>` too; none of the others collide.
-const TOOL_CALL_MARKERS: [(&str, &str); 9] = [
+const TOOL_CALL_MARKERS: [(&str, &str); 10] = [
     ("<function=", "qwen-xml"),
     ("[TOOL_CALLS]", "mistral"),
     ("<|python_tag|>", "llama3"),
@@ -863,6 +868,7 @@ const TOOL_CALL_MARKERS: [(&str, &str); 9] = [
     ("<｜tool▁calls▁begin｜>", "deepseek"),
     ("<|tool_call|>", "granite"),
     ("<|tool_call>call:", "gemma"),
+    ("<|content_invoke_tool_json|>", "inkling"),
     ("<tool_call>", "hermes-json"),
 ];
 
@@ -899,13 +905,17 @@ pub struct TemplateSignals {
     /// sends can reach**, and advertising one would be a lie.
     pub effort_var_names: Vec<String>,
     /// Every quoted literal compared against `reasoning_effort` /
-    /// `resolved_reasoning_effort` / `reasoning_strength`, filtered to
-    /// [`EFFORT_ORDER`] and sorted canonically. Empty when the template
-    /// reads the variable only as a toggle (Cohere North: `== "none"`).
+    /// `resolved_reasoning_effort` / `reasoning_strength`, and every key of
+    /// the template's own table of levels (Inkling 2's `effort_map`),
+    /// filtered to [`EFFORT_ORDER`] and sorted canonically. Empty when the
+    /// template reads the variable only as a toggle (Cohere North:
+    /// `== "none"`).
     pub effort_levels: Vec<String>,
     /// The literal in `reasoning_effort | default('…')`, verbatim (not
     /// filtered against the canonical vocabulary — this is what the
-    /// template itself falls back to, whatever it is spelled).
+    /// template itself falls back to, whatever it is spelled); for a
+    /// template that falls back to a number of its table of levels, that
+    /// level.
     pub effort_default: Option<String>,
     /// The template reads a `preserve_thinking` variable — whether replayed
     /// reasoning from earlier turns is fed back to the model.
@@ -1201,6 +1211,10 @@ fn enable_thinking_default(text: &str) -> Option<bool> {
 /// template proves there *are* other levels by comparing the variable
 /// somewhere for real (`==`, `!=`, `in`, `not in`) — Muse-Glimmer never does,
 /// so its `effort_levels` stays empty despite the `'high'` fallback.
+///
+/// A template that keeps its levels in a table of its own
+/// ([`effort_table`]) names them there, and its keys count like compared
+/// literals.
 fn effort_levels(text: &str) -> Vec<String> {
     let mut found: Vec<&'static str> = Vec::new();
     let mut has_real_comparison = false;
@@ -1239,11 +1253,86 @@ fn effort_levels(text: &str) -> Vec<String> {
             }
         }
     }
+    for (key, _) in effort_table(text) {
+        if let Some(canon) = EFFORT_ORDER.iter().find(|&&l| l == key) {
+            if !found.contains(canon) {
+                found.push(canon);
+            }
+        }
+    }
     EFFORT_ORDER
         .iter()
         .filter(|l| found.contains(l))
         .map(|s| s.to_string())
         .collect()
+}
+
+/// A template's own table of effort levels: a `{% set X = {…} %}` mapping
+/// keyed by nothing but effort words, each key with its value's text, in the
+/// template's order. Inkling 2 reads a request's `reasoning_effort` through
+/// one (`effort_map = {"none": 0.0, "minimal": 0.1, …}`, then
+/// `effort_map[key]`, raising on a level that is no key) and never compares
+/// the variable with a literal, so the comparisons [`effort_levels`] reads
+/// find nothing there.
+///
+/// A table only where every key is one of [`EFFORT_ORDER`] or `none`, at
+/// least two of them are levels, and the template reads one of
+/// [`EFFORT_IDENTS`] at all: a mapping of anything else (roles to tokens, a
+/// tool's fields) has other keys, and the table is not traced to the
+/// variable through the template's assignments, which is more than a text
+/// heuristic can follow. Empty where the template has none.
+fn effort_table(text: &str) -> Vec<(&str, &str)> {
+    if !EFFORT_IDENTS.iter().any(|id| has_ident(text, id)) {
+        return Vec::new();
+    }
+    jinja_tags(text)
+        .filter_map(|tag| mapping_literal(tag.strip_prefix("set ")?))
+        .find(|pairs| {
+            pairs
+                .iter()
+                .all(|(k, _)| *k == "none" || EFFORT_ORDER.contains(k))
+                && pairs
+                    .iter()
+                    .filter(|(k, _)| EFFORT_ORDER.contains(k))
+                    .count()
+                    >= 2
+        })
+        .unwrap_or_default()
+}
+
+/// The pairs of `X = {"key": value, …}`, the rest of a `set` tag: every key
+/// a quoted string, every value the text up to the next comma. `None` for
+/// anything else: no mapping, a key that is no string, a value that is
+/// itself a mapping, a list or a call (their commas are not the mapping's).
+fn mapping_literal(assignment: &str) -> Option<Vec<(&str, &str)>> {
+    let (_, value) = assignment.split_once('=')?;
+    let inner = value.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let mut pairs = Vec::new();
+    let mut rest = inner.trim();
+    while !rest.is_empty() {
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let end = rest[1..].find(quote)? + 1;
+        let key = &rest[1..end];
+        let after = rest[end + 1..].trim_start().strip_prefix(':')?;
+        let (val, tail) = after.split_once(',').unwrap_or((after, ""));
+        if val.contains(['{', '[', '(', '"', '\'']) && !is_quoted(val.trim()) {
+            return None;
+        }
+        pairs.push((key, val.trim()));
+        rest = tail.trim();
+    }
+    (!pairs.is_empty()).then_some(pairs)
+}
+
+/// One whole quoted string with no quote inside it.
+fn is_quoted(text: &str) -> bool {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(open), Some(close)) if open == close && (open == '"' || open == '\'') => {
+            !chars.any(|c| c == open)
+        }
+        _ => false,
+    }
 }
 
 /// The literal in `<ident> | default('…')` for whichever of [`EFFORT_IDENTS`]
@@ -1253,6 +1342,11 @@ fn effort_levels(text: &str) -> Vec<String> {
 /// default(...)` filter anywhere but falls back to `'high'` all the same).
 /// Verbatim, not filtered against the canonical vocabulary: this is what the
 /// template itself falls back to.
+///
+/// A template with a table of levels ([`effort_table`]) may fall back to a
+/// value of the table rather than a name (Inkling 2: `… else 0.9`, the
+/// table's `high`): the default is then the first level, in canonical
+/// order, the table gives that number. A number of no level is no default.
 fn effort_default(text: &str) -> Option<String> {
     for ident in EFFORT_IDENTS {
         let mut from = 0;
@@ -1281,7 +1375,19 @@ fn effort_default(text: &str) -> Option<String> {
             }
         }
     }
-    None
+    let table = effort_table(text);
+    let level_of = |n: f64| {
+        EFFORT_ORDER.iter().find(|level| {
+            table
+                .iter()
+                .any(|(k, v)| k == *level && v.parse::<f64>().ok() == Some(n))
+        })
+    };
+    jinja_tags(text)
+        .flat_map(|tag| EFFORT_IDENTS.iter().filter_map(|id| ternary_else(tag, id)))
+        .filter_map(|fallback| fallback.trim().parse::<f64>().ok())
+        .find_map(level_of)
+        .map(|level| level.to_string())
 }
 
 /// The Jinja ternary "on by default" shape: `X if X is defined [and X] else
@@ -1294,13 +1400,23 @@ fn effort_default(text: &str) -> Option<String> {
 /// can't be mistaken for it; scoped to one tag (self-contained statement),
 /// same as every other heuristic here.
 fn ternary_default_literal<'a>(tag: &'a str, ident: &str) -> Option<&'a str> {
+    quoted_literals(ternary_else(tag, ident)?)
+        .into_iter()
+        .next()
+}
+
+/// What follows the `else` of that ternary, to the end of the tag: the
+/// fallback as the template writes it, a quoted name or a number
+/// ([`effort_default`]).
+fn ternary_else<'a>(tag: &'a str, ident: &str) -> Option<&'a str> {
+    const ELSE: &str = " else";
     let ident_pos = find_ident(tag, ident, 0)?;
     let after_ident = ident_pos + ident.len();
     let if_pos = after_ident + tag[after_ident..].find(" if ")?;
     let defined_pos = if_pos + tag[if_pos..].find("is defined")?;
     find_ident(&tag[if_pos..defined_pos], ident, 0)?;
-    let else_pos = defined_pos + tag[defined_pos..].find(" else")?;
-    quoted_literals(&tag[else_pos..]).into_iter().next()
+    let else_pos = defined_pos + tag[defined_pos..].find(ELSE)?;
+    Some(&tag[else_pos + ELSE.len()..])
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,11 +1555,22 @@ pub struct ModelSummary {
     /// `qwen4exp`, [`crate::vram::compute::qsa`]).
     #[serde(skip)]
     pub indexer_key_length: Option<u64>,
-    /// The smallest nonzero `<arch>.attention.compress_ratios` entry: the
-    /// blocks of cells that indexer scores ([`crate::vram::compute::qsa`]).
-    /// `None` without the array, or when it was not retained whole.
+    /// The smallest nonzero `<arch>.attention.compress_ratios` entry, or
+    /// the one number the key states for every layer: the blocks of cells
+    /// that indexer scores ([`crate::vram::compute::qsa`]). `None` without
+    /// the key, or for an array not retained whole (`indexer`).
     #[serde(skip)]
     pub indexer_compress_ratio: Option<u64>,
+    /// How many attending layers (MTP layers included) have a nonzero
+    /// `<arch>.attention.compress_ratios` entry: the layers whose attention
+    /// the indexer selects for; a ratio on a recurrent layer scores nothing
+    /// (`indexer`). `None` like [`Self::indexer_compress_ratio`].
+    #[serde(skip)]
+    pub indexer_scored_layers: Option<u64>,
+    /// `<arch>.attention.indexer.top_k`: the cells each token attends to
+    /// through the indexer's pick.
+    #[serde(skip)]
+    pub indexer_top_k: Option<u64>,
     /// `<arch>.attention.relative_length`: the attention adds a learned
     /// relative-position bias, which llama.cpp materializes per head over a
     /// stream's cells for every token of the batch (Inkling 2,
@@ -1715,10 +1842,9 @@ impl ModelSummary {
             }),
             embedding_length_per_layer_input: meta.arch_u64("embedding_length_per_layer_input"),
             indexer_key_length: meta.arch_u64("attention.indexer.key_length"),
-            indexer_compress_ratio: meta
-                .arch_get("attention.compress_ratios")
-                .and_then(GgufValue::as_u64_array)
-                .and_then(|r| r.into_iter().filter(|r| *r > 0).min()),
+            indexer_compress_ratio: indexer::ratios(meta).ratio,
+            indexer_scored_layers: indexer::ratios(meta).scored,
+            indexer_top_k: meta.arch_u64("attention.indexer.top_k"),
             attention_relative_length: meta.arch_u64("attention.relative_length"),
             shared_kv_layers: meta.arch_u64("attention.shared_kv_layers"),
             nextn_predict_layers: meta.arch_u64("nextn_predict_layers"),

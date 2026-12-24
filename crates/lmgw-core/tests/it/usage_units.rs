@@ -301,7 +301,7 @@ async fn price_set_checks_each_unit_on_the_op_and_on_the_tool() {
         ),
         (
             json!({"scope_key": "a", "unit": "per_second", "price": 1.0}),
-            "unknown unit 'per_second'",
+            "Unknown unit 'per_second'",
         ),
         (
             json!({"scope_key": "a", "unit": "per_request", "price": -1.0}),

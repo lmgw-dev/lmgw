@@ -21,7 +21,7 @@ pub(super) const OPS: &[OpDoc] = &[
             "Create a new API key: a client key (default), an owner key or a device key. The \
              plaintext is returned once for a client key; an owner key's plaintext stays \
              retrievable with key_reveal for as long as the row exists. A client key may be \
-             created with its alias scope, MCP tool scope and device-tools grant already set \
+             created with its model scope, MCP tool scope and device-tools grant already set \
              (scope_mode, scope_patterns, tool_scope_mode, tool_scope_patterns, device_tools — \
              the same fields and rules as key_set); an owner key refuses them. A device key \
              (kind 'device', named device:<name>) pairs one client app: it is created with its \
@@ -58,7 +58,7 @@ pub(super) const OPS: &[OpDoc] = &[
         description: Some(
             "The settable half of one key's policy. Sparse like every other patch: a field \
              left out keeps the value the row already has. The other half of a key's policy is \
-             derived (an agent token's scope and enabled flag are written by lmgw from the \
+             derived (an agent key's scope and enabled flag are written by lmgw from the \
              agent's manifest and row) and is refused here rather than accepted and silently \
              taken back by the next resync. A client or device key's device_tools names the \
              device-hosted labels whose tools it reaches (e.g. [\"kai\"]), whatever its tool \
@@ -116,7 +116,7 @@ pub(super) const OPS: &[OpDoc] = &[
             "The stored plaintext of one owner-kind key. A client key is hashed and shown only \
              once at creation, so there is nothing to reveal for it; a device authenticates \
              with a key of its own that never leaves it (device_token pairs it again); an \
-             agent token is read from the agent's own page instead.",
+             agent key is read from the agent's own page instead.",
         ),
         tool: None,
         args: OpArgs::Hand(args::key_reveal),

@@ -9,11 +9,11 @@ use leptos::prelude::*;
 use lmgw_api_types::audio_lab::ClipsAck;
 use lmgw_api_types::voice_lab::{VoiceProvenance, VoiceSample};
 
-use super::page::{enc, Lab};
+use super::page::{enc, Lab, Read};
 use super::rounds::secs;
 use crate::api;
 use crate::fmt::fmt_bytes;
-use crate::widgets::{AudioPlayer, ConfirmButton, Ico, Icon};
+use crate::widgets::{AudioPlayer, ConfirmButton, Ico, Icon, LoadError};
 
 /// The record as labelled lines, in reading order.
 pub(super) fn provenance_rows(p: &VoiceProvenance) -> Vec<(&'static str, String)> {
@@ -85,6 +85,11 @@ pub(super) fn Library(lab: Lab) -> impl IntoView {
     let preview = RwSignal::new(None::<String>);
     view! {
         <div class="lab-help vl-library">
+            <LoadError
+                what="the voice library"
+                error=Signal::derive(move || Lab::failure(lab.samples_read))
+                retry=Callback::new(move |()| lab.load_samples())
+            />
             {move || {
                 (!lab.library_active.get())
                     .then(|| {
@@ -95,7 +100,7 @@ pub(super) fn Library(lab: Lab) -> impl IntoView {
                                 <span class="mono-sm">"/models/voices"</span>
                                 " under "
                                 <a href=super::super::settings::href("audio.voice_dir")>
-                                    "Settings → Runtimes → Audio"
+                                    "Settings → Model containers → Audio"
                                 </a>
                                 " to speak with a sample by its name."
                             </div>
@@ -114,13 +119,16 @@ pub(super) fn Library(lab: Lab) -> impl IntoView {
             }}
             <Show
                 when=move || !lab.samples.with(Vec::is_empty)
-                fallback=|| {
-                    view! {
-                        <div class="empty">
-                            "No samples yet. Save a candidate from a round: it lands here with "
-                            "its transcript and how it was made."
-                        </div>
-                    }
+                fallback=move || {
+                    (lab.samples_read.get() == Read::Done)
+                        .then(|| {
+                            view! {
+                                <div class="empty">
+                                    "No samples yet. Save a candidate from a round: it lands here with "
+                                    "its transcript and how it was made."
+                                </div>
+                            }
+                        })
                 }
             >
                 <For
@@ -162,10 +170,11 @@ fn SampleRow(lab: Lab, s: VoiceSample, preview: RwSignal<Option<String>>) -> imp
             let url = format!("/audio-lab/api/refs/{}/delete", enc(&name));
             match api::post::<ClipsAck, _>(url, &()).await {
                 Ok(_) => {
-                    lab.toasts.ok(format!("deleted {name}"));
+                    lab.toasts
+                        .ok_for("Deleting the sample", format!("Deleted '{name}'"));
                     lab.load_samples();
                 }
-                Err(e) => lab.toasts.err(e.to_string()),
+                Err(e) => lab.toasts.err_for("Deleting the sample", e),
             }
         });
     });

@@ -9,7 +9,8 @@ use crate::pages::agents::{list_query, AgentsCtx};
 use crate::scope::Latest;
 use crate::widgets::nav_split::DetailHead;
 use crate::widgets::schema_form::Draft;
-use crate::widgets::{use_dirty_guard, NavTab, SubNav};
+use crate::widgets::Loading;
+use crate::widgets::{use_dirty_guard, Ico, NavTab, SubNav};
 
 // ---------------------------------------------------------------------------
 // The page
@@ -370,7 +371,7 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
             let href = |tab: &str| format!("{}{q}", tab_href(id, tab));
             let mut v = vec![NavTab::new("Run", href("run")).exact()];
             if d.kind == "chat" {
-                v.push(NavTab::new("Threads", href("runs")).count(d.threads));
+                v.push(NavTab::new("Conversations", href("runs")).count(d.threads));
             } else {
                 let mut t = NavTab::new("Runs", href("runs"));
                 if let Some(n) =
@@ -400,9 +401,10 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
         }
     });
     let title = Signal::derive(move || {
+        let want = id.get();
         detail
             .with(|d| {
-                d.as_ref().map(|d| {
+                d.as_ref().filter(|d| d.id == want).map(|d| {
                     if d.name.is_empty() {
                         d.id.clone()
                     } else {
@@ -410,7 +412,7 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
                     }
                 })
             })
-            .unwrap_or_else(|| id.get())
+            .unwrap_or(want)
     });
 
     // What the detail is rebuilt on: the agent and its run kind (the tabs,
@@ -418,8 +420,18 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
     // other change of the agent — a run that ended, a save, the switch —
     // reaches the parts that show it through `shown`, so the manifest being
     // typed, a focused config field and an open dialog stay as they are.
-    let shell =
-        Memo::new(move |_| detail.with(|d| d.as_ref().map(|d| (d.id.clone(), d.kind.clone()))));
+    // Only the agent the address names: while the next one's read is out
+    // (another row picked, or the row after a deleted one), the detail is
+    // the Loading line, so nothing of the agent before is on screen to be
+    // pressed or focused.
+    let shell = Memo::new(move |_| {
+        let want = id.get();
+        detail.with(|d| {
+            d.as_ref()
+                .filter(|d| d.id == want)
+                .map(|d| (d.id.clone(), d.kind.clone()))
+        })
+    });
 
     view! {
         {move || {
@@ -428,13 +440,15 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
                     <DetailHead narrow=narrow back=back title=title scrolled=scrolled/>
                     <div class="detail-scroll mdetail-scroll">
                         <div class="detail-flow">
-                            <div class="mdetail-empty">
-                                <p>{crate::labels::capitalise(&e)}</p>
-                                <p>"It was deleted, or the link names an agent that never was."</p>
+                            <crate::widgets::StatusPage
+                                icon=Ico::Bot
+                                title=crate::labels::capitalise(&e)
+                                text="It was deleted, or the link names an agent that never was."
+                            >
                                 <button type="button" class="btn" on:click=move |_| back.run(())>
                                     "Back to the list"
                                 </button>
-                            </div>
+                            </crate::widgets::StatusPage>
                         </div>
                     </div>
                 }
@@ -443,8 +457,8 @@ pub fn AgentDetailPage(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView 
             let Some((_, kind)) = shell.get() else {
                 return view! {
                     <DetailHead narrow=narrow back=back title=title scrolled=scrolled/>
-                    <div class="detail-scroll mdetail-scroll">
-                        <div class="mdetail-empty">"Loading…"</div>
+                    <div class="detail-scroll mdetail-scroll" tabindex="-1">
+                        <Loading what="the agent" center=true/>
                     </div>
                 }
                 .into_any();

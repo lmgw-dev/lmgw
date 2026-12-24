@@ -14,13 +14,15 @@ use arc_swap::ArcSwap;
 
 use super::seam::Launcher;
 use super::types::{
-    Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared, Presence,
+    Ended, Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared,
+    Presence,
 };
 use crate::erased::Erased;
 use crate::runtime::argv::RenderSpec;
 use crate::runtime::cdi::OwnSpec;
 use crate::runtime::registry::{CmdOutput, CommandRunner};
 
+mod ended;
 mod listing;
 mod logs;
 mod start;
@@ -76,7 +78,10 @@ pub(crate) async fn run(
 /// for a stop or a removal, and a clear answer for an existence check.
 pub(crate) fn is_no_such_container(stderr: &str) -> bool {
     let low = stderr.to_ascii_lowercase();
-    low.contains("no such container") || low.contains("no container with name")
+    // `podman inspect` of a name it does not know says "no such object".
+    low.contains("no such container")
+        || low.contains("no container with name")
+        || low.contains("no such object")
 }
 
 impl Launcher for Podman {
@@ -99,6 +104,10 @@ impl Launcher for Podman {
         // Podman binds the published port itself, at `podman run`: a taken
         // port is a launch failure there, never an exit.
         Box::pin(async move { self.container_exited(name).await.map(Exited::plain) })
+    }
+
+    fn wait_ended<'a>(&'a self, name: &'a str) -> Erased<'a, Option<Ended>> {
+        Box::pin(async move { Some(self.until_ended(name).await) })
     }
 
     fn stop<'a>(&'a self, name: &'a str, unload_timeout: Duration) -> Erased<'a, Option<String>> {

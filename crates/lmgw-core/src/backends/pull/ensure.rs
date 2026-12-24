@@ -101,6 +101,9 @@ pub enum PullFailed {
     NotPullable(String),
     /// Its download ended without it: how.
     Ended(String),
+    /// Not begun: lmgw downloads no image by itself here
+    /// ([`crate::state::auto_pull`], `LMGW_AUTO_PULL=off`).
+    Off,
 }
 
 impl std::fmt::Display for PullFailed {
@@ -108,14 +111,24 @@ impl std::fmt::Display for PullFailed {
         match self {
             Self::NotPullable(why) => write!(f, "it cannot be downloaded: {why}"),
             Self::Ended(how) => write!(f, "its download {how}"),
+            Self::Off => write!(
+                f,
+                "this instance downloads no image by itself ({}=off): pull it on the Engines page",
+                crate::state::auto_pull::ENV
+            ),
         }
     }
 }
 
 /// Start the pull of `image` through the `image_pull` job, or join the one
 /// already pulling it under any spelling: the job's id. Nothing waits here,
-/// and the job goes on by itself whoever follows it.
+/// and the job goes on by itself whoever follows it. Every download lmgw
+/// begins by itself comes through here, so here it is refused while
+/// [`SharedState::auto_pull`] is off ([`PullFailed::Off`]).
 pub async fn begin(state: &SharedState, image: &str) -> Result<i64, PullFailed> {
+    if !state.auto_pull() {
+        return Err(PullFailed::Off);
+    }
     let reference = start_reference(image).map_err(PullFailed::NotPullable)?;
     let ended = |how: String| PullFailed::Ended(how);
     let input = serde_json::to_value(Input {

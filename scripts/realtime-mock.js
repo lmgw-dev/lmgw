@@ -644,7 +644,8 @@
     const part = { response_id: rid, item_id: item, output_index: 0, content_index: 0 };
     const frame = (event, data) => s.emit({ type: "lmgw.chat.frame", response_id: rid, event, data });
     // The done frame's facts, as the server's chat turn says them.
-    const doneData = () => Object.assign({ message_id: replyId, model: m.chat, saved: true },
+    const doneData = () => Object.assign({ aborted: false, message_id: replyId, model: m.chat, saved: true,
+      total_ms: totalMs },
       reasoningNote ? { reasoning_note: reasoningNote, reasoning_ignored: ["enabled"] }
         : { reasoning_note: null, reasoning_ignored: [] });
     s.emit({ type: "response.created", response: { id: rid, object: "realtime.response", status: "in_progress", output: [] } });

@@ -632,15 +632,24 @@ async fn call(w: &World, route: &str, body: Value) -> (u16, String) {
     (status, r.text().await.unwrap())
 }
 
-/// A Chat thread on the world's chat model, carrying the fixed prompt.
+/// A Chat thread on the world's chat model, carrying the fixed prompt. Named
+/// by hand, so its first reply asks its model for no title
+/// (`chat::model_title`): the fixtures hold the turn's own requests.
 async fn thread(w: &World) -> i64 {
-    post(&w.gw, "/chat/api/threads", json!({"model_alias": w.chat}))
+    let id = post(&w.gw, "/chat/api/threads", json!({"model_alias": w.chat}))
         .await
         .json::<Value>()
         .await
         .unwrap()["id"]
         .as_i64()
-        .unwrap()
+        .unwrap();
+    post(
+        &w.gw,
+        &format!("/chat/api/threads/{id}/title"),
+        json!({"title": "Golden"}),
+    )
+    .await;
+    id
 }
 
 async fn record(w: &World, status: u16, response: Option<String>) -> Value {

@@ -194,7 +194,7 @@ async fn an_export_has_its_documented_content_type_disposition_and_bundle() {
         let mut z = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
         for i in 0..z.len() {
             let mut f = z.by_index(i).unwrap();
-            let name = f.name().to_string();
+            let name = f.name().unwrap().into_owned();
             let mut data = Vec::new();
             f.read_to_end(&mut data).unwrap();
             if name.ends_with(".json") {

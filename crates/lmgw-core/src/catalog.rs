@@ -211,6 +211,10 @@ pub struct CatalogCache {
     reading: std::sync::Mutex<HashMap<ReadKey, (u64, Read)>>,
     /// The next read's number.
     reads: std::sync::atomic::AtomicU64,
+    /// The upstreams whose last catalog read was refused with every output
+    /// modality asked for and answered by the plain list
+    /// ([`fetch_models`]); each read sets or clears its row's.
+    modalities_refused: std::sync::Mutex<HashSet<i64>>,
 }
 
 tokio::task_local! {
@@ -313,12 +317,34 @@ impl CatalogCache {
     /// memory (the old key with it, as the snapshot holds it) until the next
     /// `invalidate` of the row. Not swept yet.
     pub async fn invalidate(&self, upstream_id: i64) {
+        self.note_modalities_refused(upstream_id, false);
         let mut inner = self.inner.write().await;
         self.reading
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| k.id != upstream_id);
         inner.retain(|k, _| k.id != upstream_id);
+    }
+
+    /// Whether `upstream_id`'s last catalog read got the plain list because
+    /// the upstream refused the query for every output modality.
+    pub fn modalities_refused(&self, upstream_id: i64) -> bool {
+        self.modalities_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&upstream_id)
+    }
+
+    fn note_modalities_refused(&self, upstream_id: i64, refused: bool) {
+        let mut set = self
+            .modalities_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if refused {
+            set.insert(upstream_id);
+        } else {
+            set.remove(&upstream_id);
+        }
     }
 
     /// Age `u`'s cached entry past its time to live, as a read that long ago
@@ -842,7 +868,10 @@ fn models_request(
 /// Anthropic-compatible upstream that answers that with a 4xx (one that
 /// refuses a beta flag it doesn't know) is asked once more without it, and
 /// the log says so. Nothing is remembered: the next read asks with the flag
-/// again.
+/// again. The same for every output modality ([`request::asks_all_modalities`]):
+/// a 400, 404 or 422 to that query is asked once more as the plain
+/// `/models`, whose answer is then the catalog (and
+/// [`CatalogCache::modalities_refused`] says so) or, failed, its failure.
 pub async fn fetch_models(state: &SharedState, u: &Upstream) -> Result<Vec<ModelInfo>, String> {
     // OpenRouter lists its non-text models only when asked (`request`).
     let asked_all = request::asks_all_modalities(&state.snapshot(), u);
@@ -853,25 +882,22 @@ pub async fn fetch_models(state: &SharedState, u: &Upstream) -> Result<Vec<Model
     // "unreachable" leads when nothing answers at all, so the dashboard can
     // say that in one word instead of reqwest's "error sending request for
     // url (…)"; the detail stays behind it for the tooltip and the logs.
-    let send = |beta: bool| async move {
-        crate::egress::with_timeout(
-            models_request(state, u, asked_all, beta),
-            u.request_timeout(),
-        )
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_connect() {
-                format!("unreachable ({e})")
-            } else {
-                e.to_string()
-            }
-        })
+    let send = |beta: bool, all: bool| async move {
+        crate::egress::with_timeout(models_request(state, u, all, beta), u.request_timeout())
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() {
+                    format!("unreachable ({e})")
+                } else {
+                    crate::redirect::describe(&e)
+                }
+            })
     };
-    let mut resp = send(true).await?;
+    let mut resp = send(true, asked_all).await?;
     if u.protocol == Protocol::Anthropic && resp.status().is_client_error() {
         let refused = resp.status();
-        resp = send(false).await?;
+        resp = send(false, asked_all).await?;
         tracing::info!(
             upstream = %u.name,
             "models list refused with the {ANTHROPIC_CATALOG_BETA} beta flag ({refused}); \
@@ -879,6 +905,23 @@ pub async fn fetch_models(state: &SharedState, u: &Upstream) -> Result<Vec<Model
             resp.status()
         );
     }
+    let mut asked_all = asked_all;
+    let mut modalities_refused = false;
+    if asked_all && matches!(resp.status().as_u16(), 400 | 404 | 422) {
+        let refused = resp.status();
+        resp = send(true, false).await?;
+        asked_all = false;
+        modalities_refused = resp.status().is_success();
+        tracing::info!(
+            upstream = %u.name,
+            "models list refused with {} ({refused}); asked for the plain list ({})",
+            request::ALL_MODALITIES,
+            resp.status()
+        );
+    }
+    state
+        .catalog
+        .note_modalities_refused(u.id, modalities_refused);
     if !resp.status().is_success() {
         return Err(format!(
             "{}: models list failed ({}){}",

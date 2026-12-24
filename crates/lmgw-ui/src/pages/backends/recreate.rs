@@ -119,7 +119,7 @@ pub fn RecreateButton(
                         .and_then(|v| api::apply_outcome(&v))
                     {
                         Ok(m) => toasts.ok(format!("{model}: {m}")),
-                        Err(e) => toasts.err(format!("{model}: {e}")),
+                        Err(e) => toasts.err_for(&format!("Recreating {model}"), e),
                     }
                 }
                 recreating.try_set(Some((i + 1, n)));

@@ -130,32 +130,19 @@ impl Bn {
         let toasts = self.toasts;
         spawn_local(async move {
             match api::cancel(run_id).await {
-                Ok(d) => toasts.ok(d.message),
-                Err(e) => toasts.err(format!("run {run_id}: {e}")),
+                Ok(d) => toasts.ok_for(&format!("Cancelling run {run_id}"), d.message),
+                Err(e) => toasts.err_for(&format!("Cancelling run {run_id}"), e),
             }
         });
     }
 
-    /// Delete a finished run; `then` runs once it is gone (the detail goes
-    /// back to the list).
-    pub fn delete(self, id: i64, then: Option<Callback<()>>) {
-        let toasts = self.toasts;
-        spawn_local(async move {
-            match api::delete(id).await {
-                Ok(d) => {
-                    toasts.ok(d.message);
-                    if !self.scope.alive() {
-                        return;
-                    }
-                    self.rev.update(|r| *r += 1);
-                    self.load_runs();
-                    if let Some(t) = then {
-                        t.run(());
-                    }
-                }
-                Err(e) => toasts.err(format!("run {id}: {e}")),
-            }
-        });
+    /// A run went: the list and an open comparison read again.
+    pub fn deleted(self) {
+        if !self.scope.alive() {
+            return;
+        }
+        self.rev.update(|r| *r += 1);
+        self.load_runs();
     }
 }
 
@@ -220,24 +207,6 @@ fn query_value(v: &str) -> String {
 // Words and numbers
 // ---------------------------------------------------------------------------
 
-/// Tokens per second: whole above 100 ("12 202"), one decimal below.
-pub fn fmt_rate(v: f64) -> String {
-    if !v.is_finite() {
-        return "—".into();
-    }
-    if v == 0.0 {
-        return "0".into();
-    }
-    if v.abs() >= 100.0 {
-        crate::fmt::grouped(v.round().max(0.0) as u64)
-    } else if v.abs() >= 10.0 {
-        format!("{v:.1}")
-    } else {
-        let s = format!("{v:.2}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    }
-}
-
 /// Milliseconds as a person reads them: "41 ms", "3.09 s", "20.2 s".
 pub fn fmt_ms(v: f64) -> String {
     if !v.is_finite() {
@@ -291,11 +260,11 @@ pub fn fmt_tokj(v: f64) -> String {
     }
 }
 
-/// A token count on an axis: 512, "2k", "128k", "256k" (binary thousands,
+/// A token count on an axis: 512, "2K", "128K", "256K" (binary thousands,
 /// which is what the suite's lengths are made of).
 pub fn tokens_short(v: u64) -> String {
     if v >= 1024 {
-        format!("{}k", (v as f64 / 1024.0).round() as u64)
+        format!("{}K", (v as f64 / 1024.0).round() as u64)
     } else {
         v.to_string()
     }
@@ -311,10 +280,10 @@ pub fn steps_words(done: u64, total: Option<u64>) -> String {
     }
 }
 
-/// A signed percentage with a real minus: "+3.2 %", "−15.2 %".
+/// A signed percentage with a real minus: "+3.2%", "−15.2%".
 pub fn fmt_delta(v: f64) -> String {
     if v.abs() < 0.05 {
-        return "±0.0 %".into();
+        return "±0.0%".into();
     }
     let sign = if v > 0.0 {
         "+"
@@ -323,13 +292,13 @@ pub fn fmt_delta(v: f64) -> String {
     } else {
         "±"
     };
-    format!("{sign}{:.1} %", v.abs())
+    format!("{sign}{:.1}%", v.abs())
 }
 
 /// A headline value in its unit, as the delta table and the tiles show it.
 pub fn fmt_unit(unit: &str, v: f64) -> String {
     match unit {
-        "tok/s" => format!("{} tok/s", fmt_rate(v)),
+        "tok/s" => format!("{} tok/s", crate::fmt::rate(v)),
         "ms" => fmt_ms(v),
         "bytes" => crate::fmt::fmt_bytes(v.max(0.0) as u64),
         "tok/J" => format!("{} tok/J", fmt_tokj(v)),
@@ -412,7 +381,7 @@ pub fn status_look(
             why("every selected phase completed"),
         ),
         BenchStatus::Failed => (Dot::Error, "failed".into(), why("a phase failed")),
-        BenchStatus::Canceled => (Dot::Off, "canceled".into(), why("canceled by the owner")),
+        BenchStatus::Canceled => (Dot::Off, "cancelled".into(), why("cancelled by the owner")),
         BenchStatus::Aborted => (
             Dot::Warn,
             match reason {
@@ -450,7 +419,7 @@ const CONF: crate::widgets::nav_split::SplitConf = crate::widgets::nav_split::Sp
     // controls, which take their height from the page's density.
     class: "bench-split density-dense",
     width_key: "benchmarks.list.width",
-    list_width: (280, 30, 400),
+    list_width: crate::widgets::nav_split::SplitConf::RECORD_LIST,
     detail_min: 480,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -571,7 +540,12 @@ pub fn Benchmarks() -> impl IntoView {
         bn.go(format!("/benchmarks{q}"));
         request_animation_frame(move || list.nav.focus_list());
     });
-    provide_context(frame::BnPane { narrow, back });
+    provide_context(frame::BnPane {
+        narrow,
+        back,
+        list: list.nav,
+        page: crate::widgets::list_pane::Nav::new(),
+    });
 
     view! {
         <NavSplit
@@ -647,7 +621,7 @@ pub fn GpuBenchRow(open: RwSignal<bool>) -> impl IntoView {
                             </span>
                         </div>
                         <div class="gpu-row dim">
-                            "Holds the whole card until it ends: local models answer with their own fallback or are refused (503 gpu_benchmark). "
+                            "Holds the whole card until it ends: local models answer with their own fallback, or are refused while the benchmark runs. "
                             <span on:click=move |_| open.set(false)>
                                 <leptos_router::components::A href=href>"Open the run"</leptos_router::components::A>
                             </span>
@@ -681,10 +655,6 @@ mod tests {
 
     #[test]
     fn numbers_read_like_a_person_writes_them() {
-        assert_eq!(fmt_rate(12_202.1), "12\u{202F}202");
-        assert_eq!(fmt_rate(69.017), "69.0");
-        assert_eq!(fmt_rate(1.6635), "1.66");
-        assert_eq!(fmt_rate(2.0), "2");
         assert_eq!(fmt_tokj(4.0), "4");
         assert_eq!(fmt_tokj(1.6635), "1.66");
         assert_eq!(fmt_tokj(42.51), "42.5");
@@ -693,13 +663,12 @@ mod tests {
         assert_eq!(fmt_ms(20_200.0), "20.2 s");
         assert_eq!(fmt_ms(150_000.0), "2m 30s");
         assert_eq!(tokens_short(512), "512");
-        assert_eq!(tokens_short(2048), "2k");
-        assert_eq!(tokens_short(262_142), "256k");
-        assert_eq!(tokens_short(127_998), "125k");
-        assert_eq!(fmt_delta(3.21), "+3.2 %");
-        assert_eq!(fmt_delta(-15.25), "\u{2212}15.2 %");
-        assert_eq!(fmt_delta(-0.007), "±0.0 %");
-        assert_eq!(fmt_rate(0.0), "0");
+        assert_eq!(tokens_short(2048), "2K");
+        assert_eq!(tokens_short(262_142), "256K");
+        assert_eq!(tokens_short(127_998), "125K");
+        assert_eq!(fmt_delta(3.21), "+3.2%");
+        assert_eq!(fmt_delta(-15.25), "\u{2212}15.2%");
+        assert_eq!(fmt_delta(-0.007), "±0.0%");
         assert_eq!(fmt_ms_axis(100.0), "100 ms");
         assert_eq!(fmt_ms_axis(2000.0), "2 s");
         assert_eq!(fmt_ms_axis(1500.0), "1.5 s");

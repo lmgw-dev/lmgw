@@ -278,7 +278,7 @@ pub async fn realtime_budget(
         Some("duration") => BargeInCheck::Duration,
         Some(other) => {
             return Err(format!(
-                "barge_in_check is 'words' or 'duration', not '{other}'"
+                "The barge-in check is 'words' or 'duration', not '{other}'"
             ))
         }
     };

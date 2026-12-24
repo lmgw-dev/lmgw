@@ -16,12 +16,17 @@
 //! - [`native`]: the same on a native `/v1/responses` forward, the fallback
 //!   served as if the client had named it, and a refused parameter or off
 //!   retried before the hop hands on.
+//! - [`redirected`]: a redirect to another origin the upstream client does
+//!   not follow, handed on as `unreachable`, whole, streamed and native.
 //! - [`priced`]: the priced check on the route a non-chat request is
 //!   served on (§14.9).
 //! - [`left`]: a client that leaves while its request is handed on keeps
 //!   the attempt's row.
 //! - [`runs`]: a synthesized `/v1/responses` run's turns handed on as the
 //!   run's request — a guest's as a guest.
+//! - [`classes`]: the same reasons on every other request class — the
+//!   audio and image routes, embeddings, rerank, System One and legacy
+//!   completions.
 
 use lmgw_core::config::{Protocol, UpstreamKind};
 use lmgw_core::store;
@@ -33,11 +38,13 @@ use crate::common::{self, Gw};
 use crate::support::fallbacks::set_fallback;
 use crate::support::gpu_world::{Gpu, GIB};
 
+mod classes;
 mod disabled;
 mod left;
 mod memory;
 mod native;
 mod priced;
+mod redirected;
 mod runs;
 mod send;
 

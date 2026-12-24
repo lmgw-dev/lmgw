@@ -35,6 +35,8 @@ const UPLOAD: &str = "fan-demo/Demo-2-8B-it-GGUF";
 const UPLOAD2: &str = "other-fan-demo/Demo-2-8B-it-GGUF";
 /// The maker's other original, liked more and too big for any card here.
 const BIG: &str = "maker-demo/Demo-2-400B-it";
+/// Its upload: one 250 GiB file, whose header the hub doesn't serve.
+const BIG_UPLOAD: &str = "fan-demo/Demo-2-400B-it-GGUF";
 
 /// Inputs without a card, a rate or an engine: for the pure answer.
 pub fn no_card_inputs() -> Inputs {
@@ -202,6 +204,16 @@ impl Demo {
                 }
                 t
             }
+            "/api/models" if has("filter", &format!("base_model:quantized:{BIG}")) => {
+                json_ok(json!([{
+                    "id": BIG_UPLOAD, "author": "fan-demo", "likes": 5, "downloads": 50,
+                    "gated": false, "private": false, "tags": ["gguf"],
+                    "baseModels": {"relation": "quantized", "models": [{"id": BIG}]}
+                }]))
+            }
+            p if p == format!("/api/models/{BIG_UPLOAD}/tree/main") => json_ok(json!([
+                {"type": "file", "path": "Demo-2-400B-it-Q4_K_M.gguf", "size": 250 * GIB}
+            ])),
             "/api/models" if has("filter", &format!("base_model:quantized:{ORIGIN}")) => {
                 match self.second {
                     true => json_ok(json!([self.upload(), self.second()])),
@@ -640,29 +652,48 @@ async fn the_tool_is_a_read_of_the_same_answer() {
 
 /// The hub's limit runs out partway through the walk (D76): its last answer
 /// said none are left, so nothing more is sent, and what was found stays:
-/// the maker's model passed over by its size as the `nothing_fits` card,
-/// the lists, and a note naming the limit and its reset.
+/// the maker's big model, its file too big by size and its header not
+/// served (D17 revised 2026-12-11: size alone passes nothing over), as the
+/// `nothing_fits` card, the lists, and a note naming the limit and its
+/// reset.
 #[tokio::test]
 async fn a_limit_used_up_partway_keeps_what_was_found() {
     let _env = crate::common::process_env_lock().await;
-    // 1 and 2 are the searches, 3 the 8 B model's uploads: its answer says
-    // no request is left.
+    // 1 and 2 are the searches, 3 the 400 B model's uploads, 4 its tree:
+    // that answer says no request is left. 5 is its header's read, which
+    // the hub answers 404.
     let server = hub(Demo {
         big: true,
-        spent_from: Some(3),
+        spent_from: Some(4),
         ..Demo::default()
     })
     .await;
     let state = state("").await;
     let found = find(&state, json!({"query": "demo 2"})).await;
-    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    let asked = server.received_requests().await.unwrap();
+    assert_eq!(
+        asked.len(),
+        5,
+        "{:?}",
+        asked.iter().map(|r| r.url.path()).collect::<Vec<_>>()
+    );
+    assert!(asked[4].url.path().contains("/resolve/"));
     assert_eq!(found.answer, FindAnswer::NothingFits, "{found:?}");
     let card = found.card.as_ref().unwrap();
     assert_eq!(card.origin, BIG);
-    assert!(card.file.is_empty(), "{card:?}");
+    assert_eq!(card.upload, BIG_UPLOAD);
+    assert_eq!(card.fit.mark, FitMark::DoesNotFitBySize);
+    assert!(
+        found.notes.iter().any(|n| n.starts_with(BIG)
+            && n.contains("if all of it went on the graphics card")
+            && n.contains("lmgw couldn't read the headers of its files")),
+        "{:?}",
+        found.notes
+    );
     assert!(
         found.sentence.starts_with(
-            "Of the models by maker-demo with this name that lmgw could check, Demo 2 400B it"
+            "lmgw couldn't check whether the models by maker-demo with this name fit your \
+             graphics card. The one closest by its size is Demo 2 400B it"
         ),
         "{}",
         found.sentence

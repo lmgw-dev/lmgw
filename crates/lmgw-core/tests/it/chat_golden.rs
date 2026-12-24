@@ -271,7 +271,7 @@ pub(crate) async fn register_stub(state: &SharedState, url: &str) {
     .await
     .unwrap();
     state.reload_snapshot().await.unwrap();
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
 }
 
 /// A thread of `gw` that attaches the stub's tools.
@@ -396,7 +396,13 @@ async fn a_temporary_chat() {
     let (_state, gw) = gateway(&mock, UpstreamKind::Generic, Protocol::OpenaiCompatible).await;
     let tid = thread(&gw, json!({"temporary": true})).await;
     assert!(tid < 0);
-    golden("temporary", &send(&gw, tid, "hi").await);
+    // A temporary chat's ids count down from its thread's, which a run's
+    // start time sets: the transcript names them by that offset.
+    let body = send(&gw, tid, "hi")
+        .await
+        .replace(&format!(":{}", tid - 1), ":\"<thread-1>\"")
+        .replace(&format!(":{}", tid - 2), ":\"<thread-2>\"");
+    golden("temporary", &body);
 }
 
 /// Auto mode: the `retrieval` frame between `turn` and the answer.

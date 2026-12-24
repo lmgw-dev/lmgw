@@ -24,6 +24,8 @@ pub(super) fn HoldRow(page: Page, id: String, hidden: Signal<bool>) -> impl Into
             .unwrap_or_else(|| page.server_flag("/hold/active"))
     });
     let busy = RwSignal::new(false);
+    // The button keeps the focus while the hold switches.
+    let b = crate::widgets::Busy::new(busy);
     let toggle = move |_| crate::model_ops::hold_set(toasts, busy, !active.get_untracked());
     view! {
         <SetField
@@ -31,7 +33,7 @@ pub(super) fn HoldRow(page: Page, id: String, hidden: Signal<bool>) -> impl Into
             unit="applies now"
             hint=Signal::derive(move || {
                 if active.get() {
-                    "Engaged: local models are paused".to_string()
+                    "On: local models are paused".to_string()
                 } else {
                     "Off: local models start on demand".to_string()
                 }
@@ -45,7 +47,8 @@ pub(super) fn HoldRow(page: Page, id: String, hidden: Signal<bool>) -> impl Into
             <button
                 class="btn"
                 class:destructive=move || !active.get()
-                disabled=move || busy.get()
+                aria-disabled=b.aria_disabled()
+                aria-busy=b.aria_busy()
                 title=move || {
                     if active.get() {
                         "Let local models start again"
@@ -53,12 +56,12 @@ pub(super) fn HoldRow(page: Page, id: String, hidden: Signal<bool>) -> impl Into
                         "Stop every local model and refuse or reroute local requests until released"
                     }
                 }
-                on:click=toggle
+                on:click=b.press(toggle)
             >
                 {move || match (busy.get(), active.get()) {
                     (true, _) => "Working…",
                     (false, true) => "Release hold",
-                    (false, false) => "Engage hold",
+                    (false, false) => "Put on hold",
                 }}
             </button>
         </SetField>
@@ -81,6 +84,7 @@ pub(super) fn ClassApplyButton(
     let ops = use_ops();
     let toasts = use_toasts();
     let busy = move || ops.busy(&class_key(target));
+    let b = crate::widgets::Busy::new(Signal::derive(busy));
     let run = move |_| {
         let key = class_key(target);
         if !ops.start(&key) {
@@ -94,15 +98,20 @@ pub(super) fn ClassApplyButton(
             .await;
             ops.finish(&key);
             match res {
-                Ok(v) => toasts.ok(v.message().unwrap_or("applied").to_string()),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(v) => toasts.ok_for(
+                    "Applying the settings",
+                    v.message().unwrap_or("Applied").to_string(),
+                ),
+                Err(e) => toasts.err_for("Applying the settings", e),
             }
         });
     };
     view! {
         <button
             class="btn"
-            disabled=move || busy() || unsaved.get()
+            disabled=move || unsaved.get()
+            aria-disabled=b.aria_disabled()
+            aria-busy=b.aria_busy()
             title=move || {
                 if unsaved.get() {
                     "Save first: this recreates the running models from the saved settings, not the edits above"
@@ -110,7 +119,7 @@ pub(super) fn ClassApplyButton(
                     "Recreate every running model of this class with the saved settings above"
                 }
             }
-            on:click=run
+            on:click=b.press(run)
         >
             {move || if busy() { "Applying…" } else { "Apply" }}
         </button>
@@ -130,13 +139,18 @@ pub(super) fn CheckNowButton() -> impl IntoView {
             let res = crate::api::post::<MessageAck, _>("/api/op/update_check", &json!({})).await;
             checking.set(false);
             match res {
-                Ok(v) => toasts.ok(v.message),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(v) => toasts.ok_for("Checking for new versions", v.message),
+                Err(e) => toasts.err_for("Checking for new versions", e),
             }
         });
     };
     view! {
-        <button class="btn" disabled=move || checking.get() on:click=check>
+        <button
+            class="btn"
+            aria-disabled=crate::widgets::Busy::new(checking).aria_disabled()
+            aria-busy=crate::widgets::Busy::new(checking).aria_busy()
+            on:click=check
+        >
             {move || if checking.get() { "Checking…" } else { "Check now" }}
         </button>
     }

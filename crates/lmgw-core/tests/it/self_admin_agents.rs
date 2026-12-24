@@ -147,7 +147,7 @@ async fn the_agent_get_tool_answers_the_agent_detail() {
         .call("lmgw__agent_get", json!({ "id": "ghost" }))
         .await;
     assert!(failed, "{text}");
-    assert_eq!(text, "no agent with id 'ghost'");
+    assert_eq!(text, "No agent with id 'ghost'");
 }
 
 #[tokio::test]
@@ -328,7 +328,7 @@ async fn the_agent_delete_tool_answers_what_it_removed() {
         .call("lmgw__agent_delete", json!({ "id": "scratch" }))
         .await;
     assert!(failed, "{text}");
-    assert_eq!(text, "no agent with id 'scratch'");
+    assert_eq!(text, "No agent with id 'scratch'");
 }
 
 #[tokio::test]

@@ -92,6 +92,7 @@ pub async fn spoken_turn_held_for_tests(
     };
     let mode = super::super::TurnMode::Fresh {
         user_message_id: None,
+        under: None,
     };
     super::super::start_turn_into(state, repo, &thread, mode, caps, tx, opts)
         .await

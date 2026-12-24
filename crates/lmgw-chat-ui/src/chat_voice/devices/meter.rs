@@ -59,7 +59,7 @@ pub(super) fn Bar(meter: Meter, #[prop(into)] label: String) -> impl IntoView {
     view! {
         <span class="vu" role="meter" aria-label=label aria-valuemin="0" aria-valuemax="1"
             aria-valuenow=move || format!("{:.2}", meter.level.get())>
-            <i style=move || format!("width:{:.1}%", meter.level.get() * 100.0)></i>
+            <i style=move || format!("--level:{:.3}", meter.level.get())></i>
         </span>
     }
 }

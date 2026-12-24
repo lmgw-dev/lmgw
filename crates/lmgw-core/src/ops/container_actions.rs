@@ -76,9 +76,25 @@ fn entry_warnings(state: &SharedState, class: Class, model_id: &str) -> Vec<Stri
 fn hold_refusal(action: &str) -> String {
     format!(
         "GPU hold is active, so '{action}' is refused before anything is stopped — nothing new \
-         starts on the GPU while lmgw is holding it. Release the hold (tray, dashboard \
-         titlebar, or lmgw__hold_set active=false), or use action=stop, status or logs."
+         starts on the GPU while lmgw is holding it. Release the hold (tray, the hold pill at \
+         the foot of the dashboard's sidebar, or lmgw__hold_set active=false), or use \
+         action=stop, status or logs."
     )
+}
+
+/// [`hold_refusal`] for the dashboard, which has no tool to name: code
+/// `gpu_hold`, and a sentence (the Test's and the Benchmarks' too,
+/// `web::api::held`).
+pub(crate) const HOLD_FOR_PEOPLE: &str =
+    "The GPU is on hold: nothing new starts on it until you release the hold.";
+
+/// Who reads a container op's answer: an agent through the self-admin tool,
+/// whose refusals name the tool calls that help, or a person on the
+/// dashboard, whose refusals say what happened in a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Tool,
+    People,
 }
 
 /// Canonical group target (per-model-containers design §8): `target` now
@@ -94,7 +110,7 @@ fn normalize_group_target(target: &str) -> Result<Option<Class>, String> {
         "audio" => Ok(Some(Class::Audio)),
         "image" => Ok(Some(Class::Image)),
         other => Err(format!(
-            "unknown target '{other}' (all|chat|aux|audio|image)"
+            "Unknown target '{other}' (all|chat|aux|audio|image)"
         )),
     }
 }
@@ -135,6 +151,35 @@ pub(super) fn find_model_classes(snap: &Snapshot, model_id: &str) -> Vec<Class> 
 /// resident-but-unclaimed instead of pinned against eviction/the idle reaper
 /// forever (design §3.2: "admit-less registry acquire→drop guard").
 async fn start_model(state: &SharedState, class: Class, model_id: &str) -> Result<u16, String> {
+    start_model_said(state, class, model_id)
+        .await
+        .map_err(|n| n.text)
+}
+
+/// Why [`start_model_said`] did not start a model: the whole text, as the
+/// tool answers it, and the one line of it a person reads
+/// ([`super::failed_starts::cause_line`] for a container that did not come
+/// up; the whole text for a refusal before one was started).
+struct NotStarted {
+    text: String,
+    line: String,
+}
+
+impl From<String> for NotStarted {
+    fn from(text: String) -> Self {
+        Self {
+            line: text.clone(),
+            text,
+        }
+    }
+}
+
+/// [`start_model`], with the line of this start's own failure for people.
+async fn start_model_said(
+    state: &SharedState,
+    class: Class,
+    model_id: &str,
+) -> Result<u16, NotStarted> {
     // Read again whenever the check downloaded the model's engine image
     // first (machine-check design §5, `Fit::Downloaded`): that can take
     // minutes, and the row may have been edited or removed meanwhile. The
@@ -142,7 +187,8 @@ async fn start_model(state: &SharedState, class: Class, model_id: &str) -> Resul
     let (snap, runtime, permit) = loop {
         let snap = state.snapshot();
         let runtime = model_runtime(&snap, class, model_id)
-            .ok_or_else(|| format!("no {class} model '{model_id}' is configured"))?;
+            .ok_or_else(|| format!("No {class} model '{model_id}' is configured"))
+            .map_err(NotStarted::from)?;
         // An operator start is not a request: nothing is waiting on it, so
         // it is refused rather than allowed to evict a model that is in use
         // (§4). When admission is inactive this is a no-op and the start
@@ -155,7 +201,7 @@ async fn start_model(state: &SharedState, class: Class, model_id: &str) -> Resul
             .await
         {
             Fit::Full(why) => {
-                return Err(format!("not enough GPU memory to start it — {why}"));
+                return Err(format!("Not enough GPU memory to start it — {why}").into());
             }
             // Deliberately not the "not enough GPU memory" wording (gpu-hold
             // design §4): the card may be completely empty, and telling the
@@ -168,12 +214,12 @@ async fn start_model(state: &SharedState, class: Class, model_id: &str) -> Resul
             // on as it is: under a lease, "GPU hold is active" in front of it
             // was wrong.
             Fit::Held(why) => {
-                return Err(why);
+                return Err(why.into());
             }
             // Its engine image could not be downloaded (machine-check design
             // §5): the sentence names the image and where it is set.
             Fit::Failed(why) => {
-                return Err(why);
+                return Err(why.into());
             }
             Fit::Downloaded => continue,
             Fit::Go(permit) => Some(permit),
@@ -204,9 +250,17 @@ async fn start_model(state: &SharedState, class: Class, model_id: &str) -> Resul
         // again, and says what on this computer keeps it from starting
         // (machine-check design §2.5).
         Err(e) => {
-            return Err(crate::vram::start_error(state, &runtime, e)
-                .await
-                .to_string())
+            let line = super::failed_starts::cause_line(&e);
+            let err = crate::vram::start_error(state, &runtime, e).await;
+            // What the machine check blames is the line then.
+            let line = match &err {
+                crate::error::GatewayError::GpuSetup { problem, .. } => problem.clone(),
+                _ => line,
+            };
+            return Err(NotStarted {
+                text: err.to_string(),
+                line,
+            });
         }
     };
     // Up now: learn its PID while it is known to be here (§4.7).
@@ -248,19 +302,27 @@ async fn model_start(
     state: &SharedState,
     class: Class,
     model_id: &str,
+    reader: Reader,
 ) -> Result<ContainerAnswer, String> {
-    match start_model(state, class, model_id).await {
+    match start_model_said(state, class, model_id).await {
+        // The port is in `port`: nobody reaches a model on its own port
+        // (they are loopback-only), so the sentence leaves it out.
         Ok(port) => Ok(ContainerAnswer::Done(dto::ModelDone {
             port: Some(port),
             warnings: entry_warnings(state, class, model_id),
-            ..done(
-                class,
-                model_id,
-                true,
-                format!("'{model_id}' ({class}) is up on port {port}"),
-            )
+            ..done(class, model_id, true, format!("'{model_id}' is running"))
         })),
-        Err(e) => Err(format!("starting '{model_id}' ({class}) failed: {e}")),
+        Err(e) => Err(not_started(class, model_id, e, reader)),
+    }
+}
+
+/// A start's failure as `reader` reads it: the tool gets the whole text, a
+/// person "<id> did not start: <the line of this start's cause>" (the whole
+/// text is in the log, `registry::owned`).
+fn not_started(class: Class, model_id: &str, e: NotStarted, reader: Reader) -> String {
+    match reader {
+        Reader::Tool => format!("starting '{model_id}' ({class}) failed: {}", e.text),
+        Reader::People => format!("{model_id} did not start: {}", e.line),
     }
 }
 
@@ -304,6 +366,7 @@ async fn model_apply(
     state: &SharedState,
     class: Class,
     model_id: &str,
+    reader: Reader,
 ) -> Result<ContainerAnswer, String> {
     if !state.runtime().contains(class, model_id) {
         // §3.6: "running → stop + start (fresh argv); **not running → no-op**".
@@ -314,7 +377,7 @@ async fn model_apply(
         // named as configured, and nothing is started.
         let snap = state.snapshot();
         if model_runtime(&snap, class, model_id).is_none() {
-            return Err(format!("no {class} model '{model_id}' is configured"));
+            return Err(format!("No {class} model '{model_id}' is configured"));
         }
         return Ok(ContainerAnswer::Done(dto::ModelDone {
             applied: Some(false),
@@ -399,7 +462,7 @@ async fn model_apply(
             )
         }));
     }
-    match start_model(state, class, model_id).await {
+    match start_model_said(state, class, model_id).await {
         Ok(port) => Ok(ContainerAnswer::Done(dto::ModelDone {
             port: Some(port),
             warnings: entry_warnings(state, class, model_id),
@@ -407,12 +470,10 @@ async fn model_apply(
                 class,
                 model_id,
                 true,
-                format!(
-                    "'{model_id}' ({class}) is up on port {port} with the current configuration"
-                ),
+                format!("'{model_id}' is running with the current configuration"),
             )
         })),
-        Err(e) => Err(format!("starting '{model_id}' ({class}) failed: {e}")),
+        Err(e) => Err(not_started(class, model_id, e, reader)),
     }
 }
 
@@ -776,7 +837,7 @@ async fn group_start(
         already_running,
         held,
         errors,
-        note: "Group start only starts models flagged warm_start — starting every configured \
+        note: "Group start only starts the models that start with lmgw (warm_start) — starting every configured \
                model in a class could ask for more VRAM than the box has. Start any other \
                model on demand with model=<id> action=start."
             .to_string(),
@@ -1026,6 +1087,35 @@ pub async fn container(
     force: bool,
     tail: Option<i64>,
 ) -> Result<ContainerAnswer, String> {
+    let args = (target, model, action, force, tail);
+    container_for(state, args, Reader::Tool)
+        .await
+        .map_err(|r| r.message)
+}
+
+/// [`container`] for the dashboard: the GPU hold's refusal is code
+/// `gpu_hold` with a sentence, and a failed start, restart or apply says the
+/// model did not start and the line of this start that names why (the whole
+/// text is in the gateway's log and the container's own logs).
+pub async fn container_for_people(
+    state: &SharedState,
+    target: Option<&str>,
+    model: Option<&str>,
+    action: &str,
+    force: bool,
+    tail: Option<i64>,
+) -> Result<ContainerAnswer, crate::principal::Refusal> {
+    let args = (target, model, action, force, tail);
+    container_for(state, args, Reader::People).await
+}
+
+type ContainerArgs<'a> = (Option<&'a str>, Option<&'a str>, &'a str, bool, Option<i64>);
+
+async fn container_for(
+    state: &SharedState,
+    (target, model, action, force, tail): ContainerArgs<'_>,
+    reader: Reader,
+) -> Result<ContainerAnswer, crate::principal::Refusal> {
     let snap = state.snapshot();
     let model = model.map(str::trim).filter(|s| !s.is_empty());
     let target = target.map(str::trim).filter(|s| !s.is_empty());
@@ -1054,7 +1144,15 @@ pub async fn container(
         }),
     };
     if snap.settings.hold.active && held && matches!(action, "start" | "restart") {
-        return Err(hold_refusal(action));
+        return Err(match reader {
+            Reader::Tool => hold_refusal(action).into(),
+            Reader::People => crate::principal::Refusal {
+                status: axum::http::StatusCode::BAD_REQUEST,
+                field: None,
+                code: "gpu_hold",
+                message: HOLD_FOR_PEOPLE.to_string(),
+            },
+        });
     }
     // A benchmark run holds the card (benchmark design §3.2): the same gate,
     // for `apply` too — its stop would be followed by a start the lease
@@ -1062,12 +1160,13 @@ pub async fn container(
     if let Some(l) = &snap.gpu_lease {
         if matches!(action, "start" | "restart" | "apply") {
             return Err(format!(
-                "benchmark run {} has the GPU to itself, so '{action}' is refused before \
+                "Benchmark run {} has the GPU to itself, so '{action}' is refused before \
                  anything is stopped — nothing starts on the GPU until the run ends. Wait for \
                  it, cancel it (Benchmarks page, or lmgw__bench_cancel), or use action=stop, \
                  status or logs.",
                 l.run_id
-            ));
+            )
+            .into());
         }
     }
 
@@ -1087,26 +1186,28 @@ pub async fn container(
         let mid = model.expect("model_class is only Some when model is Some");
         return match action {
             "status" => model_status(state, class, mid).await,
-            "start" => model_start(state, class, mid).await,
+            "start" => model_start(state, class, mid, reader).await,
             "stop" => model_stop(state, class, mid, force).await,
-            "restart" | "apply" => model_apply(state, class, mid).await,
+            "restart" | "apply" => model_apply(state, class, mid, reader).await,
             "logs" => model_logs(state, class, mid, tail.unwrap_or(60)).await,
             other => Err(format!(
-                "unknown action '{other}' (status|start|stop|restart|apply|logs)"
+                "Unknown action '{other}' (status|start|stop|restart|apply|logs)"
             )),
-        };
+        }
+        .map_err(Into::into);
     }
 
-    let class_filter = group_target.ok_or("pass target or model")?;
+    let class_filter = group_target.ok_or_else(|| "Pass target or model".to_string())?;
     match action {
         "status" => group_status(state, class_filter).await,
         "start" => group_start(state, class_filter).await,
         "stop" => group_stop(state, class_filter, force).await,
         "restart" => group_restart(state, class_filter).await,
         "apply" => group_apply(state, class_filter).await,
-        "logs" => Err("action 'logs' requires model=<id> — there is no group log stream".into()),
+        "logs" => Err("The action 'logs' needs model=<id> — there is no group log stream".into()),
         other => Err(format!(
-            "unknown action '{other}' (status|start|stop|restart|apply)"
+            "Unknown action '{other}' (status|start|stop|restart|apply)"
         )),
     }
+    .map_err(Into::into)
 }

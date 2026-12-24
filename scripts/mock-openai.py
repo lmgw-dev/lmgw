@@ -15,6 +15,11 @@ Two shapes for `/chat/completions`, picked off the request body:
   exercising anything that measures a live stream (the sidebar pulse's tok/s
   readout: STREAM_DELAY=0.05 lands around 20 tok/s). Without `stream` the same
   answer comes back as one JSON body.
+* **Title** (no `stream`, the system message asked again as the last user
+  message) — the question the Chat asks a conversation's own model after its
+  first reply (`web/chat/model_title.rs`): answered with the first line with
+  text of the first user message, so a drive finds a conversation by its first
+  line, as a model that titles that way would name it.
 
 * **Tool calls** (`TOOL_SCRIPT` set) — a request that carries `tools` is
   answered with the next scripted turn's tool calls (`finish_reason:
@@ -83,6 +88,14 @@ Environment:
   IMAGE_DELAY=<s>    delay before `/images/generations` and `/images/edits` answer
                      (default 0): long enough to see the Chat's live pane of an
                      image call (scripts/drive/chat-media.json)
+  MODELS=<a,b>       the model ids `GET …/models` lists (default "triage"), in the catalog
+                     shape of the protocol that asks: Gemini's for `/v1beta/models` or an
+                     `x-goog-api-key`, Anthropic's for an `anthropic-version` header, else
+                     OpenAI's; a query (`?limit=`, `?output_modalities=`) is ignored. So one
+                     mock answers every upstream row of a dev copy (scripts/dev-copy.sh copy
+                     points them all at its port + 100)
+  REQUEST_LOG=<path> append one line per request: time, method, path, status and the
+                     shape a models list was answered in (never headers, keys or bodies)
 
 `/images/generations` and `/images/edits` answer OpenAI-shaped with one PNG as
 `b64_json` (or the request's `n`), a gradient of the asked `size` (at most
@@ -116,6 +129,9 @@ SPEECH_WAV = os.environ.get("SPEECH_WAV", "")
 TRANSCRIPT = os.environ.get("TRANSCRIPT", "Hello there.")
 VOICES = [v.strip() for v in os.environ.get("VOICES", "alba").split(",") if v.strip()]
 IMAGE_DELAY = float(os.environ.get("IMAGE_DELAY", "0"))
+MODELS = [m.strip() for m in os.environ.get("MODELS", "triage").split(",") if m.strip()] or ["triage"]
+REQUEST_LOG = os.environ.get("REQUEST_LOG", "")
+LOG_LOCK = threading.Lock()
 IMAGE_COUNT = itertools.count()
 
 
@@ -325,6 +341,17 @@ def echo_pieces(messages):
     return re.findall(r"\S+\s*", f"Echo: {last}")
 
 
+def title_answer(messages):
+    """The Chat's title question (its system message asked again as the last
+    user message): the first user message's first line with text, else None."""
+    if len(messages) < 3 or messages[0].get("role") != "system":
+        return None
+    if messages[-1].get("role") != "user" or message_text(messages[-1]) != message_text(messages[0]):
+        return None
+    first = next((message_text(m) for m in messages[1:-1] if m.get("role") == "user"), "")
+    return next((line.strip() for line in first.splitlines() if line.strip()), "")
+
+
 def trailing_tool_results(messages):
     """Contents of the tool messages ending the conversation, or None."""
     out = []
@@ -361,6 +388,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def log_request(self, code="-", size="-"):
+        # One line per request in REQUEST_LOG (method, path, status, the catalog shape a models
+        # list was answered in); headers, keys and bodies are never written.
+        # One handler serves every request of a kept-alive connection: the shape is this one's.
+        dialect = self.__dict__.pop("dialect", None)
+        if REQUEST_LOG:
+            line = f"{time.strftime('%H:%M:%S')} {self.command} {self.path} {code}"
+            if dialect:
+                line += f" {dialect}"
+            with LOG_LOCK, open(REQUEST_LOG, "a") as f:
+                f.write(line + "\n")
+
     def _json(self, code, body):
         raw = json.dumps(body).encode()
         self.send_response(code)
@@ -386,10 +425,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.split("?", 1)[0].endswith("/audio/voices"):
             self._json(200, {"voices": VOICES})
-        elif self.path.endswith("/models"):
-            self._json(200, {"object": "list", "data": [{"id": "triage", "object": "model"}]})
+        elif self.path.split("?", 1)[0].endswith("/models"):
+            self._json(200, self.models_list())
         else:
             self._json(404, {"error": {"message": "not found"}})
+
+    def models_list(self):
+        """MODELS in the catalog shape of the protocol that asked: Gemini's (`/v1beta/models` or
+        an `x-goog-api-key`), Anthropic's (an `anthropic-version` header), else OpenAI's."""
+        path = self.path.split("?", 1)[0]
+        if path.endswith("/v1beta/models") or self.headers.get("x-goog-api-key"):
+            self.dialect = "gemini"
+            return {"models": [{"name": f"models/{m}", "displayName": m, "inputTokenLimit": 32768,
+                                "outputTokenLimit": 8192,
+                                "supportedGenerationMethods": ["generateContent"]} for m in MODELS]}
+        if self.headers.get("anthropic-version"):
+            self.dialect = "anthropic"
+            return {"data": [{"id": m, "type": "model", "display_name": m,
+                              "created_at": "2026-01-01T00:00:00Z"} for m in MODELS],
+                    "has_more": False, "first_id": MODELS[0], "last_id": MODELS[-1]}
+        self.dialect = "openai"
+        return {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]}
 
     # --- api-reference tester compat routes (api-docs design §7.5) --------
     # Matched on the path, ahead of the classifier/chat shapes below, which
@@ -487,6 +543,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if DELAY:
             time.sleep(DELAY)
+        title = title_answer(req.get("messages", []))
+        if title is not None:
+            self._json(200, {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "model": req.get("model", "triage"),
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": title},
+                }],
+                "usage": {"prompt_tokens": 60, "completion_tokens": 6, "total_tokens": 66},
+            })
+            return
         schema = req.get("response_format", {}).get("json_schema", {})
         if schema:
             user = "".join(

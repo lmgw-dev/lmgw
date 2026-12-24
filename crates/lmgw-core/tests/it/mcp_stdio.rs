@@ -31,7 +31,7 @@ const LABEL_INSTANCE: &str = lmgw_core::agents::container::LABEL_INSTANCE;
 
 /// A stdio MCP server in POSIX sh: it answers `initialize` and lists one
 /// tool, `echo`, and ends when its stdin closes.
-const SH_SERVER: &str = r#"
+pub(crate) const SH_SERVER: &str = r#"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
@@ -456,6 +456,7 @@ async fn a_run_flag_only_podman_run_takes_is_refused_at_save() {
             writer,
         )
         .await
+        .map_err(String::from)
         .expect_err("--rmi is refused");
         assert!(refused.contains("`--rmi`"), "{refused}");
         assert!(refused.contains("`podman create`"), "{refused}");
@@ -492,6 +493,7 @@ async fn a_run_flag_only_podman_run_takes_is_refused_at_save() {
             writer,
         )
         .await
+        .map_err(String::from)
         .expect_err("-d is refused");
         assert!(
             refused.contains("`-d`") && refused.contains("`--preserve-fds`"),

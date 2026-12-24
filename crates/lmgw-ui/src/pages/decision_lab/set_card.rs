@@ -26,7 +26,7 @@ pub(super) fn loaded_edits(lab: Lab) -> Option<Edits> {
 /// Why "New set run…" cannot open yet; `None` when it can.
 pub(super) fn run_blocked(lab: Lab) -> Option<String> {
     if lab.alias.with(|a| a.trim().is_empty()) {
-        return Some("pick a model".into());
+        return Some("A model is needed".into());
     }
     let qs = lab.form.question_drafts();
     check_questions(&qs).err()
@@ -69,7 +69,7 @@ pub(super) fn SetCard(lab: Lab) -> impl IntoView {
     let save = move || {
         let n = name.get_untracked();
         if n.trim().is_empty() {
-            err.set(Some("give the set a name".into()));
+            err.set(Some("The set needs a name".into()));
             return;
         }
         sets::save_as(
@@ -93,7 +93,7 @@ pub(super) fn SetCard(lab: Lab) -> impl IntoView {
     view! {
         <section class="pref-group lab-card dl-setcard">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"Question set"</h3>
+                <h2 class="lab-h3">"Question set"</h2>
                 <span
                     class="dl-setname"
                     class:none=move || lab.sets.loaded.with(Option::is_none)
@@ -177,7 +177,11 @@ pub(super) fn SetCard(lab: Lab) -> impl IntoView {
                             on:keydown=move |ev: web_sys::KeyboardEvent| {
                                 match ev.key().as_str() {
                                     "Enter" => save(),
-                                    "Escape" => naming.set(false),
+                                    // Its own Esc: the drawer it is in stays open.
+                                    "Escape" => {
+                                        ev.prevent_default();
+                                        naming.set(false);
+                                    }
                                     _ => {}
                                 }
                             }

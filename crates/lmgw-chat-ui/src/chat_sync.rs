@@ -37,7 +37,8 @@
 //!   to leave (`Follow::gone`): a draft in the composer waits for a new
 //!   chat that is made only when the owner presses Send (`gone`), never
 //!   going into another conversation. Any other failed read keeps what the
-//!   page shows, says so once, and the next frame reads again.
+//!   page shows, says so once (not while the host already says that lmgw
+//!   is not answering, `outage`), and the next frame reads again.
 //! - **Coalesced**: one read runs at a time; frames that come meanwhile are
 //!   merged and read once after it.
 //!
@@ -46,11 +47,13 @@
 //! stored.
 
 mod gone;
+pub(crate) mod outage;
 mod own_delete;
 mod plan;
 mod reads;
 mod rows;
 mod rules;
+mod title;
 
 use leptos::prelude::*;
 use lmgw_api_types::chat::ThreadList;
@@ -232,12 +235,32 @@ struct Wants {
     /// The last read of the open thread failed, and said so: the next
     /// failure is only logged.
     failing: bool,
+    /// The host's "lmgw is not answering" (`outage`).
+    down: outage::HostDown,
 }
 
 /// Follow the page's live updates for its lifetime.
 pub(super) fn follow(f: Follow) {
     let inbox = super::chat_live::use_chat_updates().changes;
-    let wants = StoredValue::new(Wants::default());
+    let wants = StoredValue::new(Wants {
+        down: outage::HostDown::of_host(),
+        ..Wants::default()
+    });
+    // The head's title is the list row's.
+    title::follow(f);
+    // The list's marks for a streaming reply and one not seen yet.
+    let listed = Memo::new(move |_| {
+        let answered = matches!(f.list.state.get(), Some(Ok(()))) && !f.list.view_archived.get();
+        answered.then(|| {
+            let mut ids: std::collections::BTreeSet<i64> =
+                f.list.threads.with(|t| t.iter().map(|t| t.id).collect());
+            f.list
+                .temporary
+                .with(|t| ids.extend(t.iter().map(|t| t.id)));
+            ids
+        })
+    });
+    crate::chat_live::unread::track(f.streaming, f.current_id, listed);
     // What came before the page: it reads everything as it opens.
     inbox.take();
     Effect::new(move |_| {
@@ -368,16 +391,18 @@ async fn read_open(f: Follow, wants: StoredValue<Wants>, id: i64) {
             return;
         }
         // What the page shows stays; the next frame reads it again.
+        // The host says lmgw is not answering, and reads again once it
+        // does (`outage`).
         Err(e) => {
             leptos::logging::warn!("reading the open conversation again failed: {e}");
+            if outage::said_by_host(&e, wants.try_with_value(|w| w.down).unwrap_or_default()) {
+                return;
+            }
             let first = wants
                 .try_update_value(|w| !std::mem::replace(&mut w.failing, true))
                 .unwrap_or(false);
             if first {
-                f.toasts.warn(format!(
-                    "reading the open conversation again failed: {e} — it shows what it \
-                     showed, and is read again on the next change"
-                ));
+                f.toasts.err_for("Reading the conversation again", e);
             }
             return;
         }

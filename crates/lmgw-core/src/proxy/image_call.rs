@@ -44,6 +44,7 @@ use crate::ingress::ClientProto;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
 
+use super::hand_on::{along, Ask};
 use super::{RequestCtx, StopSignal};
 
 mod answer;
@@ -56,6 +57,8 @@ mod openai;
 mod pace;
 mod unchanged;
 pub(crate) mod upscale;
+/// A video call: the local half with sd-server's `vid_gen` job.
+pub(crate) mod video;
 
 pub(crate) use observe::{MediaProgress, Steps};
 
@@ -149,6 +152,18 @@ pub(crate) enum Follows {
     Steps,
     /// Its steps and previews (the Chat): the row's preview mode.
     Previews,
+}
+
+/// A caller's claim hook, taken before a local fallback reached at the send
+/// is admitted as it is before the route resolve picked (design §4.3): the
+/// claim is let go for a GPU row there too, so the fallback's admission does
+/// not wait for room behind the request it serves.
+struct ClaimHook<'h>(&'h dyn Hooks);
+
+impl crate::gate::chain::BeforeLocal for ClaimHook<'_> {
+    fn before_admit<'a>(&'a self, route: &'a Route) -> Erased<'a, ()> {
+        self.0.before_admit(route)
+    }
 }
 
 /// No hooks: a caller with no claim to let go.
@@ -246,13 +261,12 @@ pub(crate) async fn run(
     super::policy_checked_call(state, proto, ctx, call.alias, RequestClass::Image).await?;
     let in_flight = super::count::InFlight::start(&state.telemetry);
     let taken: cancel::Taken = Arc::new(Mutex::new(None));
-    let mut send = Box::pin(open_and_send(
-        state,
-        &call,
-        hooks,
-        taken.clone(),
-        ctx.origin(),
-    ));
+    let check = RouteCheck::Image(IMAGE_GENERATIONS_ENDPOINT);
+    let claim = ClaimHook(hooks);
+    let ask = Ask::public(ctx, call.alias, check, RequestClass::Image, started)
+        .labelled(proto)
+        .before_local(&claim);
+    let mut send = Box::pin(open_and_send(state, &ask, &call, hooks, taken.clone()));
     let ended: Option<Ended> = tokio::select! {
         biased;
         () = super::stopped(stop) => None,
@@ -295,15 +309,18 @@ pub(crate) async fn run(
     })
 }
 
-/// The gate, the claim hook, admission and the send — as `origin`'s traffic,
-/// the caller's request's (per-request background design §7).
+/// The gate, the claim hook, admission and the send — as `ask`'s traffic,
+/// the caller's request's (per-request background design §7) — and the send
+/// again on each fallback a cloud hop that could not be reached or is out of
+/// quota hands the call to ([`along`]).
 async fn open_and_send(
     state: &SharedState,
+    ask: &Ask<'_>,
     call: &ImageCall<'_>,
     hooks: &dyn Hooks,
     taken: cancel::Taken,
-    origin: crate::runtime::registry::Origin,
 ) -> Ended {
+    let origin = ask.origin;
     // Every action resolves as a generation: a variation runs on any image
     // row, an edit only on an `edit` row, which the row admission settles
     // on is checked for (`job`). A cloud route is checked for the edits
@@ -320,6 +337,27 @@ async fn open_and_send(
         Ok(o) => o,
         Err(f) => return (f.route, f.headers, Err(f.error)),
     };
+    let sent = along(state, ask, opened, |o| async {
+        match send_on(state, call, hooks, taken.clone(), o).await {
+            (route, headers, Ok(done)) => Ok((route, headers, done)),
+            (route, headers, Err(e)) => Err((route, headers, e)),
+        }
+    })
+    .await;
+    match sent {
+        Ok((route, headers, done)) => (route, headers, Ok(done)),
+        Err((route, headers, e)) => (route, headers, Err(e)),
+    }
+}
+
+/// One route's send of [`open_and_send`].
+async fn send_on(
+    state: &SharedState,
+    call: &ImageCall<'_>,
+    hooks: &dyn Hooks,
+    taken: cancel::Taken,
+    opened: crate::gate::Opened,
+) -> Ended {
     let crate::gate::Opened {
         route,
         hold,

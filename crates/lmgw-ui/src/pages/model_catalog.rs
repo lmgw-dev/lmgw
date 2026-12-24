@@ -18,12 +18,12 @@ use serde_json::json;
 
 use super::models::ModelsData;
 use crate::catalog::{use_model_catalog, ModelCatalog};
-use crate::fmt::{grouped, hue_for, local_datetime, of, per_mtok, price};
+use crate::fmt::{grouped, hue_for, iso_datetime, local_day, of, per_mtok, price};
 use crate::url_state::use_query_signal;
 use crate::widgets::model_picker::ctx_label;
 use crate::widgets::{
-    filter_words, use_toasts, ConfirmButton, FilterBar, GroupRow, Ico, Icon, MenuItem, PageFrame,
-    PageMode, RowMenu, Select, Toasts,
+    fig_or_dash, filter_words, use_toasts, ConfirmButton, FilterBar, GroupRow, Ico, Icon, MenuItem,
+    PageFrame, PageMode, RowMenu, Select, Toasts,
 };
 
 const COLS: u32 = 8;
@@ -495,6 +495,34 @@ pub fn ModelCatalogPage() -> impl IntoView {
 
     let in_scope = move |u: &Upstream| upstream.with(|s| s.is_empty() || *s == u.name);
 
+    // Every count waits for its read: the upstream list, then each
+    // upstream's catalog (read, or failed). Before that a figure is "—" and
+    // the count line says Loading, never a 0 that would say none.
+    let counted = Memo::new(move |_| {
+        data.full.with(Option::is_some)
+            && catalogs.with(|m| {
+                upstreams.with(|us| {
+                    us.iter().all(|u| {
+                        matches!(m.get(&u.id), Some((_, Fetch::Ready(_) | Fetch::Failed(_))))
+                    })
+                })
+            })
+    });
+    let counted_or = move |n: usize| counted.get().then_some(n);
+
+    // Back after an outage: the upstreams and every catalog are read again.
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() {
+            data.load();
+            for u in upstreams.get_untracked() {
+                fetch(u);
+            }
+        }
+        n
+    });
+
     let rail = Memo::new(move |_| {
         let mut r = Rail::default();
         let mut vendors: BTreeMap<String, usize> = BTreeMap::new();
@@ -886,7 +914,7 @@ pub fn ModelCatalogPage() -> impl IntoView {
         rail.with(|r| {
             let mut v = vec![(
                 String::new(),
-                format!("All upstreams · {}", grouped(r.everything as u64)),
+                format!("All upstreams · {}", fig_or_dash(counted_or(r.everything))),
             )];
             for (u, n, err) in &r.upstreams {
                 let size = match (n, err) {
@@ -901,7 +929,10 @@ pub fn ModelCatalogPage() -> impl IntoView {
     });
     let vendor_opts = Signal::derive(move || {
         rail.with(|r| {
-            let mut v = vec![(String::new(), format!("All vendors · {}", r.vendors.len()))];
+            let mut v = vec![(
+                String::new(),
+                format!("All vendors · {}", fig_or_dash(counted_or(r.vendors.len()))),
+            )];
             v.extend(
                 r.vendors
                     .iter()
@@ -946,6 +977,9 @@ pub fn ModelCatalogPage() -> impl IntoView {
                         shown=Signal::derive(move || shown.with(|s| s.keys.len()))
                         total=Signal::derive(move || shown.with(|s| s.total))
                         noun="models"
+                        status=Signal::derive(move || {
+                            if counted.get() { String::new() } else { "Loading…".to_string() }
+                        })
                         chips=chips
                         extra=move || bulk
                         on_clear=Callback::new(move |()| {
@@ -960,7 +994,7 @@ pub fn ModelCatalogPage() -> impl IntoView {
                 <div class="rail-head">"Upstreams"</div>
                 <RailItem
                     label="All upstreams"
-                    count=Signal::derive(move || rail.with(|r| Some(r.everything)))
+                    count=Signal::derive(move || rail.with(|r| counted_or(r.everything)))
                     active=Signal::derive(move || upstream.with(String::is_empty))
                     on_pick=Callback::new(move |()| pick_upstream(String::new()))
                 />
@@ -989,22 +1023,22 @@ pub fn ModelCatalogPage() -> impl IntoView {
                 <div class="rail-head">"Visibility"</div>
                 <RailItem
                     label="Listed + hidden"
-                    count=Signal::derive(move || rail.with(|r| Some(r.all)))
+                    count=Signal::derive(move || rail.with(|r| counted_or(r.all)))
                     active=Signal::derive(move || hidden_only.with(|h| h != "1"))
                     on_pick=Callback::new(move |()| hidden_only.set(String::new()))
                 />
                 <RailItem
                     label="Hidden"
-                    count=Signal::derive(move || rail.with(|r| Some(r.hidden)))
+                    count=Signal::derive(move || rail.with(|r| counted_or(r.hidden)))
                     active=Signal::derive(move || hidden_only.with(|h| h == "1"))
                     on_pick=Callback::new(move |()| hidden_only.set("1".into()))
                 />
                 <div class="rail-head">
-                    "Vendors" <span class="count">{move || rail.with(|r| r.vendors.len())}</span>
+                    "Vendors" <span class="count">{move || fig_or_dash(rail.with(|r| counted_or(r.vendors.len())))}</span>
                 </div>
                 <RailItem
                     label="All vendors"
-                    count=Signal::derive(move || rail.with(|r| Some(r.all)))
+                    count=Signal::derive(move || rail.with(|r| counted_or(r.all)))
                     active=Signal::derive(move || vendor.with(String::is_empty))
                     on_pick=Callback::new(move |()| vendor.set(String::new()))
                 />
@@ -1040,7 +1074,7 @@ pub fn ModelCatalogPage() -> impl IntoView {
                         }
                     >
                         "Hidden only"
-                        <span class="count">{move || rail.with(|r| grouped(r.hidden as u64))}</span>
+                        <span class="count">{move || fig_or_dash(rail.with(|r| counted_or(r.hidden)).map(|n| grouped(n as u64)))}</span>
                     </button>
                 </div>
                 <For
@@ -1074,20 +1108,11 @@ pub fn ModelCatalogPage() -> impl IntoView {
                         }
                     }
                 </For>
-                {move || {
-                    data.error
-                        .get()
-                        .map(|e| {
-                            view! {
-                                <div class="notice err row">
-                                    "Loading the upstream list failed: " {e}
-                                    <button class="btn ghost sm" on:click=move |_| data.load()>
-                                        "Retry"
-                                    </button>
-                                </div>
-                            }
-                        })
-                }}
+                <crate::widgets::LoadError
+                    what="the upstream list"
+                    error=Signal::derive(move || data.error.get())
+                    retry=Callback::new(move |()| data.load())
+                />
                 <div class="fill-pane card pad0 catalog-box">
                     <table class="data cat-table">
                         <thead>
@@ -1102,7 +1127,7 @@ pub fn ModelCatalogPage() -> impl IntoView {
                                     />
                                 </th>
                                 {sort_th("Model", SortKey::Name, "")}
-                                {sort_th("Ctx", SortKey::Ctx, "num-h")}
+                                {sort_th("Context", SortKey::Ctx, "num-h")}
                                 <th class="col-p3 num-h" title="The most tokens one response may generate">"Max out"</th>
                                 {sort_th("Price $/M", SortKey::Price, "num-h")}
                                 <th class="col-p2">"Caps"</th>
@@ -1113,13 +1138,15 @@ pub fn ModelCatalogPage() -> impl IntoView {
                         <tbody>
                             <Show when=move || data.full.with(Option::is_none) && data.error.with(Option::is_none)>
                                 <tr>
-                                    <td colspan=COLS class="dim">"Loading…"</td>
+                                    <td colspan=COLS>
+                                        <crate::widgets::Loading what="the catalog list" retry=Callback::new(move |()| data.load())/>
+                                    </td>
                                 </tr>
                             </Show>
                             <Show when=move || data.full.with(Option::is_some) && upstreams.with(Vec::is_empty)>
                                 <tr>
                                     <td colspan=COLS class="wrap dim">
-                                        "No upstream exposes its whole catalog. Turn on “expose all models” for one on "
+                                        "No upstream exposes its whole catalog. Turn on “Expose the whole catalog” for one on "
                                         <a href="/upstreams">"Upstreams"</a>
                                         " and its models are listed here."
                                     </td>
@@ -1128,6 +1155,36 @@ pub fn ModelCatalogPage() -> impl IntoView {
                             <For each=move || shown.with(|s| s.items.clone()) key=|it| it.clone() let:it>
                                 {render(it)}
                             </For>
+                            // Read, with models, and every one filtered out:
+                            // said, with the way back.
+                            <Show when=move || {
+                                counted.get() && shown.with(|s| s.total > 0 && s.keys.is_empty())
+                            }>
+                                <tr class="empty-row">
+                                    <td colspan=COLS class="wrap dim">
+                                        {move || {
+                                            let q = query.get();
+                                            if q.trim().is_empty() {
+                                                "No models match the filter".to_string()
+                                            } else {
+                                                format!("No models match “{}”", q.trim())
+                                            }
+                                        }}
+                                        " "
+                                        <button
+                                            type="button"
+                                            class="btn ghost sm"
+                                            on:click=move |_| {
+                                                query.set(String::new());
+                                                vendor.set(String::new());
+                                                hidden_only.set(String::new());
+                                            }
+                                        >
+                                            "Clear"
+                                        </button>
+                                    </td>
+                                </tr>
+                            </Show>
                         </tbody>
                     </table>
                 </div>
@@ -1254,14 +1311,15 @@ fn CatalogRow(
     };
     let num = |n: Option<u64>| n.map(ctx_label).unwrap_or_else(|| "—".into());
     let tokens = |n: Option<u64>, what: &str| n.map(|n| format!("{} tokens {what}", grouped(n)));
-    let created = e.created.map(|t| local_datetime(t as f64));
+    let created_day = e.created.map(|t| local_day(t as f64));
+    let created_iso = e.created.map(|t| iso_datetime(t as f64));
     let copy = move |text: String| {
         let _ = window().navigator().clipboard().write_text(&text);
         toasts.ok(format!("Copied {text}"));
     };
     let items = Signal::derive(move || {
         vec![
-            MenuItem::new("Alias…", move || {
+            MenuItem::new("Cloud alias…", move || {
                 let bare = id.get_value();
                 let short = bare.rsplit('/').next().unwrap_or(&bare).to_string();
                 alias_edit.set(Some(AliasView {
@@ -1283,7 +1341,7 @@ fn CatalogRow(
             <td class="pick">
                 <input
                     type="checkbox"
-                    aria-label="Select"
+                    aria-label=format!("Select {}", e.name)
                     prop:checked=ticked
                     on:change=move |_| {
                         let k = key.get_value();
@@ -1335,12 +1393,16 @@ fn CatalogRow(
                         }
                     })}
             </td>
-            <td class="num col-p3" title=created.clone()>
-                {created.clone().map(|c| c[..10].to_string()).unwrap_or_else(|| "—".into())}
+            <td class="num col-p3" title=created_iso>
+                {created_day.unwrap_or_else(|| "—".into())}
             </td>
             <td class="actions">
                 <button
                     class="btn ghost sm"
+                    aria-label=move || {
+                        let verb = if is_hidden() { "Unhide" } else { "Hide" };
+                        format!("{verb} {}", name.get_value())
+                    }
                     title=move || {
                         if is_hidden() {
                             "List it in /v1/models again"
@@ -1356,7 +1418,7 @@ fn CatalogRow(
                     {move || if is_hidden() { "Unhide" } else { "Hide" }}
                 </button>
                 " "
-                <RowMenu items=items/>
+                <RowMenu items=items for_name=e.name.clone()/>
             </td>
         </tr>
     }

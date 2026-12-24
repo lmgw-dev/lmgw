@@ -147,7 +147,7 @@ pub fn SettingsTab() -> impl IntoView {
             .await;
             match res {
                 Ok(o) => {
-                    toasts.ok(edit_toast(&o));
+                    toasts.ok_for("Saving the knowledge base", edit_toast(&o));
                     if ctx.scope.alive() {
                         busy.set(false);
                         // What was sent is saved, and the rows say so now;
@@ -205,7 +205,10 @@ pub fn SettingsTab() -> impl IntoView {
         </PrefGroup>
         <SaveToast
             dirty_count=dirty_count
-            invalid=invalid
+            // An older base with no embedding model has its mark under the
+            // picker at once; the pill counts it only once something is
+            // edited (it has nothing to save before).
+            invalid=Signal::derive(move || if dirty_count.get() > 0 { invalid.get() } else { 0 })
             saving=busy
             error=error
             on_save=on_save

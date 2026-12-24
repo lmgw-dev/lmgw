@@ -133,7 +133,11 @@ fn full_row(id: &str) -> NewLocalModel {
 }
 
 async fn create(state: &SharedState, p: CandidateAliasPatch) -> Result<serde_json::Value, String> {
-    ops::backends::to_json(ops::candidate_alias_set(state, p).await)
+    ops::backends::to_json(
+        ops::candidate_alias_set(state, p)
+            .await
+            .map_err(String::from),
+    )
 }
 
 fn patch(action: &str, alias: &str, candidates: &str) -> CandidateAliasPatch {
@@ -418,6 +422,7 @@ async fn a_local_model_cannot_take_an_existing_candidate_aliass_name() {
         },
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("smart"), "{err}");
 }

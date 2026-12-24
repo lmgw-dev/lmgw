@@ -24,19 +24,29 @@ pub(super) fn Sessions(id: i64, refresh: Callback<()>) -> impl IntoView {
                     let _ = crate::session::sign_out().await;
                 }
                 Ok(d) => {
-                    toasts.ok(d.message);
+                    toasts.ok_for("Ending the session", d.message);
                     tick.update(|t| *t = t.wrapping_add(1));
                     refresh.run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Ending the session", e),
             }
         })
     };
     view! {
-        <Suspense fallback=|| view! { <span class="dim">"…"</span> }>
+        <Suspense fallback=|| view! { <crate::widgets::Loading what="the sessions"/> }>
             {move || {
                 list.get().map(|r| match r {
-                    Err(e) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
+                    Err(e) => {
+                        let e = e.to_string();
+                        view! {
+                            <crate::widgets::LoadError
+                                what="the sessions"
+                                error=Signal::stored(Some(e))
+                                retry=Callback::new(move |()| tick.update(|t| *t = t.wrapping_add(1)))
+                            />
+                        }
+                            .into_any()
+                    }
                     Ok(l) if l.sessions.is_empty() => {
                         view! { <p class="dim">"no sessions"</p> }.into_any()
                     }

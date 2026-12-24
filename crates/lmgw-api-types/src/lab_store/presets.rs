@@ -11,6 +11,7 @@ use crate::audio_lab::AudioSettings;
 use crate::decision_lab::QuestionSet;
 use crate::documents_lab::DocumentsLabSettings;
 use crate::image_lab::ImageGenForm;
+use crate::video_lab::VideoGenForm;
 
 /// What a preset holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,14 +26,17 @@ pub enum LabPresetKind {
     AudioSettings,
     /// The Documents lab's options and route.
     DocumentOptions,
+    /// The Video lab's form: a prompt and its settings.
+    VideoPrompt,
 }
 
 impl LabPresetKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::QuestionSet,
         Self::ImagePrompt,
         Self::AudioSettings,
         Self::DocumentOptions,
+        Self::VideoPrompt,
     ];
 
     /// The stored spelling.
@@ -42,6 +46,7 @@ impl LabPresetKind {
             Self::ImagePrompt => "image_prompt",
             Self::AudioSettings => "audio_settings",
             Self::DocumentOptions => "document_options",
+            Self::VideoPrompt => "video_prompt",
         }
     }
 
@@ -56,6 +61,7 @@ impl LabPresetKind {
             Self::ImagePrompt => LabKind::Image,
             Self::AudioSettings => LabKind::Audio,
             Self::DocumentOptions => LabKind::Documents,
+            Self::VideoPrompt => LabKind::Video,
         }
     }
 }
@@ -71,6 +77,7 @@ pub enum LabPresetBody {
     ImagePrompt(Box<ImageGenForm>),
     AudioSettings(Box<AudioSettings>),
     DocumentOptions(Box<DocumentsLabSettings>),
+    VideoPrompt(Box<VideoGenForm>),
 }
 
 impl LabPresetBody {
@@ -80,6 +87,7 @@ impl LabPresetBody {
             Self::ImagePrompt(_) => LabPresetKind::ImagePrompt,
             Self::AudioSettings(_) => LabPresetKind::AudioSettings,
             Self::DocumentOptions(_) => LabPresetKind::DocumentOptions,
+            Self::VideoPrompt(_) => LabPresetKind::VideoPrompt,
         }
     }
 
@@ -90,6 +98,7 @@ impl LabPresetBody {
             Self::ImagePrompt(f) => f.check_fields(),
             Self::AudioSettings(a) => a.check(),
             Self::DocumentOptions(d) => d.check(),
+            Self::VideoPrompt(f) => f.check_fields(),
         }
     }
 }

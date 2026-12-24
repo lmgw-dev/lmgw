@@ -22,9 +22,15 @@ pub(super) fn LocalCard(local: Src<UsageLocalResponse>) -> impl IntoView {
     let tv = RwSignal::new(false);
     view! {
         <div class="card chart-card u-local">
-            <ChartHead title="Local vs cloud" note="Tokens in this window" tv=tv/>
-            <CardErr err=local.err/>
-            <div class="chart-box" node_ref=node class:stale=move || local.stale()>
+            <ChartHead level=2 title="Local vs cloud" note="Tokens in this window" tv=tv/>
+            <CardErr err=local.err retry=local.retry what="the local and cloud split"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || local.stale()
+                style:min-height=pending_room(local, "u-local", Some(width), move || LOCAL_ROOM)
+            >
+                <CardLoading src=local what="the local and cloud split"/>
                 {move || {
                     let w = width.get();
                     let Some(l) = local.data.get() else { return ().into_any() };
@@ -40,10 +46,19 @@ pub(super) fn LocalCard(local: Src<UsageLocalResponse>) -> impl IntoView {
                     let lw = (share * w).clamp(0.0, w);
                     let chart = || {
                         view! {
+                        // The shares stand above the bar in chart text: on
+                        // the fills they read at 3.3-4:1, and a small local
+                        // share's label lay on the cloud colour.
                         <svg width=w height="74" viewBox=format!("0 0 {w:.0} 74")>
+                            <text x="0" y="10" class="axl">
+                                {format!("{} local", pct(share))}
+                            </text>
+                            <text x=w y="10" class="axl" text-anchor="end">
+                                {format!("{} cloud", pct(1.0 - share))}
+                            </text>
                             <rect
                                 x="0"
-                                y="14"
+                                y="16"
                                 width=(lw - 1.0).max(0.0)
                                 height="26"
                                 rx="4"
@@ -51,26 +66,13 @@ pub(super) fn LocalCard(local: Src<UsageLocalResponse>) -> impl IntoView {
                             ></rect>
                             <rect
                                 x=lw + 1.0
-                                y="14"
+                                y="16"
                                 width=(w - lw - 1.0).max(0.0)
                                 height="26"
                                 rx="4"
                                 fill="var(--c1)"
                             ></rect>
-                            <text x="10" y="31" fill="var(--bg0)" font-size="12" font-weight="600">
-                                {format!("{} local", pct(share))}
-                            </text>
-                            <text
-                                x=w - 10.0
-                                y="31"
-                                fill="var(--bg0)"
-                                font-size="12"
-                                font-weight="600"
-                                text-anchor="end"
-                            >
-                                {pct(1.0 - share)}
-                            </text>
-                            <text x="0" y="58" class="ax">
+                            <text x="0" y="60" class="ax">
                                 {format!(
                                     "{} local tokens · {} cloud",
                                     compact(l.local_tokens as f64),
@@ -171,9 +173,15 @@ pub(super) fn PerfCard(
     let tv = RwSignal::new(false);
     view! {
         <div class="card chart-card u-perf">
-            <ChartHead title="Local decode throughput" note="Tokens/s per model" explain="Per bucket, from llama.cpp's own timings: all tokens over all time, never an average of rates." tv=tv/>
-            <CardErr err=by_alias.err/>
-            <div class="chart-box" node_ref=node class:stale=move || by_alias.stale()>
+            <ChartHead level=2 title="Local decode throughput" note="Tokens/s per model" explain="Per bucket, from llama.cpp's own timings: all tokens over all time, never an average of rates." tv=tv/>
+            <CardErr err=by_alias.err retry=by_alias.retry what="the series per model"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || by_alias.stale()
+                style:min-height=pending_room(by_alias, "u-perf", Some(width), move || chart_height(width.get()) + LEGEND_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=by_alias what="the series per model"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = by_alias.data.get() else { return ().into_any() };
@@ -363,13 +371,20 @@ pub(super) fn HeatCard(heat: Src<UsageHeatResponse>, tips: Tips) -> impl IntoVie
     view! {
         <div class="card chart-card u-heat">
             <ChartHead
+                level=2
                 title="When"
                 note="Requests by weekday and hour"
                 explain="Requests summed over the window, in local time. A cell is every such hour added up, not a rate."
                 tv=tv
             />
-            <CardErr err=heat.err/>
-            <div class="chart-box" node_ref=node class:stale=move || heat.stale()>
+            <CardErr err=heat.err retry=heat.retry what="the weekday and hour grid"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || heat.stale()
+                style:min-height=pending_room(heat, "u-heat", Some(width), move || chart_height(width.get()) + SCALE_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=heat what="the weekday and hour grid"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = heat.data.get() else { return ().into_any() };

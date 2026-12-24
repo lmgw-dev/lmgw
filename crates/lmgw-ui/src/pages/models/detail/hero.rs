@@ -29,7 +29,7 @@ pub(in crate::pages::models) fn Hero(
                 <Icon ico=class.icon()/>
             </div>
             <div class="hero-text">
-                <h1>{move || name.get()}</h1>
+                <h2>{move || name.get()}</h2>
                 <div class="sub" class:mono-sub=move || !sub_plain.get() title=move || sub.get()>{move || sub.get()}</div>
                 <div class="chips">
                     {move || row.get().map(|r| view! { <Chips r=r/> })}
@@ -42,6 +42,7 @@ pub(in crate::pages::models) fn Hero(
 #[component]
 fn Chips(r: Row) -> impl IntoView {
     let live = crate::live::use_live();
+    let ops = crate::ops_state::use_ops();
     let catalog = crate::catalog::use_model_catalog();
     let r = StoredValue::new(r);
     let (class, mid) = r.with_value(|r| (r.class, r.model_id.clone()));
@@ -77,8 +78,21 @@ fn Chips(r: Row) -> impl IntoView {
             }
             .into_any();
         }
-        let (dot, word) = r.with_value(|row| rt.with(|x| state_of(row, x.as_ref(), false)));
+        let doing = class
+            .runtime()
+            .and_then(|c| mid.with_value(|m| ops.doing(&crate::ops_state::model_key(c, m))));
+        let held = super::held_now(live);
+        let (dot, word) =
+            r.with_value(|row| rt.with(|x| state_of(row, x.as_ref(), false, doing, held)));
         let mut text = word;
+        // A name an alias takes says so in its own chip.
+        let shadowed = r.with_value(|r| r.shadow.is_some());
+        if text == "On hold" && !shadowed {
+            text.push_str(&format!(
+                " · {}",
+                r.with_value(super::super::list::held_line)
+            ));
+        }
         if dot == Dot::Running {
             if let Some(b) = vram.get() {
                 text.push_str(&format!(" · {} VRAM", fmt_bytes(b)));
@@ -179,16 +193,37 @@ fn Chips(r: Row) -> impl IntoView {
         })
     };
 
-    let (note, licence, fallback, deferrals, name) = r.with_value(|r| {
+    let (note, licence, fallback, gone, deferrals, name, shadow) = r.with_value(|r| {
         (
             r.note.clone(),
             r.licence.clone(),
             r.fallback.clone(),
+            r.fallback_gone,
             r.deferrals_24h,
             r.name.clone(),
+            r.shadow.clone(),
         )
     });
+    let shadow_chip = shadow.map(|s| {
+        let line = s.line();
+        let sentence = s.sentence(&name);
+        let mut c = line.chars();
+        let line: String = c
+            .next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default();
+        view! { <span class="chip warn" title=sentence>{line}</span> }
+    });
     let fallback_chip = match fallback {
+        Some(f) if gone => view! {
+            <span
+                class="chip warn"
+                title=format!("Fallback {f} is gone: no model or alias has that name any more, so nothing answers when {name} can't")
+            >
+                {format!("Fallback → {f} (gone)")}
+            </span>
+        }
+        .into_any(),
         Some(f) => view! {
             <span class="chip" title=format!("Fallback {f}: answers when {name} can't")>
                 {format!("Fallback → {f}")}
@@ -204,6 +239,7 @@ fn Chips(r: Row) -> impl IntoView {
     };
     view! {
         {state}
+        {shadow_chip}
         {extras}
         {move || facts().into_iter().map(|f| view! { <span class="chip">{f}</span> }).collect_view()}
         {(!note.is_empty()).then(|| view! { <span class="chip">{note}</span> })}

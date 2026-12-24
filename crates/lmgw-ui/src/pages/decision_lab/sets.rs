@@ -69,6 +69,7 @@ pub(super) fn set_of(p: &LabPresetView) -> &QuestionSet {
     match &p.preset {
         LabPresetBody::QuestionSet(s) => s,
         LabPresetBody::ImagePrompt(_)
+        | LabPresetBody::VideoPrompt(_)
         | LabPresetBody::AudioSettings(_)
         | LabPresetBody::DocumentOptions(_) => &NONE,
     }
@@ -256,7 +257,8 @@ pub(super) fn save_as(lab: Lab, name: String, err: RwSignal<Option<String>>, don
             Ok(p) => {
                 // The form is the set now: its questions are what was loaded.
                 lab.form.load_questions(set_of(&p).questions.clone());
-                lab.toasts.ok(format!("saved as the set '{}'", p.name));
+                lab.toasts
+                    .ok_for("Saving the set", format!("Saved as the set '{}'", p.name));
                 put(lab, p, true);
                 lab.sets.conflict.set(None);
                 err.set(None);
@@ -283,14 +285,17 @@ pub(super) fn update_loaded(lab: Lab) {
         match api::post::<LabPresetView, _>(href, &body).await {
             Ok(p) => {
                 lab.form.load_questions(set_of(&p).questions.clone());
-                lab.toasts.ok(format!("the set '{}' is updated", p.name));
+                lab.toasts.ok_for(
+                    "Updating the set",
+                    format!("The set '{}' is updated", p.name),
+                );
                 put(lab, p, true);
                 lab.sets.conflict.set(None);
             }
             Err(api::Error::Api(e)) if e.code == "set_changed" => {
                 lab.sets.conflict.set(Some(e.message));
             }
-            Err(e) => lab.toasts.err(format!("Update set failed: {e}")),
+            Err(e) => lab.toasts.err_for("Updating the set", e),
         }
     });
 }
@@ -308,7 +313,7 @@ pub(super) fn load_set(lab: Lab, p: LabPresetView) {
             lab.alias.set(model);
         } else {
             lab.toasts.err(format!(
-                "the set's model '{model}' is not listed here: the head model stays {}",
+                "The set's model '{model}' is not listed here: the head model stays {}",
                 lab.alias.get_untracked()
             ));
         }
@@ -333,10 +338,10 @@ pub(super) fn reload_loaded(lab: Lab) {
                 lab.sets.loaded.set(None);
                 lab.sets.conflict.set(None);
                 lab.toasts
-                    .err("the set was deleted: Save as set keeps the form's questions");
+                    .err("The set was deleted: Save as set keeps the form's questions");
                 reload(lab);
             }
-            Err(e) => lab.toasts.err(format!("reading the set failed: {e}")),
+            Err(e) => lab.toasts.err_for("Reading the set", e),
         }
     });
 }
@@ -387,9 +392,9 @@ pub(super) fn delete(lab: Lab, id: i64) {
                     lab.sets.loaded.set(None);
                     lab.sets.conflict.set(None);
                 }
-                lab.toasts.ok("set deleted");
+                lab.toasts.ok_for("Deleting the set", "Set deleted");
             }
-            Err(e) => lab.toasts.err(format!("delete failed: {e}")),
+            Err(e) => lab.toasts.err_for("Deleting the set", e),
         }
     });
 }

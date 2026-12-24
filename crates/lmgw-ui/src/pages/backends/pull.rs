@@ -133,7 +133,7 @@ fn PullBody(reference: String, job: Option<i64>, open: RwSignal<bool>) -> impl I
                         read_status();
                     }
                 }
-                Err(e) => toasts.err(format!("pull {r}: {e}")),
+                Err(e) => toasts.err_for(&format!("Pulling {r}"), e),
             }
         });
     };
@@ -317,7 +317,7 @@ fn PullBody(reference: String, job: Option<i64>, open: RwSignal<bool>) -> impl I
                             }
                                 .into_any()
                         }
-                        "canceled" => view! { <div class="dim">"The pull was canceled; nothing changed."</div> }.into_any(),
+                        "canceled" => view! { <div class="dim">"The pull was cancelled; nothing changed."</div> }.into_any(),
                         _ => {
                             view! {
                                 <div class="wiz-err">

@@ -1,5 +1,8 @@
 [
  {
+  "js": "'Chat profiles: Discard on a draft and on a stored row, the guard on the header\\'s back and on New, and Ctrl+S on a clean and on a changed editor, whose save must be REFUSED for its Discard steps: run it with --block-writes (scripts/chat-drives.sh does). Run: scripts/ui-drive.py scripts/drive/chat-profiles-discard.json --block-writes --token-file <dir>.token --base http://<addr>'"
+ },
+ {
   "nav": "/chat/profiles"
  },
  {
@@ -18,7 +21,7 @@
   "label": "nothing picked: the status page, no editor"
  },
  {
-  "expect": "document.querySelector('.detail-hero h1')?.textContent === 'Chat profiles' && !document.querySelector('.save-toast.show')",
+  "expect": "document.querySelector('.detail-hero h2')?.textContent === 'Chat profiles' && !document.querySelector('.save-toast.show')",
   "label": "the status page names the list"
  },
  {

@@ -878,7 +878,7 @@ fn BuildForm(seed: EditorSeed, open: RwSignal<bool>) -> impl IntoView {
     });
     let engine_opts = Signal::derive(|| {
         opts(&[
-            ("llama", "llama.cpp (chat, aux)"),
+            ("llama", "llama.cpp (chat, embeddings)"),
             ("audio", "audio.cpp (audio)"),
             ("sdcpp", "sd.cpp (image)"),
         ])
@@ -901,7 +901,10 @@ fn BuildForm(seed: EditorSeed, open: RwSignal<bool>) -> impl IntoView {
             untested("cuda", ""),
             untested("vulkan", " (untested)"),
             untested("rocm", " (untested)"),
-            untested("cpu", " only (untested)"),
+            (
+                "cpu".to_string(),
+                "None: runs on the CPU (untested)".to_string(),
+            ),
         ]
     });
     let role_opts = Signal::derive(|| {
@@ -1715,7 +1718,7 @@ fn BuildForm(seed: EditorSeed, open: RwSignal<bool>) -> impl IntoView {
                 {move || if busy_is("save") { "Saving…" } else { "Save" }}
             </button>
             <button class="btn primary" disabled=any_busy on:click=move |_| save(true)>
-                {move || if busy_is("run") { "Saving…" } else { "Save & Run" }}
+                {move || if busy_is("run") { "Saving…" } else { "Save and run" }}
             </button>
         </ModalFooter>
     }

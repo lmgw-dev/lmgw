@@ -262,20 +262,20 @@ pub fn name_problem(name: &str) -> Option<String> {
     if t.is_empty() {
         Some("A profile needs a name".to_string())
     } else if t.eq_ignore_ascii_case(RESERVED_NAME) {
-        Some("\"Default\" is no profile (it is what a thread has without one)".to_string())
+        Some("\"Default\" is no profile (it is what a conversation has without one)".to_string())
     } else {
         None
     }
 }
 
 /// What deleting would clear, as the sentence the delete dialog asks with
-/// ("Used by 2 threads and the folder 'Assistant': they go back to none.").
+/// ("Used by 2 conversations and the folder 'Assistant': they go back to none.").
 /// Empty usage says so, so the question is still asked about something.
 pub fn delete_question(used: &UsedBy, is_default: bool, builtin: bool) -> String {
     let mut parts = Vec::new();
     if used.threads > 0 {
         parts.push(format!(
-            "{} thread{}",
+            "{} conversation{}",
             used.threads,
             if used.threads == 1 { "" } else { "s" }
         ));
@@ -291,7 +291,7 @@ pub fn delete_question(used: &UsedBy, is_default: bool, builtin: bool) -> String
         _ => parts.push(format!("the folders {}", names.join(", "))),
     }
     if is_default {
-        parts.push("the Chat setting for new threads".to_string());
+        parts.push("the Chat setting for new conversations".to_string());
     }
     let mut q = if parts.is_empty() {
         "Nothing uses it.".to_string()
@@ -536,7 +536,7 @@ mod tests {
         let q = delete_question(&used, false, false);
         assert_eq!(
             q,
-            "Used by 2 threads and the folder 'Assistant': they go back to none."
+            "Used by 2 conversations and the folder 'Assistant': they go back to none."
         );
         assert_eq!(
             delete_question(&UsedBy::default(), false, false),
@@ -550,7 +550,7 @@ mod tests {
             true,
             true,
         );
-        assert!(q.contains("1 thread and the Chat setting"), "{q}");
+        assert!(q.contains("1 conversation and the Chat setting"), "{q}");
         assert!(q.ends_with(" It can be added back."));
     }
 

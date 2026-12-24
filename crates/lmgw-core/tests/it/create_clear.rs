@@ -89,7 +89,7 @@ async fn a_cleared_extra_run_args_inherits_on_create_for_chat_aux_and_image() {
     )
     .await
     .unwrap();
-    ops::local_model_set(
+    let made = ops::local_model_set(
         &state,
         ops::patch_from_args(args(json!({
             "action": "create", "model_id": "chat-kept", "gguf_path": "chat.gguf",
@@ -99,6 +99,18 @@ async fn a_cleared_extra_run_args_inherits_on_create_for_chat_aux_and_image() {
     )
     .await
     .unwrap();
+    // A person reads what to do on the page; the tools' next step is beside it.
+    assert_eq!(
+        made.message,
+        "Created chat-kept. Start or Test it from its page."
+    );
+    assert!(
+        made.next
+            .as_deref()
+            .is_some_and(|n| n.contains("lmgw__container model=chat-kept")),
+        "{:?}",
+        made.next
+    );
 
     // The aux editor's exact shape: an empty array *and* the name.
     ops::aux_model_set(
@@ -567,6 +579,7 @@ async fn run_args_text_and_joined_entries_are_refused_for_every_class() {
             ops::patch_from_args(with(0, joined.clone())).unwrap(),
         )
         .await
+        .map_err(String::from)
         .unwrap_err(),
     );
     split(
@@ -575,6 +588,7 @@ async fn run_args_text_and_joined_entries_are_refused_for_every_class() {
             ops::patch_from_args(with(1, joined.clone())).unwrap(),
         )
         .await
+        .map_err(String::from)
         .unwrap_err(),
     );
     split(
@@ -583,6 +597,7 @@ async fn run_args_text_and_joined_entries_are_refused_for_every_class() {
             ops::patch_from_args(with(2, joined.clone())).unwrap(),
         )
         .await
+        .map_err(String::from)
         .unwrap_err(),
     );
     split(
@@ -591,6 +606,7 @@ async fn run_args_text_and_joined_entries_are_refused_for_every_class() {
             ops::patch_from_args(with(3, joined.clone())).unwrap(),
         )
         .await
+        .map_err(String::from)
         .unwrap_err(),
     );
     split(
@@ -600,6 +616,7 @@ async fn run_args_text_and_joined_entries_are_refused_for_every_class() {
             ops::RowWriter::Tool,
         )
         .await
+        .map_err(String::from)
         .unwrap_err(),
     );
     // `--key=value` is one argument and fine.

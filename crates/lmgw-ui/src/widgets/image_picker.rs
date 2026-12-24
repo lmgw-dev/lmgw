@@ -1,5 +1,5 @@
 //! The image picker (container-builds §9.1): the four class-image fields in
-//! Settings → Runtimes and the four per-model "Image override" fields.
+//! Settings → Model containers and the four per-model "Image override" fields.
 //!
 //! The stored value stays a plain image string, so the control is a text
 //! field first. Anything typed is a valid value: Enter or leaving the field

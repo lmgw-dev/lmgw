@@ -74,10 +74,13 @@ pub use ownership::{Origin, OwnerDrain};
 mod acquire;
 mod admission_grant;
 mod caps_seen;
+mod changes;
 mod command;
 mod decision_route;
 mod draft_type;
 mod errors;
+mod exit_watch;
+mod failed_start_log;
 mod for_tests;
 mod freeable;
 mod inputs;
@@ -95,6 +98,7 @@ mod unheld;
 
 pub use crate::runtime::launcher::podman::HOST_PID_FORMAT;
 pub use crate::runtime::launcher::{log_excerpt_of, Presence, LOG_TAIL};
+pub(crate) use acquire::not_answered_message;
 use acquire::Started;
 pub(crate) use command::is_address_in_use;
 pub use command::{
@@ -227,6 +231,21 @@ pub struct Registry {
     /// What a settled start tells the rest of lmgw
     /// ([`Registry::set_on_started`], `owned.rs`).
     on_started: std::sync::OnceLock<OnStarted>,
+    /// Whether a `ready` container's end is watched for
+    /// ([`Registry::watch_exits`], `exit_watch.rs`).
+    exit_watch: std::sync::atomic::AtomicBool,
+    /// What a container that stopped by itself tells the rest of lmgw
+    /// ([`Registry::set_on_exited`], `exit_watch.rs`).
+    on_exited: std::sync::OnceLock<OnExited>,
+    /// What a start that failed tells the rest of lmgw before its entry goes
+    /// ([`Registry::set_on_start_failed`], `owned.rs`).
+    on_start_failed: std::sync::OnceLock<OnStartFailed>,
+    /// What a change of any model's runtime state tells the rest of lmgw
+    /// ([`Registry::set_on_changed`], `changes.rs`).
+    on_changed: std::sync::OnceLock<OnChanged>,
+    /// The fingerprint of the map's states as the last release of its lock
+    /// left them (`changes.rs`). Only ever written with [`Self::map`] held.
+    seen: std::sync::atomic::AtomicU64,
     /// The reconciliation pass after boot: one at a time, and what it
     /// remembers from one to the next (`unheld.rs`).
     pass: tokio::sync::Mutex<unheld::PassMemory>,
@@ -245,5 +264,14 @@ pub struct Registry {
     staged: Mutex<HashMap<Key, (u64, admission_grant::Staged)>>,
 }
 
-/// [`Registry::set_on_started`]'s hook.
-pub type OnStarted = Box<dyn Fn() + Send + Sync>;
+use changes::MapGuard;
+pub use changes::OnChanged;
+pub use exit_watch::OnExited;
+
+/// [`Registry::set_on_started`]'s hook: the class, model id and generation
+/// of the container that just became ready.
+pub type OnStarted = Box<dyn Fn(crate::runtime::Class, &str, u64) + Send + Sync>;
+
+/// [`Registry::set_on_start_failed`]'s hook: the class, model id and error
+/// of a start that failed, before its entry is removed.
+pub type OnStartFailed = Box<dyn Fn(crate::runtime::Class, &str, &RuntimeError) + Send + Sync>;

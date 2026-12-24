@@ -163,6 +163,7 @@ impl OwnerBlock {
         match self {
             Self::Disabled(login) => crate::principal::Refusal {
                 status: StatusCode::UNAUTHORIZED,
+                field: None,
                 code: "account_disabled",
                 message: format!(
                     "account '{login}' is disabled, so its keys and sessions authenticate \
@@ -172,6 +173,7 @@ impl OwnerBlock {
             },
             Self::Paused(login) => crate::principal::Refusal {
                 status: StatusCode::UNAUTHORIZED,
+                field: None,
                 code: "key_paused",
                 message: format!(
                     "this key belongs to account '{login}'; accounts are off on this desktop, \
@@ -186,6 +188,7 @@ impl OwnerBlock {
 pub fn accounts_off() -> crate::principal::Refusal {
     crate::principal::Refusal {
         status: axum::http::StatusCode::CONFLICT,
+        field: None,
         code: ACCOUNTS_OFF_CODE,
         message: format!(
             "accounts are off on this desktop; turn them on under {}",

@@ -15,6 +15,9 @@ use crate::widgets::{Ico, Icon, MenuItem};
 pub struct BnPane {
     pub narrow: Memo<bool>,
     pub back: Callback<()>,
+    /// The runs list, for the row the selection moves on to after a delete.
+    pub list: crate::widgets::list_pane::ListNav<i64>,
+    pub page: crate::widgets::list_pane::Nav,
 }
 
 #[component]
@@ -27,6 +30,10 @@ pub fn BnFrame(
     chips: Option<ViewFn>,
     #[prop(optional, into)] actions: Option<ViewFn>,
     #[prop(optional, into)] more: Option<Signal<Vec<MenuItem>>>,
+    /// The start page: the kit's detail column, as every start page has it,
+    /// not the wide flow a run's charts take.
+    #[prop(optional)]
+    start_page: bool,
     children: Children,
 ) -> impl IntoView {
     let pane = expect_context::<BnPane>();
@@ -56,11 +63,11 @@ pub fn BnFrame(
             tabindex="-1"
             on:scroll=move |ev| track_scroll(&ev, scrolled)
         >
-            <div class="bn-flow">
+            <div class=if start_page { "detail-flow" } else { "bn-flow" }>
                 <div class="detail-hero">
                     <div class="glyph"><Icon ico=glyph/></div>
                     <div class="hero-text">
-                        <h1>{move || title.get()}</h1>
+                        <h2>{move || title.get()}</h2>
                         <div class="sub" title=move || sub.get()>{move || sub.get()}</div>
                         {chips.map(|c| view! { <div class="chips">{move || c.run()}</div> })}
                     </div>

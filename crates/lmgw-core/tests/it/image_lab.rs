@@ -570,7 +570,7 @@ async fn a_form_that_is_not_a_request_is_named_not_guessed() {
     assert!(v["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("prompt is required"));
+        .contains("A prompt is needed"));
 
     let (status, v) = generate(
         &base,
@@ -578,7 +578,7 @@ async fn a_form_that_is_not_a_request_is_named_not_guessed() {
     )
     .await;
     assert_eq!(status, 400);
-    assert!(v["error"]["message"].as_str().unwrap().contains("steps"));
+    assert!(v["error"]["message"].as_str().unwrap().contains("Steps"));
 
     // Nothing was dispatched, so nothing is in the log and no container was
     // started for a request that was never going to be made; nor is

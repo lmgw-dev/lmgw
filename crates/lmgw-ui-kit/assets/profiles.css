@@ -8,7 +8,7 @@
 .pf-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .pf-list-head { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .pf-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--ctl-h, 32px); padding: 0 10px;
-  border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text-2); text-align: left; cursor: pointer; }
+  border: 1px solid transparent; border-radius: var(--r-item); background: none; color: var(--text-2); text-align: left; cursor: pointer; }
 .pf-item:hover { background: var(--surface-hi); color: var(--text); }
 .pf-item.active { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
 .pf-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -18,8 +18,8 @@
 /* The editor: preference groups one under the other. */
 .pf-editor { display: flex; flex-direction: column; min-width: 0; }
 .pf-hero-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pf-note { font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
-.pf-warn { font-size: 12.5px; color: var(--amber); }
+.pf-note { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.4; }
+.pf-warn { font-size: var(--fs-sm); color: var(--amber-text); }
 /* the text boxes of the rows: as wide as the row, and room for a few lines */
 .pf-editor .prow-block > :is(.prow-area, .prow-entry) { width: 100%; box-sizing: border-box; }
 .pf-editor .prow.entry.stack > .prow-area { min-height: 104px; }
@@ -28,7 +28,7 @@
 .pf-editor.pf-toast-room { padding-bottom: 76px; }
 /* a refused reset or delete, under the rows that asked for it */
 .pf-action-err { display: flex; align-items: center; gap: 8px; margin: -12px 4px 18px; font-size: 13px;
-  line-height: 1.4; color: var(--err); overflow-wrap: anywhere; }
+  line-height: 1.4; color: var(--err-text); overflow-wrap: anywhere; }
 .pf-action-err > span { flex: 1 1 auto; min-width: 0; }
 
 /* Examples: rows in the group's one stack row. */
@@ -36,24 +36,24 @@
 .pf-ex-list { display: flex; flex-direction: column; gap: 8px; }
 .pf-ex { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: start;
   padding: 8px; border-radius: var(--r-item); background: var(--field); }
-.pf-ex-n { padding-top: 6px; font: 500 11px var(--mono); color: var(--text-3); text-align: right; }
+.pf-ex-n { padding-top: 6px; font: 500 var(--fs-xs) var(--mono); color: var(--text-3); text-align: right; }
 .pf-ex-boxes { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .pf-ex-boxes .prow-area { min-height: 44px; background: var(--surface); }
 .pf-ex-acts { display: flex; flex-direction: column; gap: 2px; }
 
 .pf-ref, .pf-pre { margin: 0; padding: 8px 10px; border: 0; border-radius: var(--r-item);
-  background: var(--well); font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  background: var(--well); font: var(--fs-mini)/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pf-ref { color: var(--text-3); }
 .pf-pre { color: var(--text); max-height: 360px; overflow: auto; }
 .pf-reply { font-family: var(--sans); font-size: 13px; }
 
-.pf-part { margin-top: 6px; font-size: 12px; color: var(--text-2); }
+.pf-part { margin-top: 6px; font-size: var(--fs-mini); color: var(--text-2); }
 .pf-part > summary { cursor: pointer; }
 .pf-part > summary:hover { color: var(--text); }
 .pf-part > .pf-pre { margin-top: 6px; }
-.pf-tokens { margin-left: 8px; font: 500 11px var(--mono); color: var(--text-3); }
+.pf-tokens { margin-left: 8px; font: 500 var(--fs-xs) var(--mono); color: var(--text-3); }
 .pf-answer { display: flex; flex-direction: column; gap: 6px; }
-.pf-meta { font: 500 11px var(--mono); color: var(--text-3); }
+.pf-meta { font: 500 var(--fs-xs) var(--mono); color: var(--text-3); }
 
 /* The dashboard's list header: the back button at its start sits in the
    header's left edge as the detail header's does. */

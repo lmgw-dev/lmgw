@@ -26,7 +26,7 @@ pub(super) async fn run(
             phases_to_array(&mut a)?;
             let started = bench::bench_start(state, ops::patch_from_args(Some(a))?)
                 .await
-                .map_err(|r| r.message)?;
+                .map_err(String::from)?;
             let next_step = bench::start_next_step(&started);
             ops::backends::to_json(Ok(WithNextStep::new(started, next_step)))
         }

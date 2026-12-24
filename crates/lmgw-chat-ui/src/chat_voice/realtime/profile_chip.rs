@@ -46,7 +46,8 @@ pub(super) fn ProfileChip(rt: Realtime) -> impl IntoView {
     });
     let options = Signal::derive(move || dir.map(|d| d.options()).unwrap_or_default());
     let busy = RwSignal::new(false);
-    let save = move |_| {
+    let pressed = lmgw_ui_kit::widgets::Busy::new(busy);
+    let save = move |_: leptos::ev::MouseEvent| {
         let Some(t) = current.get_untracked() else {
             return;
         };
@@ -104,7 +105,13 @@ pub(super) fn ProfileChip(rt: Realtime) -> impl IntoView {
                 <Select value=pick options=options placeholder="Default"/>
                 <div class="rt-pick-row">
                     <span class="vd-note dim">"Applies from the next reply."</span>
-                    <button type="button" class="btn primary sm" disabled=move || busy.get() on:click=save>
+                    <button
+                        type="button"
+                        class="btn primary sm"
+                        aria-disabled=pressed.aria_disabled()
+                        aria-busy=pressed.aria_busy()
+                        on:click=pressed.press(save)
+                    >
                         "Save"
                     </button>
                 </div>

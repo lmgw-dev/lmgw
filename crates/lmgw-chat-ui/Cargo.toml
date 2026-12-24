@@ -49,5 +49,5 @@ web-sys = { version = "0.3", features = [
   "GainNode", "MediaStreamAudioSourceNode",
   # and the visualisation's canvas.
   "HtmlCanvasElement",
-  "IntersectionObserver", "IntersectionObserverEntry",
+  "IntersectionObserver", "IntersectionObserverEntry", "RequestInit", "Headers",
 ] }

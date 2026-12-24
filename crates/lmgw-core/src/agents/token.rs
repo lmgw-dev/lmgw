@@ -103,8 +103,8 @@ pub fn derive_scope(agent: &Agent) -> (ScopeMode, String) {
 /// a mode name.
 pub fn scope_note(mode: ScopeMode, patterns: &str) -> String {
     match mode {
-        ScopeMode::All => "Its token reaches any model".to_string(),
-        _ => format!("Its token reaches: {}", patterns.replace('\n', ", ")),
+        ScopeMode::All => "Its key reaches any model".to_string(),
+        _ => format!("Its key reaches: {}", patterns.replace('\n', ", ")),
     }
 }
 
@@ -511,12 +511,12 @@ pub async fn seed_owner_keys(state: &SharedState) -> anyhow::Result<()> {
         store::save_settings(&state.db, &settings).await?;
         tracing::info!(
             "moved the self-admin token into the keys table as '{OWNER_SELF_ADMIN}' — \
-             rotate or disable it on Usage → Keys"
+             rotate or disable it on Usage → Keys & budgets"
         );
     } else if seeded {
         tracing::info!(
             "minted the self-admin key ('{OWNER_SELF_ADMIN}'), disabled — /mcp/admin stays \
-             closed until it is enabled on Usage → Keys"
+             closed until it is enabled on Usage → Keys & budgets"
         );
     }
 
@@ -538,7 +538,9 @@ pub async fn seed_owner_keys(state: &SharedState) -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
 
-    state.reload_snapshot().await?;
+    // Published only: the MCP reconcile is the boot's own, once the gateway
+    // serves (`server::spawn_background_tasks`).
+    state.publish_snapshot().await?;
     Ok(())
 }
 
@@ -596,7 +598,7 @@ mod tests {
         let (mode, patterns) = derive_scope(&a);
         assert_eq!(mode, ScopeMode::All);
         assert_eq!(patterns, "");
-        assert_eq!(scope_note(mode, &patterns), "Its token reaches any model");
+        assert_eq!(scope_note(mode, &patterns), "Its key reaches any model");
     }
 
     #[test]

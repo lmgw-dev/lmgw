@@ -108,7 +108,11 @@ fn schema_type_label(schema: &Value) -> String {
 
 /// `oneOf`/`anyOf`/`allOf`: each branch, one under the other.
 fn alt_body(schema: &Value, components: &Value, path: &[String]) -> Option<AnyView> {
-    for key in ["oneOf", "anyOf", "allOf"] {
+    for (key, words) in [
+        ("oneOf", "One of"),
+        ("anyOf", "Any of"),
+        ("allOf", "All of"),
+    ] {
         if let Some(branches) = schema.get(key).and_then(Value::as_array) {
             let rows: Vec<AnyView> = branches
                 .iter()
@@ -117,7 +121,7 @@ fn alt_body(schema: &Value, components: &Value, path: &[String]) -> Option<AnyVi
             return Some(
                 view! {
                     <div class="sv-alt">
-                        <span class="sv-alt-label">{key}</span>
+                        <span class="sv-alt-label" title=key>{words}</span>
                         <div class="sv-props">{rows}</div>
                     </div>
                 }

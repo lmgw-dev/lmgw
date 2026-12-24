@@ -27,7 +27,7 @@ async fn the_cookie_binds_and_the_session_starts_as_the_thread_chose() {
     let resolved = &s["lmgw"]["resolved"];
     assert_eq!(
         resolved["chat_thread"],
-        json!({"id": tid, "title": "New chat", "temporary": false, "admin_tools": false})
+        json!({"id": tid, "title": "New conversation", "temporary": false, "admin_tools": false})
     );
     assert_eq!(
         (&resolved["chat"], &resolved["asr"], &resolved["tts"]),
@@ -166,7 +166,7 @@ async fn the_thread_s_flag_and_title_follow_it_through_the_session() {
     assert_eq!(named.len(), 1, "{events:?}");
     assert_eq!(named[0]["chat_thread"]["admin_tools"], false);
     let title = named[0]["chat_thread"]["title"].clone();
-    assert_ne!(title, "New chat", "{title}");
+    assert_ne!(title, "New conversation", "{title}");
     // Another window attaches the self-admin toolset.
     w.set(tid, json!({"mcp_tools": [{"server_label": "lmgw"}]}))
         .await;

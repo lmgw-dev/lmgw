@@ -59,9 +59,6 @@ pub const PAGE_SIZE: u32 = 100;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// reqwest's own default; a longer chain is an error that says so.
-const MAX_REDIRECTS: usize = 10;
-
 /// api.github.com refuses requests without a User-Agent.
 const USER_AGENT: &str = concat!("lmgw/", env!("CARGO_PKG_VERSION"));
 
@@ -351,13 +348,14 @@ struct Fetched {
 impl ForgeClient {
     /// A client for the real forges (`LMGW_GITHUB_API` overrides
     /// [`GITHUB_API`]). Its own HTTP client: redirects stay on the origin
-    /// they started at, so a token never follows one to another host.
+    /// they started at ([`crate::redirect::Rules::FORGE`]), so a token never
+    /// follows one to another host.
     pub fn new() -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .user_agent(USER_AGENT)
             .no_gzip()
-            .redirect(same_origin_redirects())
+            .redirect(crate::redirect::policy(crate::redirect::Rules::FORGE))
             .build()
             .map_err(|e| format!("building the forge HTTP client: {e}"))?;
         let github_api = std::env::var("LMGW_GITHUB_API")
@@ -597,10 +595,10 @@ impl ForgeClient {
         if let Some(t) = token {
             rb = rb.bearer_auth(t);
         }
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| format!("{what}: {} did not answer: {e}", api.name))?;
+        let resp = rb.send().await.map_err(|e| {
+            let e = crate::redirect::describe(&e);
+            format!("{what}: {} did not answer: {e}", api.name)
+        })?;
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp
@@ -627,29 +625,6 @@ impl ForgeClient {
             chrono::Utc::now(),
         ))
     }
-}
-
-/// Follow a redirect only to the origin the request started at — GitHub's
-/// renamed-repository redirects stay on api.github.com. Anything else stops,
-/// and the 3xx becomes a visible error ([`api_error`]).
-fn same_origin_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        let Some(first) = attempt.previous().first() else {
-            return attempt.follow();
-        };
-        if attempt.previous().len() > MAX_REDIRECTS {
-            return attempt.error(format!("more than {MAX_REDIRECTS} redirects"));
-        }
-        let next = attempt.url();
-        let same = next.scheme() == first.scheme()
-            && next.host_str() == first.host_str()
-            && next.port_or_known_default() == first.port_or_known_default();
-        if same {
-            attempt.follow()
-        } else {
-            attempt.stop()
-        }
-    })
 }
 
 /// `base` + path segments, each percent-encoded as one segment — a GitLab

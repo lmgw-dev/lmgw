@@ -39,7 +39,7 @@
   "nth": 0
  },
  {
-  "until": "location.pathname==='/docs/corpora/1'&&document.querySelector('.detail-hero h1')&&document.querySelector('.detail-hero h1').textContent==='router-demo@0.8'",
+  "until": "location.pathname==='/docs/corpora/1'&&document.querySelector('.detail-hero h2')&&document.querySelector('.detail-hero h2').textContent==='router-demo@0.8'",
   "timeout": 10,
   "label": "a click selects the corpus: its path and its hero"
  },
@@ -194,7 +194,7 @@
   "nth": 1
  },
  {
-  "until": "location.pathname==='/docs/corpora/2'&&document.querySelector('.detail-hero h1')&&document.querySelector('.detail-hero h1').textContent==='parser-demo@2.1'",
+  "until": "location.pathname==='/docs/corpora/2'&&document.querySelector('.detail-hero h2')&&document.querySelector('.detail-hero h2').textContent==='parser-demo@2.1'",
   "timeout": 5
  },
  {
@@ -217,7 +217,7 @@
   "nth": 0
  },
  {
-  "until": "location.pathname==='/docs/corpora/1'&&document.querySelector('.detail-hero h1')&&document.querySelector('.detail-hero h1').textContent==='router-demo@0.8'",
+  "until": "location.pathname==='/docs/corpora/1'&&document.querySelector('.detail-hero h2')&&document.querySelector('.detail-hero h2').textContent==='router-demo@0.8'",
   "timeout": 5
  },
  {

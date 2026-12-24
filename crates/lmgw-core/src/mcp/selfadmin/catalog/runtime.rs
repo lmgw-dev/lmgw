@@ -16,7 +16,7 @@ pub(super) fn tools() -> Vec<Builtin> {
                  local/aux/audio/image tables; pass `target` too only to disambiguate an id that exists in more than \
                  one class); address a whole group with `target` alone. 'start' on a model \
                  warms it (a no-op if it is already up); 'start' on a group only starts that \
-                 group's warm_start-flagged models, never every configured one — starting an \
+                 group's models that start with lmgw (`warm_start`), never every configured one — starting an \
                  entire class at once can ask for more VRAM than the box has, so start any \
                  other model on demand with `model=<id>`. 'stop' refuses a model still serving \
                  requests unless `override=true`. 'restart' and 'apply' are the same operation \
@@ -73,8 +73,8 @@ pub(super) fn tools() -> Vec<Builtin> {
                  either re-routed to that model's configured fallback (along its chain) or \
                  refused with a 503 whose error code is 'gpu_hold' — cloud routes are \
                  unaffected. Engaging it also stops every resident local container that is \
-                 idle right now, and refuses every new local load: no request start, no warm \
-                 start, no lmgw__container start/restart, no lmgw__local_model_test. Models \
+                 idle right now, and refuses every new local load: no request start, no start \
+                 with lmgw, no lmgw__container start/restart, no lmgw__local_model_test. Models \
                  that are mid-request are never killed — they come back as 'draining' and are \
                  stopped as soon as they finish. Models that run on the CPU (an \
                  audio or aux row with backend 'cpu') keep serving: they use no VRAM, so the hold \
@@ -339,6 +339,14 @@ pub(super) fn tools() -> Vec<Builtin> {
                     int_p(
                         "Tokens of knowledge-base excerpts one Chat turn may carry; a thread \
                          can override it. Must be above 0 (default 4000).",
+                    ),
+                ),
+                (
+                    "chat_titles_from_cloud",
+                    bool_p(
+                        "Titles from cloud models: true, a conversation answered by a cloud \
+                         model gets a title from that model after its first reply too; false \
+                         (default), only a conversation on a local model does.",
                     ),
                 ),
                 (

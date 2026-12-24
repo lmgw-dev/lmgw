@@ -116,7 +116,7 @@ pub(super) fn tools() -> Vec<Builtin> {
                  pipeline's VAE and text encoders live in OTHER repos, so use \
                  lmgw__image_recipe_add to bring a whole family down in one call and this \
                  tool only for a single file a recipe does not cover. When the image the \
-                 target class's models run in (its Settings → Runtimes Image) is not on this \
+                 target class's models run in (Settings → Model containers → its class → Image) is not on this \
                  machine, this also starts its download, a multi-gigabyte image_pull job of \
                  its own that starts no model: 'engine' in the answer names the image and \
                  the job (the model's first start joins it rather than downloading again), \
@@ -281,7 +281,7 @@ pub(super) fn tools() -> Vec<Builtin> {
                  of the table. Refuses cleanly when the image models directory is not \
                  configured, or when a component's repo is licence-gated and no Hugging Face \
                  token is set (naming the component). When the image class's image (Settings \
-                 → Runtimes → Image → Image) is not on this machine, this also starts its \
+                 → Model containers → Image → Image) is not on this machine, this also starts its \
                  download, a multi-gigabyte image_pull job of its own that starts no model; \
                  'engine' in the answer names the image and the job, or says why it could \
                  not begin or why podman could not say whether it is needed, and is null \

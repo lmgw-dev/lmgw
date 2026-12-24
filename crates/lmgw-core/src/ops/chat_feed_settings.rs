@@ -13,6 +13,7 @@
 use lmgw_api_types::chat_feed::{MAX_KEEPALIVE_S, MAX_LIVE_BUFFER, MAX_PAGE_SIZE};
 
 use crate::config::Settings;
+use crate::principal::Refusal;
 
 /// The five keys as a sparse patch; `None` leaves a key alone.
 #[derive(Debug, Default)]
@@ -25,10 +26,11 @@ pub struct ChatFeedPatch {
 }
 
 /// `chat_feed_retention_days`: `0` (keep every record) or more.
-pub fn validate_chat_feed_retention_days(v: i64) -> Result<i64, String> {
+pub fn validate_chat_feed_retention_days(v: i64) -> Result<i64, Refusal> {
     if v < 0 {
-        return Err(format!(
-            "chat_feed_retention_days {v} is negative; 0 keeps every record"
+        return Err(Refusal::invalid(
+            "chat_feed_retention_days",
+            format!("A retention of {v} days is negative; 0 keeps every record"),
         ));
     }
     Ok(v)
@@ -36,18 +38,41 @@ pub fn validate_chat_feed_retention_days(v: i64) -> Result<i64, String> {
 
 /// A count the feed needs at least one of: the keep-alive interval, the
 /// catch-up page, the live buffer.
-fn at_least_one(key: &str, v: i64, why: &str) -> Result<u32, String> {
+fn at_least_one(key: &str, v: i64, why: &str) -> Result<u32, Refusal> {
     if v < 1 {
-        return Err(format!("{key} must be at least 1: {why}"));
+        return Err(Refusal::invalid(
+            key,
+            format!("{} must be at least 1: {why}", named(key)),
+        ));
     }
-    u32::try_from(v).map_err(|_| format!("{key} {v} does not fit in 32 bits"))
+    u32::try_from(v).map_err(|_| {
+        Refusal::invalid(
+            key,
+            format!("{} of {v} does not fit in 32 bits", named(key)),
+        )
+    })
+}
+
+/// What a refusal calls the setting `key`, as the Settings page's Change
+/// feed group words it.
+fn named(key: &str) -> &'static str {
+    match key {
+        "chat_feed_keepalive_s" => "The keep-alive interval",
+        "chat_feed_keepalive_max_s" => "The longest keep-alive",
+        "chat_feed_page_size" => "The catch-up page",
+        "chat_feed_live_buffer" => "The live buffer",
+        _ => "The value",
+    }
 }
 
 /// A count with a stated maximum (review W4-1): refused past it, by name and
 /// with the reason the maximum exists.
-fn at_most(key: &str, v: u32, max: u32, why: &str) -> Result<u32, String> {
+fn at_most(key: &str, v: u32, max: u32, why: &str) -> Result<u32, Refusal> {
     if v > max {
-        return Err(format!("{key} must be at most {max}: {why}"));
+        return Err(Refusal::invalid(
+            key,
+            format!("{} must be at most {max}: {why}", named(key)),
+        ));
     }
     Ok(v)
 }
@@ -114,20 +139,27 @@ pub fn clamp_loaded_chat_feed(s: &mut Settings) {
 /// `chat_feed_keepalive_s` within `chat_feed_keepalive_max_s` once a patch
 /// that `changed` either is applied (review of WP5, N1): the refusal names
 /// the key the patch moved, the keep-alive when it moved both.
-fn keepalive_within(s: &Settings, changed: &[&str]) -> Result<(), String> {
+fn keepalive_within(s: &Settings, changed: &[&str]) -> Result<(), Refusal> {
     let (every, max) = (s.chat_feed_keepalive_s, s.chat_feed_keepalive_max_s);
     if every <= max {
         return Ok(());
     }
     if changed.contains(&"chat_feed_keepalive_s") {
-        Err(format!(
-            "chat_feed_keepalive_s {every} is above chat_feed_keepalive_max_s ({max}): \
-             {KEEPALIVE_WITHIN_WHY}; raise that first, or save both together"
+        Err(Refusal::invalid(
+            "chat_feed_keepalive_s",
+            format!(
+                "The keep-alive interval of {every} seconds is above the longest keep-alive \
+                 ({max}): {KEEPALIVE_WITHIN_WHY}; raise that first, or save both together"
+            ),
         ))
     } else if changed.contains(&"chat_feed_keepalive_max_s") {
-        Err(format!(
-            "chat_feed_keepalive_max_s {max} is below chat_feed_keepalive_s ({every}): \
-             {KEEPALIVE_WITHIN_WHY}; lower chat_feed_keepalive_s first, or save both together"
+        Err(Refusal::invalid(
+            "chat_feed_keepalive_max_s",
+            format!(
+                "The longest keep-alive of {max} seconds is below the keep-alive interval \
+                 ({every}): {KEEPALIVE_WITHIN_WHY}; lower the interval first, or save both \
+                 together"
+            ),
         ))
     } else {
         Ok(())
@@ -135,7 +167,7 @@ fn keepalive_within(s: &Settings, changed: &[&str]) -> Result<(), String> {
 }
 
 /// Apply `p` to `s`; the keys it changed, or the first refusal.
-pub fn apply_chat_feed(s: &mut Settings, p: ChatFeedPatch) -> Result<Vec<&'static str>, String> {
+pub fn apply_chat_feed(s: &mut Settings, p: ChatFeedPatch) -> Result<Vec<&'static str>, Refusal> {
     let mut changed = Vec::new();
     if let Some(v) = p.chat_feed_retention_days {
         s.chat_feed_retention_days = validate_chat_feed_retention_days(v)?;
@@ -260,7 +292,7 @@ mod tests {
             ),
         ] {
             let err = apply_chat_feed(&mut s, patch).unwrap_err();
-            assert!(err.starts_with(key), "{err}");
+            assert_eq!(err.field.as_deref(), Some(key), "{err}");
         }
     }
 
@@ -296,9 +328,10 @@ mod tests {
                 MAX_PAGE_SIZE,
             ),
         ] {
-            let err = apply_chat_feed(&mut s, patch).unwrap_err();
+            let err = apply_chat_feed(&mut s, patch).unwrap_err().keyed();
             assert!(
-                err.starts_with(&format!("{key} must be at most {max}")),
+                err.starts_with(&format!("{key}: "))
+                    && err.contains(&format!("must be at most {max}")),
                 "{err}"
             );
         }
@@ -342,9 +375,13 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
         assert!(
-            err.starts_with("chat_feed_keepalive_s 901 is above chat_feed_keepalive_max_s (900)"),
+            err.starts_with(
+                "chat_feed_keepalive_s: The keep-alive interval of 901 seconds is above the \
+                 longest keep-alive (900)"
+            ),
             "{err}"
         );
         let err = apply_chat_feed(
@@ -354,9 +391,13 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
         assert!(
-            err.starts_with("chat_feed_keepalive_max_s 10 is below chat_feed_keepalive_s (15)"),
+            err.starts_with(
+                "chat_feed_keepalive_max_s: The longest keep-alive of 10 seconds is below the \
+                 keep-alive interval (15)"
+            ),
             "{err}"
         );
         let both = ChatFeedPatch {

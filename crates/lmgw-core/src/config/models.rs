@@ -468,7 +468,31 @@ pub struct ImageModel {
 /// The one mode every image row has unless it says otherwise.
 pub const IMAGE_MODE_DEFAULT: &str = "img_gen";
 
+/// The mode of a pipeline that makes video (`POST /sdcpp/v1/vid_gen`).
+pub const IMAGE_MODE_VIDEO: &str = "vid_gen";
+
 impl ImageModel {
+    /// Whether the row says its pipeline makes video (`vid_gen` among its
+    /// modes).
+    pub fn makes_video(&self) -> bool {
+        self.modes.iter().any(|m| m == IMAGE_MODE_VIDEO)
+    }
+
+    /// Whether the row says its pipeline draws stills: `img_gen` among its
+    /// modes, which a row that names none has.
+    pub fn makes_images(&self) -> bool {
+        self.modes().iter().any(|m| m == IMAGE_MODE_DEFAULT)
+    }
+
+    /// Whether the row says its pipeline makes video and no still: the rows
+    /// the image routes refuse and `/v1/models` publishes without a route
+    /// (video-generation design §3). A row whose modes name neither word
+    /// (`modes` is not checked when a row is saved) is none of these: it
+    /// stays the image row it was published and served as before video.
+    pub fn video_only(&self) -> bool {
+        self.makes_video() && !self.makes_images()
+    }
+
     /// The declared modes, with the default applied for a row that names
     /// none — so a caller never has to decide what an empty list means.
     pub fn modes(&self) -> Vec<String> {

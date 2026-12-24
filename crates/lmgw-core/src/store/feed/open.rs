@@ -5,13 +5,14 @@
 //! `hello.cursor` names: every `approval.*` record up to it is reflected
 //! in the set, and every one after it is a change the stream reads after.
 //!
-//! **A waiting call** is one of a thread's last message: a reply saved with
-//! a gated call that has no decision yet (`PendingApprovals::open`). Only
-//! that message waits: a new message declines what its predecessor held
+//! **A waiting call** is one of a thread's last message — the last of its
+//! chosen line (`chat_tree`): a reply saved with a gated call that has no
+//! decision yet (`PendingApprovals::open`). Only that message waits: a new
+//! message declines what its predecessor held
 //! (`chat_approvals::decline_waiting`), and a decision on an older reply is
-//! refused as moved on (`claim_approvals`). Each thread's last message is
-//! found through the `(thread_id, id)` index, so the read costs one message
-//! row per thread, not one per message. Temporary threads are never in the
+//! refused as moved on (`claim_approvals`). The read takes the replies that
+//! hold calls, then each one's thread's line, so it costs the threads with
+//! such a reply, not every message. Temporary threads are never in the
 //! database, and have no feed (L7).
 
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -76,16 +77,26 @@ async fn waiting_on(conn: &mut SqliteConnection) -> DbResult<Vec<WaitingReply>> 
         "SELECT t.id AS thread_id, t.title AS title, ",
         self_admin_thread!("t."),
         " AS level, m.id AS message_id, m.pending_approvals AS pending
-         FROM chat_threads t
-         JOIN chat_messages m
-           ON m.id = (SELECT MAX(id) FROM chat_messages WHERE thread_id = t.id)
+         FROM chat_messages m
+         JOIN chat_threads t ON t.id = m.thread_id
          WHERE m.pending_approvals IS NOT NULL
          ORDER BY m.id"
     ))
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
+    let mut ends = std::collections::HashMap::new();
+    for r in &rows {
+        let thread_id: i64 = r.get("thread_id");
+        if let std::collections::hash_map::Entry::Vacant(e) = ends.entry(thread_id) {
+            e.insert(crate::store::chat_tree::line_end_in(&mut *conn, thread_id).await?);
+        }
+    }
     Ok(rows
         .iter()
+        .filter(|r| {
+            ends.get(&r.get::<i64, _>("thread_id")).copied().flatten()
+                == Some(r.get::<i64, _>("message_id"))
+        })
         .filter_map(|r| {
             let pending =
                 PendingApprovals::parse(r.get::<Option<String>, _>("pending").as_deref())?;

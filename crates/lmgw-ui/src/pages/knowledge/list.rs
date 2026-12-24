@@ -33,7 +33,7 @@ pub(super) fn meta_of(kb: &Kb) -> String {
             if c.files == 1 { "" } else { "s" }
         ),
         fmt_bytes(c.bytes.max(0) as u64),
-        format!("{} chunks", grouped(c.chunks.max(0) as u64)),
+        crate::fmt::count_of(c.chunks.max(0) as usize, "chunks"),
     ];
     if !kb.embed_alias.is_empty() {
         parts.push(kb.embed_alias.clone());
@@ -97,6 +97,7 @@ pub(super) fn ListPane(
     let nav = ListNav::new(refs, order, sel, narrow, open_row, |id: &i64| {
         format!("kb-{id}")
     });
+    page.list.set_value(Some(nav));
     let new_base = ViewFn::from(move || {
         view! {
             <button
@@ -117,14 +118,13 @@ pub(super) fn ListPane(
             narrow=narrow
             title="Knowledge"
             sub=Signal::derive(sub)
-            sub_title="Your documents, in collections: searched from Chat and served on /mcp"
+            sub_title="Your documents, in knowledge bases: searched from Chat and served on /mcp"
             actions=new_base
         />
         <ListSearch nav=nav query=query placeholder="Search knowledge bases"/>
         <ListNotice
             error=page.error
-            stale=page.loaded
-            failed="Loading knowledge bases failed: "
+            what="the knowledge base list"
             retry=Callback::new(move |()| page.bump())
         />
         <ListBox nav=nav label="Knowledge bases" class="kb-list">
@@ -133,8 +133,10 @@ pub(super) fn ListPane(
                 error=page.error
                 empty=Signal::derive(move || shown.with(Vec::is_empty))
                 query=query
-                none="No knowledge bases yet: make one with +, then drop your files into it."
-                no_match="No knowledge base matches"
+                things="knowledge bases"
+                action="make one with +, then drop your files into it"
+                what="the knowledge base list"
+                retry=Callback::new(move |()| page.bump())
             />
             <For each=move || shown.get() key=|k| k.id let:k>
                 {
@@ -178,6 +180,25 @@ pub(super) fn ListPane(
 mod tests {
     use super::*;
 
+    /// The delete question counts right, and a base with nothing in it says
+    /// only that.
+    #[test]
+    fn the_delete_question_counts_what_goes() {
+        use super::super::detail::delete_consequence;
+        assert_eq!(
+            delete_consequence(1, 1),
+            "Its 1 file and 1 chunk go, and its uploaded original unless another base still \
+             uses it. Chats that cited it keep their stored excerpts."
+        );
+        assert!(delete_consequence(3, 1200)
+            .starts_with("Its 3 files and 1\u{202f}200 chunks go, and their"));
+        assert!(delete_consequence(1, 0).starts_with("Its 1 file goes, and its uploaded original"));
+        assert_eq!(
+            delete_consequence(0, 0),
+            "It holds no files, so nothing else goes with it."
+        );
+    }
+
     #[test]
     fn a_row_says_its_size_and_model() {
         let mut k = Kb {
@@ -189,6 +210,8 @@ mod tests {
         k.counts.bytes = 2048;
         k.counts.chunks = 12;
         assert_eq!(meta_of(&k), "1 file · 2.0 KiB · 12 chunks · embed-demo");
+        k.counts.chunks = 1;
+        assert_eq!(meta_of(&k), "1 file · 2.0 KiB · 1 chunk · embed-demo");
         k.embed_resolvable = false;
         assert!(meta_of(&k).ends_with("model gone"));
         assert!(matches(&k, &["embed".into()]));

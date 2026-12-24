@@ -16,11 +16,13 @@ mod first_start;
 mod referrers;
 mod rename;
 mod types;
+mod vectors;
 
 pub(crate) use first_start::first_start_type_check;
 pub(crate) use referrers::{dry_run, upstream_delete_notes, Touch};
 pub(crate) use rename::{prefix_rewrites, rename_rewrites, upstream_prefix_rewrites, Rewrites};
 pub(crate) use types::{facts_of, Facts, ModelType};
+pub(crate) use vectors::width_of_file;
 
 use crate::config::{HopKey, Snapshot};
 use crate::state::SharedState;
@@ -41,6 +43,10 @@ pub(crate) struct Owner {
     pub(crate) facts: Facts,
     /// A cloud alias's upstream row, for the same-upstream note (item 5).
     pub(crate) upstream: Option<i64>,
+    /// An embedding row's vector width as its weights say, for the
+    /// embedding note ([`vectors`]) on a row that is not in the snapshot
+    /// yet (a create); otherwise read from the row it names.
+    pub(crate) width: Option<u64>,
 }
 
 impl Owner {
@@ -52,7 +58,14 @@ impl Owner {
             old_name: None,
             facts: Facts::of_type(ty),
             upstream: None,
+            width: None,
         }
+    }
+
+    /// With the vector width its weights say (an embedding row's create).
+    pub(crate) fn with_width(mut self, width: Option<u64>) -> Self {
+        self.width = width;
+        self
     }
 
     /// With the name it had before this write renames it.
@@ -106,6 +119,7 @@ pub(crate) async fn alias_owner(
         old_name: old_name.filter(|o| o != name),
         facts: Facts::from_capabilities(caps.as_ref()),
         upstream: Some(upstream_id),
+        width: None,
     }
 }
 
@@ -201,7 +215,7 @@ pub(crate) fn patched(
     match field.as_deref().map(str::trim) {
         None => Ok(current),
         Some("") => Err(
-            "fallback: an empty name names no model; to remove the fallback, send clear: \
+            "An empty fallback names no model; to remove the fallback, send clear: \
              \"fallback\""
                 .into(),
         ),
@@ -212,7 +226,8 @@ pub(crate) fn patched(
 /// The save checks for `fallback` on `owner` (§14.2), in order: it
 /// resolves, it is not a candidate alias, it closes no loop, and it is the
 /// owner's type of model. `Ok` carries the notes the save answers with —
-/// a type lmgw could not check, the same upstream — and `Err` the refusal.
+/// a type lmgw could not check, an embedding answered with another model's
+/// vectors ([`vectors`]), the same upstream — and `Err` the refusal.
 ///
 /// A decision row's fallback must also answer `/v1/systemone`: that one is
 /// `ops::aux_model`'s, which runs the route guard.
@@ -227,14 +242,14 @@ pub(crate) async fn validate(
         .contains_key(&fallback.to_lowercase())
     {
         return Err(format!(
-            "fallback '{fallback}' is a candidate alias, which picks a model per request; a \
+            "The fallback '{fallback}' is a candidate alias, which picks a model per request; a \
              candidate alias cannot be a fallback yet — name one of its candidates or a plain \
              alias"
         ));
     }
     if owner.is(&snap, fallback) {
         return Err(format!(
-            "fallback '{fallback}' would close a loop: {} → {fallback}",
+            "The fallback '{fallback}' would close a loop: {} → {fallback}",
             owner.name
         ));
     }
@@ -242,7 +257,7 @@ pub(crate) async fn validate(
     if snap.hop_key(fallback).is_none() || snap.disabled_key(fallback).is_some() {
         let Some(key) = snap.disabled_key(fallback) else {
             return Err(format!(
-                "fallback '{fallback}' does not resolve: no alias, local model or passthrough \
+                "The fallback '{fallback}' does not resolve: no alias, local model or passthrough \
                  model answers to that name"
             ));
         };
@@ -250,11 +265,11 @@ pub(crate) async fn validate(
         // its own fallback, and answers again once enabled.
         notes.push(match snap.fallback_of(&key) {
             Some(next) => format!(
-                "fallback '{fallback}' is disabled: until it is enabled again, a request \
+                "The fallback '{fallback}' is disabled: until it is enabled again, a request \
                  reaching it goes on to its own fallback '{next}'"
             ),
             None => format!(
-                "fallback '{fallback}' is disabled and has no fallback of its own: until it is \
+                "The fallback '{fallback}' is disabled and has no fallback of its own: until it is \
                  enabled again, a request reaching it is refused"
             ),
         });
@@ -264,12 +279,12 @@ pub(crate) async fn validate(
     match (&owner.facts.ty, &target.ty) {
         (Some(o), Some(t)) if o != t => {
             return Err(format!(
-                "fallback '{fallback}' is {} and '{}' is {}: a fallback must be the same type of \
+            "The fallback '{fallback}' is {} and '{}' is {}: a fallback must be the same type of \
                  model",
-                t.describe(),
-                owner.name,
-                o.describe()
-            ))
+            t.describe(),
+            owner.name,
+            o.describe()
+        ))
         }
         (Some(_), Some(_)) => {}
         (_, None) => notes.push(format!(
@@ -284,10 +299,11 @@ pub(crate) async fn validate(
             owner.name
         )),
     }
+    notes.extend(vectors::note(state, &snap, owner, target.ty.as_ref(), fallback).await);
     if let (Some(up), Ok(route)) = (owner.upstream, snap.resolve(fallback)) {
         if route.upstream.id == up {
             notes.push(format!(
-                "fallback '{fallback}' is on the same upstream as '{}', so it may share its \
+                "The fallback '{fallback}' is on the same upstream as '{}', so it may share its \
                  quota (quotas can differ per model). Another upstream row with the same \
                  provider key shares the quota as well, and lmgw cannot see that",
                 owner.name
@@ -328,7 +344,7 @@ pub(crate) async fn facet_notes(
         // A facet's label may carry parentheses of its own ("vision (image
         // input)"): the owner is named after a comma, not in more of them.
         notes.push(format!(
-            "fallback '{fallback}' is not known to take {}, which '{owner_name}' takes: a \
+            "The fallback '{fallback}' is not known to take {}, which '{owner_name}' takes: a \
              request that uses it reaches the fallback degraded, or is refused by it",
             labels(lacks)
         ));
@@ -336,7 +352,7 @@ pub(crate) async fn facet_notes(
     let adds = t.minus(o);
     if !adds.is_empty() {
         notes.push(format!(
-            "fallback '{fallback}' takes {} besides what '{owner_name}' takes",
+            "The fallback '{fallback}' takes {} besides what '{owner_name}' takes",
             labels(adds)
         ));
     }
@@ -378,7 +394,9 @@ fn walk(snap: &Snapshot, owner: &Owner, first: &str) -> Result<(), String> {
                 .iter()
                 .position(|n| snap.any_hop_key(n).as_ref() == Some(&key));
             let looped = from.map_or_else(|| path.join(" → "), |i| path[i..].join(" → "));
-            return Err(format!("fallback '{first}' leads into a loop: {looped}"));
+            return Err(format!(
+                "The fallback '{first}' leads into a loop: {looped}"
+            ));
         }
         seen.push(key.clone());
         let Some(next) = snap.fallback_of(&key) else {
@@ -388,7 +406,7 @@ fn walk(snap: &Snapshot, owner: &Owner, first: &str) -> Result<(), String> {
         path.push(next.clone());
         if owner.is(snap, &next) {
             return Err(format!(
-                "fallback '{first}' would close a loop: {}",
+                "The fallback '{first}' would close a loop: {}",
                 path.join(" → ")
             ));
         }

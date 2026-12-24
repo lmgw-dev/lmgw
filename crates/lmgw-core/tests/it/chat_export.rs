@@ -104,6 +104,11 @@ pub(crate) async fn rich_thread(state: &SharedState, title: &str) -> i64 {
             voice: None,
             pending_approvals: None,
             tool_files: Vec::new(),
+            end: None,
+            error: None,
+            error_code: None,
+            error_facts: None,
+            under: None,
         },
     )
     .await
@@ -133,7 +138,7 @@ fn zip_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
             let mut f = z.by_index(i).unwrap();
             let mut data = Vec::new();
             f.read_to_end(&mut data).unwrap();
-            (f.name().to_string(), data)
+            (f.name().unwrap().into_owned(), data)
         })
         .collect()
 }
@@ -352,9 +357,9 @@ async fn compressed_payloads_are_stored_in_a_zip() {
     let method = |z: &mut zip::ZipArchive<Cursor<&[u8]>>, id: i64| {
         let name = z
             .file_names()
+            .map(|n| n.unwrap().into_owned())
             .find(|n| n.starts_with(&format!("lmgw-chat-{id}-")))
-            .unwrap()
-            .to_string();
+            .unwrap();
         z.by_name(&name).unwrap().compression()
     };
     assert_eq!(method(&mut z, photo), zip::CompressionMethod::Stored);

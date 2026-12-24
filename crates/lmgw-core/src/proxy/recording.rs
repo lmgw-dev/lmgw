@@ -183,6 +183,7 @@ impl RequestCtx {
             run: self.run,
             via: self.via,
             public: false,
+            chat_thread: None,
         }
     }
 
@@ -227,6 +228,11 @@ pub(crate) struct KeyRef {
     /// public request's are, so it may send its own seals back (openai
     /// egress design §7.3.4, `proxy::answer_items`).
     pub public: bool,
+    /// The stored Chat thread the call is a turn of (its own request, a
+    /// tool round, a regenerate, a continue), which its rows record
+    /// (`request_logs.chat_thread_id`). `None` for a temporary thread's
+    /// turn and for every other caller.
+    pub chat_thread: Option<i64>,
 }
 
 impl KeyRef {
@@ -387,6 +393,8 @@ pub(super) async fn record_counted(
         service_tier: p.service_tier.relayed(),
         price_note,
         priced_alias: priced.priced_alias,
+        // A `/v1` request is no Chat turn.
+        chat_thread_id: None,
     };
     note_on_run(p.state, p.ctx.run, &row, &usage, q.requests);
     // Its own task: a handler dropped mid-insert neither loses the row nor

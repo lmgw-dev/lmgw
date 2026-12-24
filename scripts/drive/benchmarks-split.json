@@ -17,7 +17,7 @@
   "label": "the list has the four faked runs"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; 'helpers'"
  },
  {
   "expect": "document.querySelector('.bench-split:not(.narrow)') && __h1() === 'Benchmarks' && /What a run measures/.test(document.querySelector('.mdetail-pane').textContent)",
@@ -54,7 +54,7 @@
   "nav": "/benchmarks?run=42"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; 'helpers'"
  },
  {
   "until": "location.pathname === '/benchmarks/42' && !location.search.includes('run=') && /The run failed/.test(document.querySelector('.bn-flow').textContent)",
@@ -131,7 +131,7 @@
   "nav": "/benchmarks/44"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; 'helpers'"
  },
  {
   "until": "document.querySelector('.bench-split.narrow') && getComputedStyle(document.querySelector('.mlist-pane')).display === 'none' && document.querySelector('.mdetail-head .icon-btn[aria-label=\"Back to the runs\"]')",

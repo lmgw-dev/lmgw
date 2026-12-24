@@ -150,7 +150,7 @@ fn transport(ctx: &RequestCtx, conn: &ConnInfo) -> Transport {
 fn id(args: &Value, field: &str) -> Result<i64, Refusal> {
     args.get(field)
         .and_then(Value::as_i64)
-        .ok_or_else(|| Refusal::from(format!("missing integer '{field}'")))
+        .ok_or_else(|| Refusal::invalid(field, format!("A whole number '{field}' is needed")))
 }
 
 fn args_of<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Refusal> {
@@ -252,7 +252,7 @@ pub async fn account_op(
                 })
             }
             "audit_list" => json(crate::audit::list::list(st, args_of(args)?).await),
-            other => Err(Refusal::from(format!("unknown op '{other}'"))),
+            other => Err(Refusal::from(format!("Unknown op '{other}'"))),
         }
     }
     .await;

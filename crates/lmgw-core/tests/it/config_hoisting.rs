@@ -125,3 +125,27 @@ fn long_spellings_of_older_promoted_flags_still_hoist() {
     assert_eq!(params.mmproj_path, Some("x.mmproj".to_string()));
     assert!(args.is_empty());
 }
+
+/// `--lazy-mode` has its own field: the long spelling, the `=` form and the
+/// short `-lzm` all hoist into it, and a set field keeps its value.
+#[test]
+fn lazy_mode_hoists_under_every_spelling() {
+    for spelled in [
+        vec!["--lazy-mode", "off"],
+        vec!["--lazy-mode=off"],
+        vec!["-lzm", "off"],
+    ] {
+        let (params, args) = hoist(&[&spelled[..], &["--no-warmup"]].concat());
+        assert_eq!(params.lazy_mode.as_deref(), Some("off"), "{spelled:?}");
+        assert_eq!(args, vec!["--no-warmup"], "{spelled:?}");
+    }
+
+    let mut params = LlamaParams {
+        lazy_mode: Some("on".into()),
+        ..LlamaParams::default()
+    };
+    let mut args = vec!["-lzm".to_string(), "off".to_string()];
+    hoist_promoted_args_into(&mut params, &mut args);
+    assert_eq!(params.lazy_mode.as_deref(), Some("on"));
+    assert!(args.is_empty(), "{args:?}");
+}

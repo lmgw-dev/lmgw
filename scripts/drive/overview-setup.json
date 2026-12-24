@@ -1,0 +1,21 @@
+[
+  {"js": "'The Overview\\'s setup checklist on an install that has models (a dev copy, its client keys hidden in the page so the list is not finished): stored as shown, it stands above the Running models table or line and never in its place; its Hide this list is its footer, reached by Tab after the rows\\' buttons; hiding it leaves the focus on the section\\'s toggle. Stores the checklist\\'s state in this browser only. Run: scripts/ui-drive.py scripts/drive/overview-setup.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"},
+  {"size": "1152x768"},
+  {"nav": "/settings"},
+  {"js": "(() => { const real = window.fetch; window.fetch = function (input, init) { const url = typeof input === 'string' ? input : input.url; if (url.includes('/api/usage/keys')) return Promise.resolve(new Response(JSON.stringify({keys: []}), {status: 200, headers: {'content-type': 'application/json'}})); return real.apply(this, arguments); }; localStorage.setItem('lmgw.ui.overview.setup', 'shown'); return 'no client key, the list stored as shown'; })()"},
+  {"go": "/"},
+  {"js": "document.documentElement.classList.add('tauri'), true"},
+  {"until": "document.querySelector('.ov-setup') && document.querySelector('.ov-setup').closest('.sec-body').querySelector(':scope .ov-setup ~ .card')", "timeout": 20, "label": "the checklist and the running table or line"},
+  {"expect": "(() => { const sec = document.querySelector('.ov-setup').closest('.sec'); const card = sec.querySelector('.ov-setup ~ .card'); return sec.querySelector('.sec-title').textContent === 'Running models' && sec.querySelector('.count').textContent !== '' && document.querySelector('.ov-setup').getBoundingClientRect().bottom <= card.getBoundingClientRect().top; })()", "label": "the section stays Running models with its count, the list above its table or line"},
+  {"expect": "(() => { const rows = document.querySelector('.ov-setup .boxed').getBoundingClientRect(); const hide = [...document.querySelectorAll('.ov-setup .link-btn')].find(b => b.textContent === 'Hide this list').getBoundingClientRect(); return hide.top >= rows.bottom; })()", "label": "Hide this list stands under the rows"},
+  {"js": "window.__order = []; 'recording'"},
+  {"focus": ".ov-setup .boxed :is(a, button)"},
+  {"repeat": 4, "steps": [{"js": "__order.push(document.activeElement.textContent.trim()), true"}, {"key": "Tab"}]},
+  {"js": "JSON.stringify(__order)"},
+  {"expect": "(() => { const want = [...document.querySelectorAll('.ov-setup .boxed :is(a, button)')].map(e => e.textContent.trim()); const at = __order.indexOf('Hide this list'); return at === want.length && __order.slice(0, at).join() === want.join(); })()", "label": "Tab reaches Hide this list right after the rows' buttons"},
+  {"focus": ".ov-setup .ov-setup-hide .link-btn"},
+  {"key": "Enter"},
+  {"until": "!document.querySelector('.ov-setup')", "timeout": 5, "label": "the list is gone"},
+  {"wait": 0.2},
+  {"expect": "document.activeElement.classList.contains('sec-toggle') && document.activeElement.textContent.includes('Running models')", "label": "the focus is on the section's toggle, not the page"}
+]

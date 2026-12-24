@@ -91,10 +91,15 @@ fn port_of(key: &str, unset: &str, v: Option<i64>) -> Result<Option<u16>, String
     match v {
         None => Ok(None),
         Some(n) => u16::try_from(n).map(Some).map_err(|_| {
+            let name = webrtc_name(key);
+            let mut chars = name.chars();
+            let name: String = chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
             format!(
-                "{} is a UDP port from 0 (chosen by the OS) to 65535, or unset for {unset}; got \
-                 {n}",
-                webrtc_name(key)
+                "{name} is a UDP port from 0 (chosen by the OS) to 65535, or unset for {unset}; \
+                 got {n}"
             )
         }),
     }
@@ -325,7 +330,7 @@ mod tests {
         for bad in [-1, 65536] {
             let e = w.set_port(Some(bad)).unwrap_err();
             assert!(
-                e.contains("the WebRTC calls UDP port") && e.contains(&bad.to_string()),
+                e.contains("The WebRTC calls UDP port") && e.contains(&bad.to_string()),
                 "{e}"
             );
         }
@@ -367,9 +372,11 @@ mod tests {
         assert_eq!(r.webrtc.webrtc_port, Some(3478), "left out, kept");
         apply(&mut r, r#"{"webrtc_port": null}"#).unwrap();
         assert_eq!(r.webrtc.webrtc_port, None);
-        let e = apply(&mut r, r#"{"webrtc_port": 70000}"#).unwrap_err();
+        let e = apply(&mut r, r#"{"webrtc_port": 70000}"#)
+            .unwrap_err()
+            .keyed();
         assert!(
-            e.starts_with("the WebRTC calls UDP port is a UDP port"),
+            e.starts_with("realtime.webrtc_port: The WebRTC calls UDP port is a UDP port"),
             "{e}"
         );
         // Both keys sit in the realtime section of the stored blob, and a

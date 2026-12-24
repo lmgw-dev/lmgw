@@ -32,6 +32,7 @@ use std::process::Command;
 
 pub mod beneath;
 pub mod group;
+pub(crate) mod spawner;
 
 /// A system tool lmgw runs — `podman`, `nvidia-smi`: it inherits no
 /// descriptor beyond stdin, stdout and stderr ([`stdio_only`]) and no

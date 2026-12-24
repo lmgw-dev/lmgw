@@ -79,11 +79,25 @@ pub fn SubNav(#[prop(into)] tabs: Signal<Vec<NavTab>>) -> impl IntoView {
     let loc = use_location();
     view! {
         <nav class="seg sub-nav">
-            // Keyed on everything shown: a count that changes re-renders its
-            // tab (a keyed list never updates an entry in place).
-            <For each=move || tabs.get() key=|t| (t.href.clone(), t.count.clone(), t.tone) let:t>
+            // Keyed by link: a tab whose word, count or tone changes is
+            // updated in place, so a focused tab keeps the focus.
+            <For each=move || tabs.get() key=|t| (t.href.clone(), t.exact) let:t>
                 {
                     let base = t.href.clone();
+                    let now = {
+                        let base = base.clone();
+                        move || tabs.with(|ts| ts.iter().find(|x| x.href == base).cloned())
+                    };
+                    let label = {
+                        let now = now.clone();
+                        move || now().map_or(t.label, |x| x.label)
+                    };
+                    let count = move || {
+                        now().and_then(|x| {
+                            let tone = x.tone;
+                            x.count.map(|c| view! { <span class=tone.class()>{c}</span> })
+                        })
+                    };
                     // A tab can bring a query of its own (the list's search
                     // a detail's tabs carry); it is matched by its path.
                     let path = base.split('?').next().unwrap_or_default().to_string();
@@ -98,8 +112,8 @@ pub fn SubNav(#[prop(into)] tabs: Signal<Vec<NavTab>>) -> impl IntoView {
                     };
                     view! {
                         <A href=href exact=t.exact attr:class="seg-btn">
-                            {t.label}
-                            {t.count.clone().map(|c| view! { <span class=t.tone.class()>{c}</span> })}
+                            {label}
+                            {count}
                         </A>
                     }
                 }

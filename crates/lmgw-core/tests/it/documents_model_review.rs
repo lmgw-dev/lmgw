@@ -137,26 +137,26 @@ async fn an_upstream_error_fails_a_scan_as_the_model_s_failure_with_its_calls_ke
 /// the pages already read and the tools' text are kept, the pages not
 /// answered are named, and the file is partial.
 ///
-/// The deadline is derived from this machine's pace now (a load-sensitive
-/// failure at 32 test threads, 2026-11-20: under load the tools took more
-/// than the 1.5 s a fixed 2.5 s deadline left them before the first 1 s
-/// call): a one-page scan is converted twice first, and the shorter time
-/// until its call arrived is the tools' time `t` (the first conversion
-/// carries one-time costs, the confinement probe and the first connection
-/// to the stub; review 3). The deadline is `t` + one call + 1.5 s,
-/// so the first page is read when the six-page file's tools take up to
-/// 1.5 s more than the one page's, and five calls do not fit when they take
-/// up to 1.5 s less.
+/// What is timed is the tools alone. The mock answers the file's first page
+/// call at once and holds every later one until the gateway drops it, so
+/// one page is read, at most one call is cut at the deadline and none is
+/// sent after it, however long a call or a render takes under load. The
+/// deadline has to come after the tools and that first answer: it is twice
+/// this six-page file's own time to its first call, measured just before on
+/// the same file (the shorter of two conversions: the first carries one-time
+/// costs, the confinement probe and the first connection to the stub), plus
+/// a second. A one-page file measured instead (2026-11-20) said nothing of
+/// the six-page file's tools, which took four times as long under load, and
+/// a 1 s call inside the budget left them no room.
 #[tokio::test]
 async fn the_deadline_in_the_model_stage_keeps_what_was_read() {
     if !has_poppler() {
         eprintln!("skipped: poppler-utils is not installed");
         return;
     }
-    const CALL: Duration = Duration::from_millis(1000);
-    let m = Model::start(CALL).await;
+    let m = Model::start(Duration::ZERO).await;
     let (state, gw) = gateway(&m).await;
-    // One call at a time: five scan pages are five seconds of calls.
+    // One call at a time.
     settings(&state, |s| s.documents.tool_slots = 1).await;
     let post = |pages: &[Option<&str>], timeout: Option<String>| {
         let mut form = reqwest::multipart::Form::new().part(
@@ -171,37 +171,42 @@ async fn the_deadline_in_the_model_stage_keeps_what_was_read() {
             .multipart(form)
             .send()
     };
+    let pages = [Some("Page one"), None, None, None, None, None];
+    let arrived = || m.arrivals.lock().unwrap().len();
     let mut tools = Duration::MAX;
-    for i in 0..2 {
+    for _ in 0..2 {
+        let first = arrived();
         let started = std::time::Instant::now();
-        let r = post(&[None], None).await.unwrap();
+        let r = post(&pages, None).await.unwrap();
         assert_eq!(r.status().as_u16(), 200);
-        tools = tools.min(m.arrivals.lock().unwrap()[i].duration_since(started));
+        tools = tools.min(m.arrivals.lock().unwrap()[first].duration_since(started));
     }
     let before = (
         m.bodies().await.len(),
-        page_rows_of(&state, ALIAS, 2).await.len(),
+        page_rows_of(&state, ALIAS, 10).await.len(),
     );
+    let first_call = arrived();
+    m.hold_from(first_call + 1);
     // In tenths of a second, as the request sends it.
-    let tenths = (tools + CALL + Duration::from_millis(1500))
+    let tenths = (tools * 2 + Duration::from_secs(1))
         .as_millis()
         .div_ceil(100) as u64;
     let deadline = Duration::from_millis(tenths * 100);
-    let pages = [Some("Page one"), None, None, None, None, None];
     let started = std::time::Instant::now();
     let r = post(&pages, Some(format!("{}.{}", tenths / 10, tenths % 10)))
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
     let a: Value = r.json().await.unwrap();
-    let calls: Vec<Duration> = m.arrivals.lock().unwrap()[2..]
+    let calls: Vec<Duration> = m.arrivals.lock().unwrap()[first_call..]
         .iter()
         .map(|t| t.saturating_duration_since(started))
         .collect();
+    // Ended by the deadline, not by an answer: a held call never answers.
+    let took = started.elapsed();
     assert!(
-        started.elapsed() < deadline + Duration::from_secs(2),
-        "the stage ended at the deadline ({deadline:?}): {:?}",
-        started.elapsed()
+        took >= deadline && took < crate::documents_model_help::HELD,
+        "the stage ended at the deadline ({deadline:?}): {took:?}"
     );
     assert_eq!(a["status"], "partial_success", "{a}");
     let md = a["document"]["md_content"].as_str().unwrap();
@@ -221,12 +226,12 @@ async fn the_deadline_in_the_model_stage_keeps_what_was_read() {
         late.contains("the page-reading model did not read page"),
         "{late}"
     );
-    // The calls that were answered are rows; the one cut at the deadline,
-    // if one was in flight, is a 499 row.
-    let rows = page_rows_of(&state, ALIAS, before.1 + 2).await;
+    // The call that was answered is a row; the one cut at the deadline, if
+    // one was in flight, is a 499 row.
+    let rows = page_rows_of(&state, ALIAS, before.1 + 1).await;
     let answered = rows.iter().filter(|r| r.status == 200).count() - before.1;
     let dropped = rows.iter().filter(|r| r.status == 499).count();
-    assert!(answered >= 1 && dropped <= 1, "{rows:?}");
+    assert!(answered == 1 && dropped <= 1, "{rows:?}");
     assert!(
         m.bodies().await.len() - before.0 < 5,
         "no page was sent after the deadline (calls at {calls:?})"

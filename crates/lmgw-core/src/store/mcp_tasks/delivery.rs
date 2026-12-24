@@ -180,14 +180,17 @@ async fn deliver_result_in(
         return Ok(None);
     };
     let out = render(&row);
+    // At the end of the conversation as it is followed.
+    let parent = super::super::chat_tree::line_end_in(&mut *conn, thread_id).await?;
     let message_id = sqlx::query(
-        "INSERT INTO chat_messages (thread_id, role, content, ir_messages, task)
-         VALUES (?1, 'tool', ?2, ?3, ?4)",
+        "INSERT INTO chat_messages (thread_id, role, content, ir_messages, task, parent_id)
+         VALUES (?1, 'tool', ?2, ?3, ?4, ?5)",
     )
     .bind(thread_id)
     .bind(&out.content)
     .bind(&out.ir_messages)
     .bind(&out.task)
+    .bind(parent)
     .execute(&mut *conn)
     .await?
     .last_insert_rowid();

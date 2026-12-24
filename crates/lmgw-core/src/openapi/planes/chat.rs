@@ -195,8 +195,14 @@ pub(crate) fn routes() -> Vec<DocRoute> {
             stored retrieval, a call a reply waits on decided — so a client shows the message \
             or a notification without a fetch; a message gone by delivery is left out, and an \
             event whose messages or thread are all gone is not sent; message.deleted names \
-            the ids that went (a delete, the cut of an edit's resend or a regenerate, a spoken \
-            reply nobody heard); a thread deleted whole is thread.deleted alone; a \
+            the ids that went (a delete, with everything under the message, the cut of an \
+            edit's resend, a spoken reply nobody heard); message.line names the \
+            conversation's message ids, first to last, as GET /chat/api/threads/{id} lists \
+            them at delivery, whenever a write moved it other than at its end (a regenerate \
+            set the earlier answer aside with what followed it, a switch between answers, a \
+            delete that chose the deleted answer's sibling, a resend that brought task \
+            results kept aside back): a client that keeps messages by id drops those not in \
+            it and fetches those it lacks; a thread deleted whole is thread.deleted alone; a \
             profile.* event names the profile's id and name as its write left \
             them; every reader receives it, devices included; approval.requested and \
             approval.decided name a call a turn waits on and its decision, with the call's \
@@ -299,6 +305,7 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                 ("message.deleted", |g| {
                     g.root_schema_for::<feed::MessagesDeleted>()
                 }),
+                ("message.line", |g| g.root_schema_for::<feed::MessageLine>()),
                 ("profile.created", |g| {
                     g.root_schema_for::<feed::FeedProfile>()
                 }),

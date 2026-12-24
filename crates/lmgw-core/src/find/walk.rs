@@ -1,10 +1,13 @@
 //! Finding the file (find-a-model design §4.3, D16, D17, D20, D126): the
 //! walk through the top author's originals to the first with an upload whose
-//! file fits the card by its size.
+//! file fits the card.
 //!
-//! No header is read here (D123): a file's width is its bytes over the
-//! listing's parameter total, and its mark is by size. The page then asks
-//! `hf_repo` with `fit=true` for the exact one.
+//! A file's width is its bytes over the listing's parameter total, and a
+//! file that fits by its size is the card's with marks by size: the page
+//! then asks `hf_repo` with `fit=true` for the exact ones (D123). Size is
+//! an upper bound, though, so it never says "doesn't fit" alone: where it
+//! would, the upload's headers decide ([`super::headers`], D17 as revised
+//! 2026-12-11).
 
 use std::collections::HashSet;
 
@@ -12,7 +15,10 @@ use crate::hf::search::{self, Fail, Hub, HubModel, Reads};
 use crate::hf::{self, HfFile};
 use crate::modelinfo::pick::{CAP_BITS, FLOOR_BITS};
 
+use super::headers::{Asker, Exact, Headers};
 use super::rank::{strip_gguf, Original};
+
+mod by_header;
 
 /// The width below which a whole file still reads as the Q8 class without a
 /// header (the WP4 call D71): the midpoint between Q8_0's 8.5 bits and the
@@ -195,6 +201,12 @@ pub struct Chosen {
     pub more_uploads: bool,
     /// A file the address named, when it is one of `files` (§4.1).
     pub asked_file: Option<String>,
+    /// The upload's marks by its headers, when size alone said no file
+    /// fits and the headers were read (D17 revised).
+    pub exact: Option<Exact>,
+    /// Why the headers weren't read when size alone said no, when they
+    /// couldn't be: the marks stay by size (D8).
+    pub unread: Option<String>,
 }
 
 impl Chosen {
@@ -249,6 +261,9 @@ pub struct Stop {
     /// The originals walked before the limit, of the set's.
     pub checked: usize,
     pub of: usize,
+    /// The limit was met reading an upload's headers (D17 revised): that
+    /// original is counted checked, marked by its size.
+    pub headers: bool,
 }
 
 /// The walk's end and what it passed on the way.
@@ -261,6 +276,12 @@ pub struct Walked {
     pub no_file: HashSet<String>,
     /// The hub's rate limit ran out partway: what was found is kept.
     pub stopped: Option<Stop>,
+    /// Why the walk read no header where size alone said no, when it read
+    /// none (a metered connection, or the hub's trouble met earlier).
+    pub unread: Option<String>,
+    /// The originals passed over by their size or count alone, no header
+    /// read: what a `NothingFits` sentence can't say doesn't fit.
+    pub unchecked: usize,
 }
 
 /// An original's uploads in D16's and D20's order: the open ones first, the
@@ -304,12 +325,19 @@ async fn uploads_of<H: Hub>(
 /// How one original fared.
 enum Tried {
     Fits(Chosen),
-    /// Its smallest file in the band doesn't fit: that file's bytes.
+    /// No file fits by its header (`by_header`), or (the headers unread)
+    /// its smallest file in the band is over the card by its size: what
+    /// that one needs. `limited` holds the reset when the hub's rate limit
+    /// stopped the header reads.
     TooBig {
         chosen: Chosen,
         needs: u64,
+        limited: Option<Option<u64>>,
+        by_header: bool,
     },
-    /// Uploads with weights, none in the band: the first.
+    /// Uploads with weights, none in the band by its size, or none the
+    /// headers' pick takes: the first. The hub's limit met on its header
+    /// reads doesn't stop the walk here (`headers::Asker` keeps it).
     Outside(Chosen),
     Gated(String),
     /// Every upload asked about answered an error.
@@ -336,11 +364,16 @@ fn named_note(named: &str, rev: Option<&str>, tree: &[HfFile], upload: &str) -> 
     )
 }
 
-/// The uploads `ups` in turn: the first one's tree that has weights in the
-/// band, and the size pick. `named` is an address's file.
+/// The uploads `ups` in turn by their sizes: the first one's tree that has
+/// weights in the band, and the size pick. `named` is an address's file.
+/// An upload none of whose files is in the band by its size waits: its
+/// headers are read only when no upload of the original has a file in the
+/// band (D17 revised), so an upload that fits by its size is never behind
+/// a header read of the full weights.
 #[allow(clippy::too_many_arguments)]
-async fn scan<H: Hub>(
+async fn scan<H: Hub, K: Headers>(
     reads: &mut Reads<'_, H>,
+    asker: &mut Asker<'_, K>,
     o: &Original,
     room: Option<Room>,
     ups: &[HubModel],
@@ -351,7 +384,7 @@ async fn scan<H: Hub>(
     steps: &mut Vec<String>,
 ) -> Result<Tried, Fail> {
     let mut first_gated = None;
-    let mut outside: Option<Chosen> = None;
+    let mut waiting: Vec<Chosen> = Vec::new();
     let mut unreadable = false;
     for (i, up) in ups.iter().enumerate() {
         let tree = match search::tree(reads, &up.id).await {
@@ -405,57 +438,64 @@ async fn scan<H: Hub>(
             more_uploads: more,
             asked_file,
             files,
+            exact: None,
+            unread: None,
         };
         // The address's own file is the card's when it fits, whatever its
         // width (D77).
-        if let Some(a) = chosen.asked() {
-            if fits(a, room) {
-                return Ok(Tried::Fits(chosen));
-            }
-            steps.push(match (a.bytes, room) {
-                (Some(b), Some(r)) => format!(
-                    "{}, the file the address names, needs {} with the headroom, and the card \
-                     has {}",
-                    a.file,
-                    hf::fmt_bytes(b.saturating_add(r.headroom)),
-                    hf::fmt_bytes(r.capacity)
-                ),
-                _ => format!(
-                    "{}, the file the address names, is split into parts Hugging Face doesn't \
-                     list in full, so lmgw can't tell whether it fits",
-                    a.file
-                ),
-            });
+        let named = chosen.asked().map(|a| (fits(a, room), a.bytes.is_some()));
+        if let Some((true, _)) = named {
+            return Ok(Tried::Fits(chosen));
         }
         let Some((small, bytes)) = smallest(&chosen.files) else {
             // Like an upload without weights: the next one may have a file
-            // in the band.
-            steps.push(format!(
-                "{}: lmgw picks no file of {} by itself: every file is {}",
-                o.id(),
-                up.id,
-                outside_band(&chosen.files)
-            ));
-            outside.get_or_insert(chosen);
+            // in the band; its headers wait until none has.
+            waiting.push(chosen);
             continue;
         };
-        if room.is_some_and(|r| !r.holds(bytes)) {
-            steps.push(format!(
-                "{}: its smallest file, {} from {}, needs {} with the headroom",
-                o.id(),
-                small.file,
-                up.id,
-                hf::fmt_bytes(bytes.saturating_add(room.map_or(0, |r| r.headroom)))
-            ));
-            return Ok(Tried::TooBig {
-                chosen,
-                needs: bytes,
-            });
+        // This upload is the original's: the ones that waited are passed.
+        for w in &waiting {
+            steps.push(by_header::outside_unread(o, w, &up.id));
         }
-        return Ok(Tried::Fits(chosen));
+        let small_fits = room.is_none_or(|r| r.holds(bytes));
+        // Size alone says yes: the card, marked by size (D123).
+        if small_fits && named.is_none() {
+            return Ok(Tried::Fits(chosen));
+        }
+        // An address's file split into parts the listing doesn't give in
+        // full has no size to read a header against either: the size pick.
+        if let (true, Some((_, false))) = (small_fits, named) {
+            steps.push(format!(
+                "{}, the file the address names, is split into parts Hugging Face doesn't list \
+                 in full, so lmgw can't tell whether it fits",
+                chosen.asked_file.as_deref().unwrap_or_default()
+            ));
+            return Ok(Tried::Fits(chosen));
+        }
+        // Size alone says no, for the address's file or for every file in
+        // the band: the headers decide (D17 revised).
+        let small = (small.file.clone(), bytes);
+        return Ok(by_header::sized_out(asker, o, chosen, room, small_fits, small, steps).await);
+    }
+    // No upload has a file in the band by its size: the headers of those
+    // with weights, in D16's order, the first that fits by them the card's.
+    let mut outside: Option<Chosen> = None;
+    for chosen in waiting {
+        let step = format!(
+            "{}: lmgw picks no file of {} by itself: every file is {}",
+            o.id(),
+            chosen.upload.id,
+            outside_band(&chosen.files)
+        );
+        match by_header::outside(asker, o, chosen, room, step, steps).await {
+            Tried::Outside(chosen) => {
+                outside.get_or_insert(chosen);
+            }
+            tried => return Ok(tried),
+        }
     }
     Ok(match (outside, first_gated) {
-        (Some(c), _) => Tried::Outside(c),
+        (Some(chosen), _) => Tried::Outside(chosen),
         (None, Some(g)) => Tried::Gated(g),
         (None, None) if unreadable => Tried::Unreadable,
         (None, None) => Tried::NoFile,
@@ -464,8 +504,9 @@ async fn scan<H: Hub>(
 
 /// The walk for one original: its uploads (or the address's), and the
 /// first one with weights in the band.
-async fn try_original<H: Hub>(
+async fn try_original<H: Hub, K: Headers>(
     reads: &mut Reads<'_, H>,
+    asker: &mut Asker<'_, K>,
     o: &Original,
     room: Option<Room>,
     asked: Option<&Asked>,
@@ -476,6 +517,7 @@ async fn try_original<H: Hub>(
     if let Some(up) = asked.and_then(|a| a.upload.as_ref()) {
         let tried = scan(
             reads,
+            asker,
             o,
             room,
             std::slice::from_ref(up),
@@ -515,30 +557,55 @@ async fn try_original<H: Hub>(
     if ups.is_empty() {
         return Ok(Tried::NoFile);
     }
-    scan(reads, o, room, &ups, &renamed, more, None, None, steps).await
+    scan(
+        reads, asker, o, room, &ups, &renamed, more, None, None, steps,
+    )
+    .await
 }
 
 /// The walk of §4.3 over `set` (the top author's originals of the top's
 /// kind and match, in their order, D17): the first with a file that fits.
-/// For a name, an original is passed over with no call when its listed
-/// parameter count at 4 bits per weight with the headroom is more than the
-/// card; an address (`asked`) is never passed over.
+/// An original whose files size alone says don't fit the whole card (its
+/// listed parameter count at 4 bits per weight with the headroom, or its
+/// smallest file of at least 4 bits with the headroom) is passed over only
+/// after its upload's headers say so too (D17 revised 2026-12-11): the
+/// header leaves out what stays off the card, the per-layer embedding
+/// tables above all. When `headers` reads none (a metered connection), or
+/// the hub's own trouble failed a header read earlier in the walk, an
+/// original over the card by its count is passed over with no call, as
+/// before, and the step says what the count comes to if all of it went on
+/// the card, that no header was read and why; after the hub's rate limit
+/// met on a header read, the walk stops there instead (D76), and goes on
+/// past originals that need no read. An original's uploads are looked at by
+/// their sizes first: one none of whose files is in the band by its size
+/// has its headers read only when no upload of that original has a file in
+/// the band. An address (`asked`) is never passed over by its count.
 ///
 /// What it costs: two calls per original it reads (its uploads and the
-/// first upload's tree), and one more for every gated, weightless or
-/// unanswered upload before the one it uses, and for every further page of
-/// a long tree. lmgw sets no bound of its own: the hub's limit is the bound
-/// (`Reads`), and when it runs out partway the walk keeps what it found
-/// (`Walked::stopped`).
-pub async fn walk<H: Hub>(
+/// first upload's tree), and one more for every gated, weightless,
+/// unanswered or outside-band upload before the one it uses, and for every
+/// further page of a long tree. Header reads happen only for an original
+/// that size alone rules out (its count, or its band's smallest file, over
+/// the card) and for one whose uploads are all outside the band by their
+/// size, not otherwise: then the reads the file list makes for that upload
+/// (§3.3: one header of 1 to 16 MiB at least, the files near the card's
+/// edge and the pick's candidates besides, a split file's every part),
+/// which the page's own `hf_repo` with `fit` finds read already. lmgw sets
+/// no bound of its own: the hub's limit is the bound (`Reads`, and the
+/// header reads' 429), and when it runs out partway the walk keeps what it
+/// found (`Walked::stopped`).
+pub async fn walk<H: Hub, K: Headers>(
     reads: &mut Reads<'_, H>,
+    headers: &K,
     set: &[&Original],
     room: Option<Room>,
     asked: Option<Asked>,
 ) -> Result<Walked, Fail> {
+    let mut asker = Asker::new(headers);
     let mut steps = Vec::new();
     let mut no_file = HashSet::new();
-    let mut too_big: Vec<(usize, Option<Chosen>, u64)> = Vec::new();
+    // Each with what it needs, and whether a header said so (D17).
+    let mut too_big: Vec<(usize, Option<Chosen>, u64, bool)> = Vec::new();
     let mut outside: Option<(usize, Chosen)> = None;
     let mut gated: Option<(usize, String)> = None;
     let mut unreadable = false;
@@ -547,24 +614,34 @@ pub async fn walk<H: Hub>(
         if let (None, Some(r), Some(total)) = (&asked, room, o.model.parameters()) {
             let at_floor = (total as f64 * FLOOR_BITS / 8.0) as u64;
             if !r.holds(at_floor) {
-                steps.push(format!(
-                    "{}: {} parameters need at least {} at {FLOOR_BITS} bits per weight, with \
-                     the headroom; passed over without asking for its files",
-                    o.id(),
-                    super::card::parameters_words(total),
-                    hf::fmt_bytes(at_floor.saturating_add(r.headroom))
-                ));
-                too_big.push((i, None, at_floor));
-                continue;
+                // Size alone says no: only when no header is read does it
+                // pass the original over (D8). After the hub's limit met
+                // on a header read the walk stops here instead (D76).
+                if let Some(why) = asker.unread().await {
+                    if let Some(reset_s) = asker.limited() {
+                        stopped = Some(Stop {
+                            reset_s,
+                            checked: i,
+                            of: set.len(),
+                            headers: true,
+                        });
+                        break;
+                    }
+                    steps.push(by_header::passed_over(o, total, at_floor, r, &why));
+                    too_big.push((i, None, at_floor, false));
+                    continue;
+                }
             }
         }
-        let tried = match try_original(reads, o, room, asked.as_ref(), &mut steps).await {
+        let tried = match try_original(reads, &mut asker, o, room, asked.as_ref(), &mut steps).await
+        {
             Ok(t) => t,
             Err(Fail::RateLimited { reset_s }) => {
                 stopped = Some(Stop {
                     reset_s,
                     checked: i,
                     of: set.len(),
+                    headers: false,
                 });
                 break;
             }
@@ -577,9 +654,29 @@ pub async fn walk<H: Hub>(
                     steps,
                     no_file,
                     stopped: None,
+                    unread: asker.said_unread(),
+                    unchecked: 0,
                 })
             }
-            Tried::TooBig { chosen, needs } => too_big.push((i, Some(chosen), needs)),
+            Tried::TooBig {
+                chosen,
+                needs,
+                limited,
+                by_header,
+            } => {
+                too_big.push((i, Some(chosen), needs, by_header));
+                // The header reads met the hub's limit: this original is
+                // checked by its size, and the walk stops with what it has.
+                if let Some(reset_s) = limited {
+                    stopped = Some(Stop {
+                        reset_s,
+                        checked: i + 1,
+                        of: set.len(),
+                        headers: true,
+                    });
+                    break;
+                }
+            }
             Tried::Outside(chosen) => {
                 outside.get_or_insert((i, chosen));
             }
@@ -593,10 +690,15 @@ pub async fn walk<H: Hub>(
             }
         }
     }
-    // The one closest to fitting, the first of equals (D17, refined).
-    let closest = too_big.into_iter().min_by_key(|(_, _, needs)| *needs);
+    // The one closest to fitting, the first of equals (D17, refined): one
+    // a header measured before one measured by its size or count alone,
+    // which only bound from above what goes on the card.
+    let unchecked = too_big.iter().filter(|t| !t.3).count();
+    let closest = too_big
+        .into_iter()
+        .min_by_key(|(_, _, needs, by_header)| (!*by_header, *needs));
     let outcome = match (closest, stopped, outside, gated) {
-        (Some((origin, chosen, _)), ..) => Outcome::NothingFits { origin, chosen },
+        (Some((origin, chosen, ..)), ..) => Outcome::NothingFits { origin, chosen },
         (None, Some(_), ..) => Outcome::Stopped,
         (None, None, Some((origin, chosen)), _) => Outcome::OutsideBand { origin, chosen },
         (None, None, None, Some((origin, upload))) => Outcome::AllGated { origin, upload },
@@ -608,6 +710,8 @@ pub async fn walk<H: Hub>(
         steps,
         no_file,
         stopped,
+        unread: asker.said_unread(),
+        unchecked,
     })
 }
 

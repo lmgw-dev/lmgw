@@ -113,8 +113,8 @@ pub(super) fn DocCard(lab: Lab, id: i64) -> impl IntoView {
                 } else {
                     "Save every text this run made, as a zip"
                 }),
-            MenuItem::new("Delete", move || lab.history.delete(id))
-                .danger()
+            MenuItem::new("Delete…", move || lab.history.ask_delete(id))
+                .destructive()
                 .disabled(flying)
                 .title(if flying {
                     "In flight: stop it, or delete it once its answer is in"
@@ -352,7 +352,7 @@ fn RunBody(lab: Lab, run: LabRunView, res: RunResult, open: RwSignal<bool>) -> i
             let toasts = lab.toasts;
             leptos::task::spawn_local(async move {
                 match lmgw_ui_kit::clipboard::write_text(&c).await {
-                    Ok(()) => toasts.ok("curl copied"),
+                    Ok(()) => toasts.ok("Copied the curl command"),
                     Err(e) => toasts.err(format!("Not copied: {e}.")),
                 }
             });
@@ -383,8 +383,7 @@ fn RunBody(lab: Lab, run: LabRunView, res: RunResult, open: RwSignal<bool>) -> i
                 .map(|t| {
                     view! {
                         <span>
-                            {format!("processing time {t:.2} s ")}
-                            <span class="dim">"processing_time"</span>
+                            {format!("processing time {t:.2} s")}
                         </span>
                     }
                 })}

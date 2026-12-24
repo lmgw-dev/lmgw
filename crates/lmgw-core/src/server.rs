@@ -601,6 +601,7 @@ pub const CAPABILITY_TABLE: &[(&str, &str, Cap)] = &[
         "/chat/api/threads/{id}/messages/{mid}/delete",
         Cap::Chat,
     ),
+    ("POST", "/chat/api/threads/{id}/variant", Cap::Chat),
     (
         "POST",
         "/chat/api/threads/{id}/messages/{mid}/edit",
@@ -655,6 +656,10 @@ pub const CAPABILITY_TABLE: &[(&str, &str, Cap)] = &[
     ("POST", "/image-lab/api/groups/{id}/run", Cap::Admin),
     ("POST", "/documents-lab/api/groups", Cap::Admin),
     ("POST", "/documents-lab/api/groups/{id}/run", Cap::Admin),
+    ("GET", "/video-lab/api/models", Cap::Admin),
+    ("POST", "/video-lab/api/groups", Cap::Admin),
+    ("POST", "/video-lab/api/groups/{id}/run", Cap::Admin),
+    ("GET", "/video-lab/api/groups/{id}/progress", Cap::Admin),
     ("GET", "/voice-lab/api/model", Cap::Admin),
     ("GET", "/voice-lab/api/sentences", Cap::Admin),
     ("POST", "/voice-lab/api/sentences", Cap::Admin),
@@ -888,10 +893,15 @@ pub fn spawn_background_tasks(state: SharedState) -> bool {
 
     // Reconcile MCP southbound connections once on boot (§9): connect enabled
     // autostart servers; leave lazy ones stopped until first use (Milestone 3).
+    // The first reconcile that connects anything: `AppState::init` reloads
+    // the snapshot before anything serves, and the manager begins no connect
+    // until it is opened here. The connects run on tasks of their own; the
+    // status sent below says `connecting` for them.
+    state.mcp.open();
     let st = state.clone();
     tokio::spawn(async move {
+        st.mcp.reconcile().await;
         let snap = st.snapshot();
-        st.mcp.reconcile(&snap).await;
         st.telemetry.mcp_status(st.mcp.status_views(&snap).await);
     });
 
@@ -1062,10 +1072,6 @@ pub fn spawn_background_tasks(state: SharedState) -> bool {
 
     let st = state;
     tokio::spawn(async move {
-        // Seeded from the live registry for the same reason the MCP views are:
-        // boot reconciliation may already have adopted containers, and the
-        // first tick should compare against that rather than republish it.
-        let mut last_runtime = st.runtime().list();
         // Seed from the current statuses (the boot reconcile already broadcast
         // them) so the first tick compares like-for-like instead of against an
         // empty vec and spuriously rebroadcasting.
@@ -1108,12 +1114,12 @@ pub fn spawn_background_tasks(state: SharedState) -> bool {
             // The per-model container registry (§3.2) — the one container
             // view there is, now that §7 has deleted the shared router-mode
             // statuses this used to sit beside. No podman call: `list()` is
-            // the in-memory map, so this tick stays as cheap as it was.
-            let runtime = st.runtime().list();
-            if runtime != last_runtime {
-                last_runtime = runtime.clone();
-                st.telemetry.runtime(runtime);
-            }
+            // the in-memory map, so this tick stays as cheap as it was. A
+            // change of state is sent when it happens
+            // (`state/runtime_frame.rs`); this sends what moves without one
+            // (the ages, the in-flight count), compared with the last frame
+            // either of them sent.
+            st.publish_runtime();
         }
     });
     true
@@ -1677,6 +1683,11 @@ pub(crate) struct VoicesQuery {
 /// `GET /v1/audio/voices?model=<alias>` — voice ids/presets of a TTS model.
 /// `?probe=engine` admits a local model, so `x-lmgw-background` is read here
 /// too (per-request background design §3).
+///
+/// The key's model scope applies as on `/v1/audio/speech`: a model outside it
+/// is the speech route's `403 key_scope`, before anything is resolved, so a
+/// key neither reads the voices of a model it may not use nor starts its
+/// container with `?probe=engine`. No budget: a list costs nothing.
 async fn audio_voices(
     State(state): State<SharedState>,
     axum::Extension(ctx): axum::Extension<RequestCtx>,
@@ -1687,6 +1698,11 @@ async fn audio_voices(
     }
     if q.model.trim().is_empty() {
         let err = GatewayError::BadRequest("missing 'model' query parameter".into());
+        return (err.http_status(), Json(err.to_openai_json())).into_response();
+    }
+    let scoped =
+        crate::policy::check_scope(&state.snapshot(), ctx.client_key.as_deref(), q.model.trim());
+    if let Err(err) = scoped {
         return (err.http_status(), Json(err.to_openai_json())).into_response();
     }
     let probe = match proxy::VoicesProbe::parse(q.probe.as_deref()) {
@@ -1877,9 +1893,11 @@ fn lmgw_block() -> Value {
             "capabilities.source says where the facts came from: gguf+config (read from the \
              model files' chat template and projector header — a text heuristic over the \
              template, cross-checked against llama-server /props by lmgw__local_model_test — \
-             plus the owner's settings), catalog (what the provider publishes), config (owner \
-             settings only), owner (set by hand). A missing capability field means unknown — do \
-             not guess."
+             plus the owner's settings), gguf+props+config (the same, with the tool-call and \
+             effort-level facts as the model's own llama-server stated them in /props the last \
+             time it started), catalog (what the provider publishes), config (owner settings \
+             only), owner (set by hand). A missing capability field means unknown — do not \
+             guess."
         ]
     })
 }
@@ -1910,8 +1928,24 @@ fn wants_anthropic(req: &Request) -> bool {
 /// `max_output_tokens`, a `capabilities` object and plain-language `notes`
 /// when they are known; the list carries the gateway-wide `lmgw` block (model
 /// capabilities design §2).
+///
+/// A key with a model scope is listed only the names its scope admits
+/// ([`crate::policy::in_scope`], the request gate's own check), before the
+/// paging, so Anthropic's cursors walk the same list; an entry's notes name
+/// it no other model it may not ask for (`ExposedEntry::fit_to_scope`).
 async fn list_models(State(state): State<SharedState>, req: Request) -> Response {
     let mut models = crate::capabilities::exposed::exposed_entries(&state).await;
+    let key = req
+        .extensions()
+        .get::<RequestCtx>()
+        .and_then(|c| c.client_key.clone());
+    let snap = state.snapshot();
+    models.retain(|e| crate::policy::in_scope(&snap, key.as_deref(), &e.name));
+    // And its notes name no model the key may not ask for by name.
+    for e in &mut models {
+        e.fit_to_scope(&snap, key.as_deref());
+    }
+    drop(snap);
     // Chat models answer voice sessions once ASR and TTS are configured
     // (realtime design §12), and calls where the listener has them (realtime
     // calls design §9).
@@ -1948,21 +1982,33 @@ async fn list_models(State(state): State<SharedState>, req: Request) -> Response
 /// `GET /v1/models/{id}` — the same object as the list's, on its own (design
 /// §2.1/§2.2). The id may contain `/` (`kilo/anthropic/claude-sonnet-5`),
 /// hence the wildcard capture; an id that is not exposed is a 404 in the
-/// caller's own error dialect.
+/// caller's own error dialect. So is an id outside the caller's key scope
+/// ([`crate::policy::in_scope`]): the same answer, byte for byte, so asking
+/// does not tell a key of a model it may not use.
 async fn model_by_id(
     State(state): State<SharedState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
     let anthropic = wants_anthropic(&req);
+    let key = req
+        .extensions()
+        .get::<RequestCtx>()
+        .and_then(|c| c.client_key.clone());
+    let admitted = crate::policy::in_scope(&state.snapshot(), key.as_deref(), &id);
     // A single-model lookup (`exposed_entry`), not the whole catalog: this
     // used to build every alias/local/aux/audio/image row and fetch every
     // enabled expose-all upstream's live models just to keep one of them. It
     // is also what Chat's send-time vision check resolves through, so the two
     // cannot drift (model-capabilities design; chat-archive-pin-attachments
-    // review finding 9).
-    let mut model = crate::capabilities::exposed::exposed_entry(&state, &id).await;
+    // review finding 9). Not looked up at all outside the scope.
+    let mut model = if admitted {
+        crate::capabilities::exposed::exposed_entry(&state, &id).await
+    } else {
+        None
+    };
     if let Some(e) = model.as_mut() {
+        e.fit_to_scope(&state.snapshot(), key.as_deref());
         if crate::realtime::advertise::speaks(&state).await {
             let calls = crate::realtime::advertise::calls(&state, via_of(&req));
             crate::realtime::advertise::advertise(e, calls);

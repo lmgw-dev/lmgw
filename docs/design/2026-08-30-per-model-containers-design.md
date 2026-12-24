@@ -228,6 +228,37 @@ the same retry, as both publish an ephemeral port too.
   `in_flight > 0`; the explicit ops path (`lmgw__container` stop) gains the
   same refusal with an `override` escape — today `ops::container` stops
   unconditionally, so this is **new work, not an existing property**.
+- **A container that ends by itself** (a crash, the kernel's out-of-memory
+  killer, `podman kill`) while its entry is `ready` (2026-11-25,
+  `registry/exit_watch.rs`): each ready container, adopted ones included,
+  has one task awaiting a pidfd on the container's process (`State.Pid`,
+  the engine itself under rootless Podman; a native engine: its exit
+  watch), then one `podman inspect` for how it ended, so the registry
+  learns of the end within a fraction of a second at no idle cost (no
+  process, no poll: `podman wait --interval 1s`, used before, was a process
+  of 52 MiB with about 70 wake-ups a second per ready container, and one
+  outlived every lmgw crash; it remains where no pidfd can be had, off
+  Linux or on a kernel without `pidfd_open`). The pid is taken as the
+  container's only when Podman names the same one again once the
+  descriptor is open; a wait that ends while the container still runs is
+  armed again, after a pause from 1 s doubling to 60 s while it keeps doing
+  so (a WARN at the second). A container that ends while a climb drains
+  it is left to the climb: one that starts replaces it, one that gives up
+  (the hold, no bigger rung, a refusal, a timeout) stops the entry as a
+  death instead of putting it back to serving. The
+  entry is stopped as any stop does it (the VRAM ledger charges it no more), the
+  dashboard gets the `runtime` frame at once (the sentence is kept before the
+  entry goes, so a page that reads the list again on that frame has it), and
+  `/api/models/full`'s `stopped_by_itself` keeps "stopped by itself: <why>" until its next start:
+  an end from outside (exit 0 or 143, a stop; 137, a kill; a removal) is
+  named by how it ended, any other by the error line its output ends with
+  (the last one, only when nothing but shutdown lines follow it: a served
+  container's tail holds its clients' errors, a crash prints its cause
+  last), else by its exit code; nothing restarts it, the next request starts
+  it as any stopped model. lmgw's own stops (Stop, the hold, an idle unload,
+  Apply, a climb, shutdown) mark the entry `stopping` or start a new
+  generation first, so they are never taken for one; a failed start never
+  became `ready` and is never watched.
 - **apply(model)**: running → stop + start (fresh argv); not running → no-op
   (argv is rendered fresh at every start, so there is no drift concept). The
   static pre-flight that chat apply runs today (missing gguf/mmproj/draft
@@ -917,7 +948,18 @@ synthetic upstreams — §5).
   `VramResident` remain the *scheduler's* view and keep their per-model rows
   (the `container` field carries the class string) — one runtime list, one
   scheduler view, no third shape. The 5s inspect-poll loop generalizes over
-  the registry.
+  the registry. The `runtime` SSE frame goes out at every change of a
+  model's state in the registry (claimed as `starting`, `ready`, `stopping`,
+  gone, a climb's mark; every class, every path), at once: a burst of
+  changes may be read once, and the read after its last change always comes.
+  The 5 s tick sends what moves without a change (the ages, the in-flight
+  count), compared with the last frame either sent (since 2026-11-27). The
+  same read sends the `vram` frame after it, so a stop, an idle stop, an end
+  by itself or a failed start drops the model from the VRAM view at its mark,
+  not at a dashboard stream's next 5 s tick; `vram` frames go out in the order
+  they were asked for, a view that finished after a later one was sent being
+  dropped (`vram/frame_order.rs`). A failed start's failure is kept for the
+  Models page before its entry goes, as an end by itself is.
 - **UI**: the Overview "Backends" panel becomes the model-runtime table
   (per-row state/port/VRAM/uptime, start/stop/restart/logs; direct-URL and
   web-UI links move from the three fixed rows to per-model rows built from

@@ -13,12 +13,15 @@ use lmgw_core::capabilities::{self, ProjectorStatus};
 use lmgw_core::config::{LlamaParams, LocalModel};
 use lmgw_core::gguf::{ModelSummary, TemplateSignals};
 use lmgw_core::ir::{Params, ReasoningControl};
+use lmgw_core::llama_facts::TemplateSaid;
 
 const QWEN38: &str = include_str!("../fixtures/chat_templates/qwen3.8.jinja");
 const GEMMA4: &str = include_str!("../fixtures/chat_templates/gemma4.jinja");
+const QWEN36: &str = include_str!("../fixtures/chat_templates/qwen3.6.jinja");
 const MEDGEMMA: &str = include_str!("../fixtures/chat_templates/medgemma.jinja");
 const COHERE_NORTH: &str = include_str!("../fixtures/chat_templates/cohere-north.jinja");
 const MUSE_GLIMMER: &str = include_str!("../fixtures/chat_templates/muse-glimmer.jinja");
+const INKLING2: &str = include_str!("../fixtures/chat_templates/inkling2.jinja");
 
 fn weights(tpl: &str) -> ModelSummary {
     ModelSummary {
@@ -134,6 +137,241 @@ fn qwen38_reasoning_on_at_low_is_levels() {
     assert_eq!(s.json_object, Some(true));
 }
 
+/// Inkling 2 Mini as it was published on 2026-11-24 before its template was
+/// read right: `toggle` without levels and `text` tool calls of an unknown
+/// format, while the running llama-server took every level and returned
+/// structured calls. Its levels are its template's table, its default that
+/// table's 0.9, and no request switches its thinking off: the template reads
+/// no `enable_thinking`, and at its lowest level the model still thought.
+#[test]
+fn inkling2_is_levels_with_native_tool_calls() {
+    let d = derive(
+        &row("inkling-2-mini", LlamaParams::default(), &[]),
+        INKLING2,
+    );
+    let caps = d.capabilities.expect("capabilities");
+
+    let r = caps.reasoning.expect("reasoning");
+    assert_eq!(r.kind, "levels");
+    assert_eq!(r.enabled, Some(true));
+    assert_eq!(
+        r.levels,
+        ["minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(r.default.as_deref(), Some("high"));
+    assert_eq!(r.can_disable, Some(false));
+    assert_eq!(r.control, ["x-lmgw-reasoning-effort", "reasoning_effort"]);
+
+    let t = caps.tool_calls.expect("tool_calls");
+    assert_eq!(t.kind, "native");
+    assert_eq!(t.parallel, Some(true));
+    assert_eq!(t.format.as_deref(), Some("inkling"));
+
+    assert!(
+        d.notes.iter().any(|n| n.contains(
+            "Reasoning is ON by default at effort 'high'. Per request: header \
+             x-lmgw-reasoning-effort: minimal|low|medium|high|xhigh|max, or body reasoning_effort."
+        )),
+        "{:#?}",
+        d.notes
+    );
+    assert!(
+        !d.notes.iter().any(|n| n.contains("does not recognise")),
+        "{:#?}",
+        d.notes
+    );
+}
+
+// ---------------------------------------------------------------------------
+// What the row's llama-server said about its template (§3.7)
+// ---------------------------------------------------------------------------
+
+fn said(caps: &[(&str, bool)], took: Option<&[&str]>, refused: &[&str]) -> TemplateSaid {
+    let strings = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    TemplateSaid {
+        caps: caps.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        effort_levels: took.map(strings),
+        effort_rejected: Some(strings(refused)),
+        build_info: Some("b12648-44d50873b".into()),
+    }
+}
+
+fn derive_said(model: &LocalModel, tpl: &str, said: &TemplateSaid) -> capabilities::Derived {
+    capabilities::for_local_row_said(
+        model,
+        Some(&weights(tpl)),
+        None,
+        None,
+        ProjectorStatus::None,
+        None,
+        Some(said),
+    )
+}
+
+/// A template lmgw has never seen, in the shape Inkling 2's was before its
+/// marker and its table were known: tools behind a marker of its own, the
+/// effort looked up where no text rule finds it.
+const UNSEEN: &str = "{%- if tools -%}{{ '<|declare|>' ~ (tools | tojson) }}{%- endif -%}\
+    {%- for m in messages -%}{{ m.content }}\
+    {%- for tc in m.tool_calls -%}{{ '<|invoke|>' ~ tc.function.name }}{%- endfor -%}\
+    {%- endfor -%}\
+    {{ '<|effort|>' ~ lookup(reasoning_effort) }}{{ message.reasoning_content }}";
+
+/// The text of such a template says `text` tool calls and a toggle; its
+/// server says it renders the tools and took four efforts, and the row is
+/// published by that.
+#[test]
+fn the_servers_word_makes_an_unseen_template_native_with_levels() {
+    let model = row("unseen", LlamaParams::default(), &[]);
+    let text = derive(&model, UNSEEN).capabilities.unwrap();
+    assert_eq!(text.source, "gguf+config");
+    assert_eq!(text.tool_calls.as_ref().unwrap().kind, "text");
+    assert_eq!(text.reasoning.as_ref().unwrap().kind, "toggle");
+
+    let server = said(
+        &[
+            ("supports_tools", true),
+            ("supports_parallel_tool_calls", true),
+            ("supports_reasoning_effort", true),
+        ],
+        Some(&["none", "minimal", "low", "high", "max"]),
+        &[],
+    );
+    let d = derive_said(&model, UNSEEN, &server);
+    let caps = d.capabilities.unwrap();
+    assert_eq!(caps.source, "gguf+props+config");
+    let t = caps.tool_calls.unwrap();
+    assert_eq!(
+        (t.kind.as_str(), t.parallel, t.format.as_deref()),
+        ("native", Some(true), Some("unknown"))
+    );
+    let r = caps.reasoning.unwrap();
+    assert_eq!(r.kind, "levels");
+    assert_eq!(r.levels, ["minimal", "low", "high", "max"]);
+    assert_eq!(r.can_disable, Some(false));
+    assert_eq!(r.control, ["x-lmgw-reasoning-effort", "reasoning_effort"]);
+    assert!(
+        d.notes.iter().any(|n| n.contains(
+            "llama-server parses this model's native tool-call syntax into structured tool_calls"
+        )),
+        "{:#?}",
+        d.notes
+    );
+    // It took `none` as an effort: an off reaches it as that.
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n.contains("reaches it as the effort \"none\"")),
+        "{:#?}",
+        d.notes
+    );
+}
+
+/// The server lists two efforts that render alike once, and raises on
+/// others (Qwen3.8-27B's answer at b12648): the text's `high` stays beside
+/// the server's `xhigh`, nothing it refused is published, and where the two
+/// agree nothing changes but the source.
+#[test]
+fn the_servers_levels_are_added_to_the_texts_and_its_refusals_taken_out() {
+    let qwen = said(
+        &[
+            ("supports_tools", true),
+            ("supports_reasoning_effort", true),
+        ],
+        Some(&["low", "medium", "xhigh"]),
+        &["minimal", "max"],
+    );
+    let text = derive(&qwen38_row(), QWEN38).capabilities.unwrap();
+    let mut with = derive_said(&qwen38_row(), QWEN38, &qwen)
+        .capabilities
+        .unwrap();
+    assert_eq!(
+        with.reasoning.as_ref().unwrap().levels,
+        ["low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(with.source, "gguf+props+config");
+    with.source = text.source.clone();
+    assert_eq!(with, text);
+
+    // A level the text names and the server's template raised on.
+    let refusing = said(&[], Some(&["low", "medium", "xhigh"]), &["high"]);
+    let r = derive_said(&qwen38_row(), QWEN38, &refusing)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.levels, ["low", "medium", "xhigh"]);
+}
+
+/// A template that falls back to an effort its server raised on: the level
+/// is taken out and no default is published, where the text alone names it.
+#[test]
+fn a_default_the_server_refused_is_not_published() {
+    const TPL: &str = "{%- set e = reasoning_effort | default('medium') -%}\
+        {%- if e == 'low' -%}a{%- elif e == 'medium' -%}b{%- elif e == 'high' -%}c{%- endif -%}\
+        <think>{{ messages }}";
+    let model = row("defaulting", LlamaParams::default(), &[]);
+    let text = derive(&model, TPL).capabilities.unwrap().reasoning.unwrap();
+    assert_eq!(
+        (text.kind.as_str(), text.default.as_deref()),
+        ("levels", Some("medium"))
+    );
+    let refusing = said(
+        &[("supports_reasoning_effort", true)],
+        Some(&["low", "high"]),
+        &["medium"],
+    );
+    let r = derive_said(&model, TPL, &refusing)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.levels, ["low", "high"]);
+    assert_eq!(r.default, None);
+    // One it took stays.
+    let taking = said(&[], Some(&["low", "medium", "high"]), &[]);
+    let r = derive_said(&model, TPL, &taking)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.default.as_deref(), Some("medium"));
+}
+
+/// `supports_tools` decides what llama-server does with a request's tools,
+/// so its no stands against a text that names them; a no about effort takes
+/// nothing away, and a server that said nothing of either changes nothing.
+#[test]
+fn the_servers_no_stands_for_tools_and_not_for_effort() {
+    let no = said(
+        &[
+            ("supports_tools", false),
+            ("supports_reasoning_effort", false),
+        ],
+        Some(&[]),
+        &[],
+    );
+    let caps = derive_said(&qwen38_row(), QWEN38, &no)
+        .capabilities
+        .unwrap();
+    let t = caps.tool_calls.unwrap();
+    assert_eq!(
+        (t.kind.as_str(), t.parallel, t.format),
+        ("none", None, None)
+    );
+    let r = caps.reasoning.unwrap();
+    assert_eq!(r.kind, "levels");
+    assert_eq!(r.levels, ["low", "medium", "high", "xhigh"]);
+
+    let silent = said(&[("supports_system_role", true)], None, &[]);
+    let text = derive(&qwen38_row(), QWEN38).capabilities.unwrap();
+    let mut with = derive_said(&qwen38_row(), QWEN38, &silent)
+        .capabilities
+        .unwrap();
+    with.source = text.source.clone();
+    assert_eq!(with, text);
+}
+
 /// `--reasoning off` on a `levels` template stays `levels`: the request can
 /// turn it back on, which is exactly what the kind is meant to convey (§3.2).
 #[test]
@@ -201,7 +439,7 @@ fn positive_reasoning_budget_is_published() {
     assert_eq!(
         r.enabled,
         Some(true),
-        "nothing configured ⇒ the template's enable_thinking default (true)"
+        "nothing configured ⇒ on, as llama-server renders a template that can think"
     );
 }
 
@@ -249,15 +487,18 @@ fn reasoning_effort_from_chat_template_kwargs_is_the_default() {
     assert_eq!(r.default.as_deref(), Some("medium"));
 }
 
-/// gemma4 reads `enable_thinking` but no effort variable ⇒ `toggle`, and its
-/// template's own `| default(false)` is the state when the row says nothing.
+/// gemma4 reads `enable_thinking` but no effort variable ⇒ `toggle`. Its
+/// template's own `| default(false)` never applies: llama-server hands every
+/// render `enable_thinking` true where the template can think and the row
+/// says nothing (design §3.2; b12767, 12 of 13 answers carried a trace), so
+/// that row is on.
 #[test]
-fn gemma4_unconfigured_is_a_toggle_defaulting_off() {
+fn gemma4_unconfigured_is_a_toggle_defaulting_on() {
     let model = row("gemma4-e4b", LlamaParams::default(), &[]);
     let caps = derive(&model, GEMMA4).capabilities.unwrap();
     let r = caps.reasoning.unwrap();
     assert_eq!(r.kind, "toggle");
-    assert_eq!(r.enabled, Some(false));
+    assert_eq!(r.enabled, Some(true));
     assert!(r.levels.is_empty());
     assert_eq!(r.default, None, "a toggle template reads no effort level");
     assert_eq!(r.can_disable, Some(true));
@@ -282,6 +523,341 @@ fn gemma4_with_reasoning_on_is_enabled() {
         &[],
     );
     let r = derive(&model, GEMMA4)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.kind, "toggle");
+    assert_eq!(r.enabled, Some(true));
+}
+
+/// Every setting on the row that switches the engine's thinking off is off
+/// on gemma4 too, whatever its template's default says: `--reasoning off`,
+/// `--reasoning-budget 0` and the kwarg.
+#[test]
+fn gemma4_switched_off_on_the_row_is_off() {
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert("enable_thinking".into(), serde_json::Value::Bool(false));
+    for (what, params) in [
+        (
+            "--reasoning off",
+            LlamaParams {
+                reasoning: Some("off".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "--reasoning-budget 0",
+            LlamaParams {
+                reasoning_budget: Some(0),
+                ..Default::default()
+            },
+        ),
+        (
+            "chat_template_kwargs.enable_thinking false",
+            LlamaParams {
+                chat_template_kwargs: kwargs.clone(),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let model = row("gemma4-e4b", params, &[]);
+        let r = derive(&model, GEMMA4)
+            .capabilities
+            .unwrap()
+            .reasoning
+            .unwrap();
+        assert_eq!(r.kind, "toggle", "{what}");
+        assert_eq!(r.enabled, Some(false), "{what}");
+    }
+}
+
+/// `--reasoning auto` is llama-server's own default, so it is the
+/// unconfigured row: on.
+#[test]
+fn gemma4_with_reasoning_auto_is_on() {
+    let model = row(
+        "gemma4-e4b",
+        LlamaParams {
+            reasoning: Some("auto".into()),
+            ..Default::default()
+        },
+        &[],
+    );
+    let r = derive(&model, GEMMA4)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.enabled, Some(true));
+}
+
+/// A typed `jinja: true` (`--jinja`) changes nothing: the official server
+/// renders the template either way, and the builder does not know a row's
+/// engine yet, so an ik row is not told apart (design §3.2, gap 3).
+#[test]
+fn gemma4_with_jinja_on_the_row_is_on() {
+    let model = row(
+        "gemma4-e4b-ik",
+        LlamaParams {
+            jinja: true,
+            ..Default::default()
+        },
+        &[],
+    );
+    let r = derive(&model, GEMMA4)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!(r.enabled, Some(true));
+}
+
+/// A remembered `/props` answer states no thinking default (design §3.7): the
+/// row stays on, with the server's word on its tools.
+#[test]
+fn gemma4_with_a_remembered_props_answer_stays_on() {
+    let model = row("gemma4-e4b", LlamaParams::default(), &[]);
+    let d = derive_said(
+        &model,
+        GEMMA4,
+        &said(
+            &[
+                ("supports_tools", true),
+                ("supports_reasoning_effort", false),
+            ],
+            Some(&[]),
+            &[],
+        ),
+    );
+    let caps = d.capabilities.unwrap();
+    assert_eq!(caps.source, "gguf+props+config");
+    let r = caps.reasoning.unwrap();
+    assert_eq!(r.kind, "toggle");
+    assert_eq!(r.enabled, Some(true));
+}
+
+fn gemma4_enabled(params: LlamaParams, args: &[&str]) -> Option<bool> {
+    let model = row("gemma4-e4b", params, args);
+    derive(&model, GEMMA4)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap()
+        .enabled
+}
+
+/// The loader hoists only the long `--reasoning`; `-rea` stays in the
+/// freeform args, and llama-server takes either spelling (`common/arg.cpp`),
+/// with its own words for on and off.
+#[test]
+fn a_freeform_reasoning_switch_is_what_the_engine_does() {
+    for (args, want) in [
+        (&["-rea", "off"][..], false),
+        (&["-rea", "on"][..], true),
+        (&["--reasoning", "off"][..], false),
+        (&["-rea", "0"][..], false),
+        (&["-rea", "disabled"][..], false),
+        (&["-rea", "auto"][..], true),
+        (&["--reasoning-budget", "0"][..], false),
+        (
+            &["--chat-template-kwargs", r#"{"enable_thinking":false}"#][..],
+            false,
+        ),
+    ] {
+        assert_eq!(
+            gemma4_enabled(LlamaParams::default(), args),
+            Some(want),
+            "{args:?}"
+        );
+    }
+}
+
+/// llama-server's parser lets a repeated `-rea` overwrite the earlier one,
+/// and `auto` writes nothing, so an earlier off stands; the underscore
+/// spellings it maps to dashes count as the dashed ones; the typed
+/// `reasoning` takes all of its words, not only `on` and `off`.
+#[test]
+fn repeated_underscored_and_typed_engine_words() {
+    for (args, want) in [
+        (&["-rea", "off", "-rea", "on"][..], true),
+        (&["-rea", "on", "-rea", "off"][..], false),
+        (&["-rea", "off", "-rea", "auto"][..], false),
+        (
+            &["--chat_template_kwargs", r#"{"enable_thinking":false}"#][..],
+            false,
+        ),
+        (&["--reasoning_budget", "0"][..], false),
+    ] {
+        assert_eq!(
+            gemma4_enabled(LlamaParams::default(), args),
+            Some(want),
+            "{args:?}"
+        );
+    }
+    let r = derive(
+        &row("gemma4-e4b", LlamaParams::default(), &["--no_jinja"]),
+        GEMMA4,
+    )
+    .capabilities
+    .unwrap()
+    .reasoning
+    .unwrap();
+    assert_eq!((r.kind.as_str(), r.enabled), ("fixed", Some(false)));
+    for (word, want) in [
+        ("enabled", true),
+        ("1", true),
+        ("0", false),
+        ("disabled", false),
+    ] {
+        let typed = LlamaParams {
+            reasoning: Some(word.into()),
+            ..Default::default()
+        };
+        assert_eq!(gemma4_enabled(typed, &[]), Some(want), "{word}");
+    }
+}
+
+/// A freeform flag whose key a typed one took is dropped from the argv
+/// (`runtime::argv::push_freeform_args`), so the typed value is the one the
+/// engine sees.
+#[test]
+fn a_freeform_switch_beside_the_typed_one_is_dropped() {
+    let typed_on = LlamaParams {
+        reasoning: Some("on".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        gemma4_enabled(typed_on.clone(), &["-rea", "off"]),
+        Some(true)
+    );
+    assert_eq!(
+        gemma4_enabled(typed_on, &["--reasoning-budget", "0"]),
+        Some(false),
+        "the budget is a key of its own"
+    );
+}
+
+/// `--chat-template-kwargs` is rendered after `--reasoning`, and llama-server
+/// lets the later of the two write `enable_thinking`: the kwarg decides when
+/// both are set and disagree, and a freeform `-rea` after both decides over
+/// a typed kwarg alone.
+#[test]
+fn the_later_switch_on_the_argv_wins() {
+    let kwarg = |on: bool| {
+        let mut m = serde_json::Map::new();
+        m.insert("enable_thinking".into(), serde_json::Value::Bool(on));
+        m
+    };
+    let both = |reasoning: &str, on: bool| LlamaParams {
+        reasoning: Some(reasoning.into()),
+        chat_template_kwargs: kwarg(on),
+        ..Default::default()
+    };
+    assert_eq!(gemma4_enabled(both("on", false), &[]), Some(false));
+    assert_eq!(gemma4_enabled(both("off", true), &[]), Some(true));
+    let kwarg_on = LlamaParams {
+        chat_template_kwargs: kwarg(true),
+        ..Default::default()
+    };
+    assert_eq!(gemma4_enabled(kwarg_on, &["-rea", "off"]), Some(false));
+}
+
+/// `--no-jinja` in the freeform args: llama-server renders no chat template,
+/// so nothing switches thinking and the row is `fixed` off. The last of
+/// `--jinja` / `--no-jinja` counts, and the typed `jinja` is rendered first.
+#[test]
+fn a_freeform_no_jinja_is_fixed_off() {
+    let caps = |params: LlamaParams, args: &[&str]| {
+        derive(&row("gemma4-e4b", params, args), GEMMA4)
+            .capabilities
+            .unwrap()
+            .reasoning
+            .unwrap()
+    };
+    for (params, args) in [
+        (LlamaParams::default(), &["--no-jinja"][..]),
+        (
+            LlamaParams {
+                jinja: true,
+                ..Default::default()
+            },
+            &["--no-jinja"][..],
+        ),
+        (
+            LlamaParams {
+                reasoning: Some("on".into()),
+                ..Default::default()
+            },
+            &["--no-jinja"][..],
+        ),
+    ] {
+        let r = caps(params, args);
+        assert_eq!(r.kind, "fixed", "{args:?}");
+        assert_eq!(r.enabled, Some(false), "{args:?}");
+        assert!(r.control.is_empty());
+    }
+    let r = caps(LlamaParams::default(), &["--no-jinja", "--jinja"]);
+    assert_eq!((r.kind.as_str(), r.enabled), ("toggle", Some(true)));
+}
+
+/// A freeform `--chat-template` makes the server render a template lmgw
+/// does not read: the published value stays the model file's, and the notes
+/// say where it was read.
+#[test]
+fn a_freeform_chat_template_keeps_the_model_files_reading() {
+    let d = derive(
+        &row(
+            "gemma4-e4b",
+            LlamaParams::default(),
+            &["--chat-template", "chatml"],
+        ),
+        GEMMA4,
+    );
+    let r = d.capabilities.unwrap().reasoning.unwrap();
+    assert_eq!((r.kind.as_str(), r.enabled), ("toggle", Some(true)));
+    assert!(
+        d.notes.iter().any(|n| n
+            == "This row's extra llama-server flags set --chat-template, so llama-server \
+                renders that template; lmgw does not read it yet, and the reasoning and tool \
+                calls published here are read from the chat template in the model file."),
+        "{:#?}",
+        d.notes
+    );
+}
+
+/// An alias' own off sits over the row's engine default (§3.6).
+#[test]
+fn an_alias_off_over_an_unconfigured_gemma4_row_is_off() {
+    let model = row("gemma4-e4b", LlamaParams::default(), &[]);
+    let overrides = Params {
+        reasoning: Some(ReasoningControl {
+            enabled: Some(false),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let r = capabilities::for_local_row(
+        &model,
+        Some(&weights(GEMMA4)),
+        None,
+        None,
+        ProjectorStatus::None,
+        Some(&overrides),
+    )
+    .capabilities
+    .unwrap()
+    .reasoning
+    .unwrap();
+    assert_eq!(r.enabled, Some(false));
+}
+
+/// Qwen3.6 states no default of its own (`enable_thinking is defined and …
+/// is false` only): on, as before.
+#[test]
+fn qwen36_unconfigured_is_on() {
+    let model = row("qwen3.6-35b", LlamaParams::default(), &[]);
+    let r = derive(&model, QWEN36)
         .capabilities
         .unwrap()
         .reasoning
@@ -331,6 +907,60 @@ fn a_template_whose_only_effort_var_is_unreachable_is_fixed() {
         "the note must name the variable lmgw cannot reach: {:?}",
         d.notes
     );
+}
+
+/// A fixed thinker switched off by a zero budget in the freeform args, in the
+/// underscore spelling llama-server maps to `--reasoning-budget` and the
+/// loader does not hoist: off, and the note names that flag rather than
+/// saying the model does not reason. Typed and freeform budgets alike are
+/// what `budget_tokens` publishes.
+#[test]
+fn a_freeform_zero_budget_on_a_fixed_thinker_is_named() {
+    let model = row(
+        "muse-glimmer-30b",
+        LlamaParams::default(),
+        &["--reasoning_budget", "0"],
+    );
+    let d = derive(&model, MUSE_GLIMMER);
+    let r = d.capabilities.unwrap().reasoning.unwrap();
+    assert_eq!((r.kind.as_str(), r.enabled), ("fixed", Some(false)));
+    assert_eq!(
+        d.notes[0],
+        "Thinking is switched off on this row by --reasoning_budget 0 in the extra \
+         llama-server flags, and this chat template offers no per-request switch to turn it \
+         back on."
+    );
+    assert!(
+        !d.notes.iter().any(|n| n.contains("does not reason")),
+        "{:#?}",
+        d.notes
+    );
+
+    let typed = row(
+        "muse-glimmer-30b",
+        LlamaParams {
+            reasoning_budget: Some(0),
+            ..Default::default()
+        },
+        &[],
+    );
+    assert_eq!(
+        derive(&typed, MUSE_GLIMMER).notes[0],
+        "Thinking is switched off on this row by --reasoning-budget 0, and this chat template \
+         offers no per-request switch to turn it back on."
+    );
+
+    let freeform_budget = row(
+        "muse-glimmer-30b",
+        LlamaParams::default(),
+        &["--reasoning_budget", "512"],
+    );
+    let r = derive(&freeform_budget, MUSE_GLIMMER)
+        .capabilities
+        .unwrap()
+        .reasoning
+        .unwrap();
+    assert_eq!((r.enabled, r.budget_tokens), (Some(true), Some(512)));
 }
 
 /// …and a row that reads a reachable effort variable gets no such note.

@@ -10,7 +10,7 @@ use lmgw_api_types::voice_lab::{
     VoiceRounds, VoiceSample, VoiceSamples, VoiceSentence, VoiceSentences, DEFAULT_CANDIDATES,
 };
 
-use super::super::lab_frame::{Check, LabFrame, LabView, OwnKeep};
+use super::super::lab_frame::{Asking, Check, LabFrame, LabView, OwnKeep};
 use super::clone_check::{CloneCard, CloneCheck};
 use super::form::FormCards;
 use super::head::{Actions, Head, ModelSub};
@@ -19,7 +19,7 @@ use super::rounds::{RoundsList, SaveState};
 use crate::api;
 use crate::fmt::fmt_bytes;
 use crate::scope::Scope;
-use crate::widgets::{use_toasts, Ico, Toasts};
+use crate::widgets::{fig_or_dash, use_toasts, Ico, Toasts};
 
 /// Where the selected model's facts stand.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,6 +29,24 @@ pub(super) enum Facts {
     Loading,
     Loaded(Box<VoiceModelFacts>),
     Failed(String),
+}
+
+/// Where one of the page's own reads stands: the library, the sentences,
+/// the rounds.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Read {
+    Reading,
+    Done,
+    Failed(String),
+}
+
+impl Read {
+    fn of<T>(r: &Result<T, api::Error>) -> Self {
+        match r {
+            Ok(_) => Read::Done,
+            Err(e) => Read::Failed(e.to_string()),
+        }
+    }
 }
 
 /// `s` as a path segment or query value.
@@ -50,6 +68,14 @@ const VOICES_SIDE_FOLDS_BELOW: u32 = 360;
 pub(super) struct Pending {
     pub alias: String,
     pub count: u32,
+}
+
+/// The last round that failed: drawn in the results, where the round would
+/// have landed (a narrow lab shows that column after Generate).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Failed {
+    pub alias: String,
+    pub message: String,
 }
 
 /// The page's state. `Copy`: every child takes it whole.
@@ -80,11 +106,18 @@ pub(super) struct Lab {
     pub rounds_dir: RwSignal<String>,
     pub running: RwSignal<bool>,
     pub pending: RwSignal<Option<Pending>>,
+    /// Why the form cannot be sent (drawn in the form).
     pub run_err: RwSignal<String>,
+    /// Why the last round sent failed (drawn in the results).
+    pub failed: RwSignal<Option<Failed>>,
     pub aborter: StoredValue<Option<web_sys::AbortController>>,
     pub samples: RwSignal<Vec<VoiceSample>>,
     pub library_active: RwSignal<bool>,
+    /// The server's note on the library (its folder cannot be listed).
     pub samples_err: RwSignal<String>,
+    pub samples_read: RwSignal<Read>,
+    pub sentences_read: RwSignal<Read>,
+    pub rounds_read: RwSignal<Read>,
     /// Why no sample shows its record (the records' file cannot be read).
     pub records_err: RwSignal<String>,
     pub save: SaveState,
@@ -111,9 +144,10 @@ impl Lab {
 
     pub fn load_sentences(self) {
         self.scope.spawn(async move {
-            match api::get::<VoiceSentences>("/voice-lab/api/sentences").await {
-                Ok(t) => self.set_sentences(t),
-                Err(e) => self.toasts.err(format!("sentences: {e}")),
+            let got = api::get::<VoiceSentences>("/voice-lab/api/sentences").await;
+            self.sentences_read.set(Read::of(&got));
+            if let Ok(t) = got {
+                self.set_sentences(t);
             }
         });
     }
@@ -125,11 +159,21 @@ impl Lab {
 
     pub fn load_rounds(self) {
         self.scope.spawn(async move {
-            match api::get::<VoiceRounds>("/voice-lab/api/rounds").await {
-                Ok(r) => self.set_rounds(r),
-                Err(e) => self.toasts.err(format!("rounds: {e}")),
+            let got = api::get::<VoiceRounds>("/voice-lab/api/rounds").await;
+            self.rounds_read.set(Read::of(&got));
+            if let Ok(r) = got {
+                self.set_rounds(r);
             }
         });
+    }
+
+    /// Why `read` did not load, or `None` (tracked): each of the page's
+    /// reads says its own failure where its content belongs.
+    pub fn failure(read: RwSignal<Read>) -> Option<String> {
+        read.with(|r| match r {
+            Read::Failed(e) => Some(e.clone()),
+            _ => None,
+        })
     }
 
     pub fn set_rounds(self, r: VoiceRounds) {
@@ -140,14 +184,13 @@ impl Lab {
 
     pub fn load_samples(self) {
         self.scope.spawn(async move {
-            match api::get::<VoiceSamples>("/voice-lab/api/samples").await {
-                Ok(s) => {
-                    self.library_active.set(s.library_active);
-                    self.samples_err.set(s.error.unwrap_or_default());
-                    self.records_err.set(s.records_error.unwrap_or_default());
-                    self.samples.set(s.samples);
-                }
-                Err(e) => self.samples_err.set(e.to_string()),
+            let got = api::get::<VoiceSamples>("/voice-lab/api/samples").await;
+            self.samples_read.set(Read::of(&got));
+            if let Ok(s) = got {
+                self.library_active.set(s.library_active);
+                self.samples_err.set(s.error.unwrap_or_default());
+                self.records_err.set(s.records_error.unwrap_or_default());
+                self.samples.set(s.samples);
             }
         });
     }
@@ -234,21 +277,22 @@ impl Lab {
     /// The action bar's line.
     pub fn check(self) -> Check {
         if self.alias.get().trim().is_empty() {
-            return Check::Needs("pick a text-to-speech model".into());
+            return Check::Needs("A text-to-speech model is needed".into());
         }
         let f = match self.facts.get() {
             Facts::Loaded(f) => f,
             Facts::Loading | Facts::None => {
-                return Check::Needs("reading what the model takes…".into())
+                return Check::Needs("Reading what the model takes…".into())
             }
             Facts::Failed(e) => return Check::Invalid(e),
         };
         if self.text.get().trim().is_empty() {
-            return Check::Needs("write the text the candidates say".into());
+            return Check::Needs("The text the candidates say is needed".into());
         }
         if f.description_required && self.description.get().trim().is_empty() {
             return Check::Needs(
-                "describe the voice — this model designs it from the description".into(),
+                "A description of the voice is needed: this model designs it from the description"
+                    .into(),
             );
         }
         let args = match self.args() {
@@ -289,10 +333,13 @@ impl Lab {
             self.alias.set(p.alias.clone());
         }
         self.view.set(LabView::Form);
-        self.toasts.ok(format!(
-            "the form is {}'s request again — Generate makes new candidates",
-            p.alias
-        ));
+        self.toasts.ok_for(
+            "Regenerating",
+            format!(
+                "The form is {}'s request again — Generate makes new candidates",
+                p.alias
+            ),
+        );
     }
 }
 
@@ -304,7 +351,7 @@ pub(super) fn parse_count(s: &str) -> Result<u32, String> {
     }
     match s.parse::<u32>() {
         Ok(n) if n >= 1 => Ok(n),
-        _ => Err("candidates: a whole number, 1 or more".into()),
+        _ => Err("The number of candidates must be a whole number, 1 or more".into()),
     }
 }
 
@@ -325,10 +372,12 @@ pub(super) fn generate(lab: Lab) {
         Ok(a) => a,
         Err(e) => {
             lab.run_err.set(e);
+            lab.view.set(LabView::Form);
             return;
         }
     };
     lab.run_err.set(String::new());
+    lab.failed.set(None);
     lab.running.set(true);
     lab.pending.set(Some(Pending {
         alias: args.alias.clone(),
@@ -347,21 +396,30 @@ pub(super) fn generate(lab: Lab) {
             Err(e) => Err(e.to_string()),
         };
         lab.aborter.set_value(None);
+        let fail = |message: String| {
+            lab.failed.set(Some(Failed {
+                alias: args.alias.clone(),
+                message,
+            }))
+        };
         match sent {
             Ok(resp) => match api::checked(resp).await {
                 Ok(resp) => match resp.json::<VoiceRound>().await {
                     Ok(r) => {
                         if let Some(why) = &r.stopped {
-                            lab.toasts.warn(format!("round ended early: {why}"));
+                            lab.toasts.warn_for(
+                                "Generating the round",
+                                format!("Round ended early: {why}"),
+                            );
                         }
                         lab.rounds.update(|v| v.insert(0, r));
                     }
-                    Err(e) => lab.run_err.set(format!("bad answer: {e}")),
+                    Err(e) => fail(format!("bad answer: {e}")),
                 },
-                Err(e) => lab.run_err.set(e.to_string()),
+                Err(e) => fail(e.to_string()),
             },
             Err(e) if e.to_lowercase().contains("abort") => {}
-            Err(e) => lab.run_err.set(format!("not sent: {e}")),
+            Err(e) => fail(format!("not sent: {e}")),
         }
         lab.pending.set(None);
         lab.running.set(false);
@@ -401,10 +459,14 @@ pub fn VoiceLab() -> impl IntoView {
         running: RwSignal::new(false),
         pending: RwSignal::new(None),
         run_err: RwSignal::new(String::new()),
+        failed: RwSignal::new(None),
         aborter: StoredValue::new(None),
         samples: RwSignal::new(Vec::new()),
         library_active: RwSignal::new(true),
         samples_err: RwSignal::new(String::new()),
+        samples_read: RwSignal::new(Read::Reading),
+        sentences_read: RwSignal::new(Read::Reading),
+        rounds_read: RwSignal::new(Read::Reading),
         records_err: RwSignal::new(String::new()),
         save: SaveState::new(),
         clone: CloneCheck::new(),
@@ -415,6 +477,17 @@ pub fn VoiceLab() -> impl IntoView {
     lab.load_sentences();
     lab.load_rounds();
     lab.load_samples();
+    // lmgw back after an outage: the page's reads again.
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() {
+            lab.load_sentences();
+            lab.load_rounds();
+            lab.load_samples();
+        }
+        n
+    });
     // The model's facts, read again when it or the language changes (the
     // language note depends on both).
     Effect::new(move |_| {
@@ -447,9 +520,12 @@ pub fn VoiceLab() -> impl IntoView {
     let check = Memo::new(move |_| lab.check());
     let own_keep = OwnKeep {
         note: Signal::derive(move || {
+            // Nothing is known about the size until the rounds were read.
+            let size = (lab.rounds_read.with(|r| *r == Read::Done))
+                .then(|| fmt_bytes(lab.rounds_bytes.get()));
             format!(
                 "newest first · kept until discarded · {}",
-                fmt_bytes(lab.rounds_bytes.get())
+                fig_or_dash(size)
             )
         }),
         title: "Rounds are kept on the server (the data dir's voice-lab/rounds) until \
@@ -457,28 +533,45 @@ pub fn VoiceLab() -> impl IntoView {
         empty: "Every round lands here, newest first, and is kept on the server until you \
                 discard it — one from its card, or all of them with Clear. Save the candidate \
                 you like: it goes to the voice library with its transcript.",
-        clear_confirm: Signal::derive(move || {
+        clear_consequence: Signal::derive(move || {
             let n = lab.rounds.with(Vec::len);
             format!(
-                "Discard all {n} {} ({})? Saved samples stay in the library.",
+                "Its {n} {} ({}) and their candidates' audio are discarded. Saved samples stay \
+                 in the library.",
                 if n == 1 { "round" } else { "rounds" },
                 fmt_bytes(lab.rounds_bytes.get())
             )
         }),
         clear_title: "Discard every kept round and its candidates' audio",
     };
+    let clearing = Asking::new();
     let clear = Callback::new(move |()| {
+        if !clearing.start() {
+            return;
+        }
         lab.scope.spawn(async move {
             match api::post::<VoiceRounds, _>("/voice-lab/api/rounds/clear", &()).await {
                 Ok(r) => {
                     lab.set_rounds(r);
-                    lab.toasts.ok("every round discarded");
+                    clearing.done("Discarding the rounds", Ok(()));
+                    lab.toasts
+                        .ok_for("Discarding the rounds", "Every round discarded");
                 }
-                Err(e) => lab.toasts.err(e.to_string()),
+                Err(e) => clearing.done("Discarding the rounds", Err(e.to_string())),
             }
         });
     });
 
+    // A text that is not the language's sentence, or a description:
+    // "Sign in again" keeps the page.
+    crate::session::use_unsaved_input(Signal::derive(move || {
+        let prefill = lab
+            .sentence(&lab.language.get())
+            .map(|s| s.text)
+            .unwrap_or_default();
+        lab.text.with(|t| t.trim() != prefill.trim())
+            || lab.description.with(|d| !d.trim().is_empty())
+    }));
     view! {
         <LabFrame
             title="Voices lab"
@@ -501,12 +594,15 @@ pub fn VoiceLab() -> impl IntoView {
             }
             results=move || view! { <RoundsList lab=lab/> }
             results_n=Signal::derive(move || lab.rounds.with(Vec::len))
+            also_shown=Signal::derive(move || lab.failed.with(Option::is_some))
+            results_read=Signal::derive(move || lab.rounds_read.with(|r| *r == Read::Done))
             check=check
             run_label=Signal::derive(|| "Generate".to_string())
             running=lab.running
             on_run=Callback::new(move |()| generate(lab))
             on_stop=Callback::new(move |()| stop(lab))
             on_clear=clear
+            clear=clearing
             view=lab.view
             own_keep=own_keep
             side_folds_below=VOICES_SIDE_FOLDS_BELOW

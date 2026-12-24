@@ -39,6 +39,8 @@ pub use super::plan_fit::{Card, Sizer};
 /// The GPU hold's line on a fit (D10), shared with the finder's card.
 pub use lmgw_api_types::model_find::HOLD_LINE;
 
+pub mod off_card;
+
 /// The card now, from one ledger read: the whole card and what is beside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardNow {
@@ -299,6 +301,14 @@ pub fn fit(
     if f.cards.is_none() {
         f.cards = card.and_then(|c| super::cards_fit::judge(files, sizer, c, &f));
     }
+    // A later part's header that couldn't be read leaves all of that part
+    // counted on the card: an upper bound, so a "doesn't fit" from it is no
+    // header's word. It is a mark by size, with the header's figures and
+    // the note naming the part and why (find-a-model design D17 as revised
+    // 2026-12-11); a fit with that part counted fits anyway and stays one.
+    if files.later_unread.is_some() && f.mark == FitMark::DoesNotFit {
+        f.mark = FitMark::DoesNotFitBySize;
+    }
     f
 }
 
@@ -331,6 +341,15 @@ fn one_card(
              whole model"
                 .into(),
         );
+    }
+    if let Some(why) = &files.later_unread {
+        fit.notes.push(format!(
+            "{why}: what that part keeps off the graphics card isn't known, so all of it is \
+             counted on the card, and the file may need less"
+        ));
+    }
+    if let Some(off) = off_card::bytes(files).filter(|_| !sizer.on_cpu) {
+        fit.notes.push(off_card::note(off, files.weights_bytes));
     }
     if sizer.on_cpu {
         // Nothing on the card, with a card to measure or without (D57).

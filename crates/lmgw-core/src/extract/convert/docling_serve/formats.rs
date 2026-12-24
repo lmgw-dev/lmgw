@@ -39,7 +39,8 @@ pub fn docling_format(format: Format, name: &str) -> &'static str {
         Format::Xls => "xls",
         Format::Html => "html",
         Format::Epub => "epub",
-        Format::Email => "email",
+        // docling reads both as `email` (`.eml`, `.msg`).
+        Format::Email | Format::Msg => "email",
         Format::Image => "image",
         // docling's audio format takes videos too (their sound).
         Format::Audio | Format::Video => "audio",

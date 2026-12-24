@@ -239,12 +239,17 @@ pub struct VramScheduler {
     /// What each chat image's llama-server said about `--fit`
     /// ([`super::fit_vocab`]).
     pub(super) fit_vocab: super::fit_vocab::FitVocab,
+    /// What each chat image's llama-server is, for an indexer's graph
+    /// ([`super::qsa_engine`]).
+    pub(super) qsa_engines: super::qsa_engine::QsaEngines,
     /// What the engine costs on each card, learned per card
     /// ([`super::place::engine`]).
     pub(super) engine: Mutex<super::place::engine::EngineCosts>,
     /// The audio class's device index was read as a pin this run, or found
     /// to stay ([`super::place::audio_device`]).
     pub(super) audio_device_read: AtomicBool,
+    /// The order the `vram` frames go out in ([`super::frame_order`]).
+    pub(super) frames: super::frame_order::FrameOrder,
 }
 
 /// What says which engine build the next start of a class would run
@@ -284,8 +289,10 @@ impl VramScheduler {
             cards_gone_said: Mutex::new(Default::default()),
             growth: Mutex::new(Default::default()),
             fit_vocab: Default::default(),
+            qsa_engines: Default::default(),
             engine: Default::default(),
             audio_device_read: AtomicBool::new(false),
+            frames: Default::default(),
         }
     }
 

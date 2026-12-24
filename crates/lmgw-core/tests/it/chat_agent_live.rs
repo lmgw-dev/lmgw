@@ -421,11 +421,14 @@ async fn a_failed_send_then_a_send(tools: bool) {
             .as_i64()
             .unwrap()
     };
+    // The failed reply is kept, marked, and named by `done`.
     let failed = send_text(&gw, tid, "first try").await;
+    let (event, done) = sse_events(&failed).last().unwrap().clone();
+    assert_eq!(event, "done", "{failed}");
     assert_eq!(
-        sse_events(&failed).last().unwrap(),
-        &("done".to_string(), json!({"aborted": true})),
-        "nothing saved, and said so: {failed}"
+        (done["aborted"].as_bool(), done["end"].as_str()),
+        (Some(true), Some("failed")),
+        "{failed}"
     );
     let body = send_text(&gw, tid, "second try").await;
     assert!(body.contains("event: done"), "{body}");
@@ -441,7 +444,8 @@ async fn a_failed_send_then_a_send(tools: bool) {
         .collect();
     assert_eq!(users.len(), 1, "{second:#}");
     assert_eq!(users[0]["content"], "first try\n\nsecond try", "{second:#}");
-    // What is stored is untouched: two user messages, then the reply.
+    // What is stored is untouched: the two user messages with the failed
+    // reply between them, then the reply.
     let detail = get_json(&gw, &format!("/chat/api/threads/{tid}")).await;
     let roles: Vec<&str> = detail["messages"]
         .as_array()
@@ -449,7 +453,8 @@ async fn a_failed_send_then_a_send(tools: bool) {
         .iter()
         .map(|m| m["role"].as_str().unwrap())
         .collect();
-    assert_eq!(roles, ["user", "user", "assistant"]);
+    assert_eq!(roles, ["user", "assistant", "user", "assistant"]);
+    assert_eq!(detail["messages"][1]["end"], "failed");
 }
 
 #[tokio::test]

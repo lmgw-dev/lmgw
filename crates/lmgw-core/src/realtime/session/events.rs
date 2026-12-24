@@ -249,7 +249,21 @@ impl Core {
 
         let mut chat = self.chat.clone();
         if next.model != self.session.model {
-            chat = match resolve::resolve_chat(&snap, next.model.as_deref()) {
+            // A name of the client's own is the key's to use before it is
+            // resolved (`resolve::asked_alias`), as at the handshake.
+            if let Some(name) = resolve::asked_alias(&snap, next.model.as_deref()) {
+                if let Err(e) =
+                    policy::check(&self.state, &self.ctx, name, RequestClass::Chat).await
+                {
+                    return self.error(
+                        ErrorObject::from_gateway(&e)
+                            .with_param("session.model")
+                            .for_event(event_id),
+                    );
+                }
+            }
+            let key = self.ctx.current_key_name(&snap);
+            chat = match resolve::resolve_chat(&snap, next.model.as_deref(), key.as_deref()) {
                 Ok(r) => r,
                 Err(e) => {
                     return self.error(
@@ -267,6 +281,7 @@ impl Core {
                 if let Err(e) =
                     policy::check(&self.state, &self.ctx, alias, RequestClass::Chat).await
                 {
+                    let e = policy::unnamed(e, policy::chat_chosen_by(&chat));
                     return self.error(
                         ErrorObject::from_gateway(&e)
                             .with_param("session.model")

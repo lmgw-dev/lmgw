@@ -148,14 +148,15 @@ impl Tracker {
     }
 
     /// Read the window's size and state as they are now. A hidden or
-    /// minimized window says nothing; a maximized one keeps the last
-    /// unmaximized size.
+    /// minimized window says nothing; a maximized, tiled or fullscreen one
+    /// keeps the last floating size.
     fn record(&self, w: &WebviewWindow) {
         if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
             return;
         }
         let maximized = w.is_maximized().unwrap_or(false);
-        let size = (!maximized)
+        let floating = !maximized && !crate::window_chrome::tiled_or_fullscreen();
+        let size = floating
             .then(|| {
                 // The shell's own frame: the content, not the surface with
                 // its shadow (`window_chrome::content_size`).

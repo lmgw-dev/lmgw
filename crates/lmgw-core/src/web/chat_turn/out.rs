@@ -121,6 +121,28 @@ impl TurnFrame {
         }
     }
 
+    /// [`Self::error`] with the code and facts the Chat words the failure
+    /// by ([`super::failure::said`]), where they differ from the gateway's.
+    pub(super) fn error_said(e: &GatewayError, said: &super::failure::Said) -> Self {
+        Self {
+            failure: Some(e.clone()),
+            ..Self::of(
+                "error",
+                &frames::ErrorFrame {
+                    message: e.to_string(),
+                    code: Some(said.code.clone().unwrap_or_else(|| e.kind().to_string())),
+                    facts: said.facts.clone(),
+                    ..Default::default()
+                },
+            )
+        }
+    }
+
+    /// The frame, sent `sent` ([`Self::error_sent`]).
+    pub(super) fn sent_as(self, sent: Option<SentAs>) -> Self {
+        Self { sent, ..self }
+    }
+
     /// [`Self::error`] of a request that was routed, and what it went out
     /// as — the same bytes on the wire.
     pub fn error_sent(e: &GatewayError, sent: SentAs) -> Self {
@@ -242,26 +264,6 @@ pub(crate) async fn heard(
         spoken: l.spoken && planned,
         ..l
     })
-}
-
-/// End a turn that was refused before it said anything: the refusal's
-/// `error` frame ([`TurnFrame::error`]), then `done {aborted}` with no
-/// message id — nothing was saved.
-pub(crate) async fn refuse(tx: &super::Events, e: &GatewayError) {
-    refuse_frame(tx, TurnFrame::error(e)).await;
-}
-
-/// [`refuse`] for a request that was routed: its `error` frame says what
-/// the request went out as ([`TurnFrame::error_sent`]).
-pub(crate) async fn refuse_sent(tx: &super::Events, e: &GatewayError, sent: SentAs) {
-    refuse_frame(tx, TurnFrame::error_sent(e, sent)).await;
-}
-
-async fn refuse_frame(tx: &super::Events, error: TurnFrame) {
-    let _ = tx.send(error).await;
-    let _ = tx
-        .send(TurnFrame::of("done", &frames::DoneFrame::aborted()))
-        .await;
 }
 
 /// A turn's frames as its SSE response, one event per frame, in order —

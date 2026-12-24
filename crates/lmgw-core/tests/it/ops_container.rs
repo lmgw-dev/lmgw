@@ -839,3 +839,43 @@ async fn the_image_class_starts_stops_and_applies_like_every_other() {
     );
     assert!(model_runtime(&f.state.snapshot(), Class::Image, "z-image").is_some());
 }
+
+/// Under the GPU hold a start is refused before anything is stopped: on the
+/// dashboard's op with code `gpu_hold` and a sentence, through the
+/// self-admin tool with the calls that help. A start that runs says so
+/// without its port.
+#[tokio::test]
+async fn the_hold_refusal_is_worded_for_who_reads_it() {
+    let f = fixture(&[("m1", false)], &[]).await;
+    let out = crate::common::container_wire(
+        ops::container(&f.state, None, Some("m1"), "start", false, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(out["message"], "'m1' is running", "{out}");
+    ops::container(&f.state, None, Some("m1"), "stop", true, None)
+        .await
+        .unwrap();
+
+    let mut s = store::load_settings(&f.state.db).await.unwrap();
+    s.hold.active = true;
+    store::save_settings(&f.state.db, &s).await.unwrap();
+    f.state.reload_snapshot().await.unwrap();
+
+    let people = ops::container_for_people(&f.state, None, Some("m1"), "start", false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(people.code, "gpu_hold");
+    assert_eq!(
+        people.message,
+        "The GPU is on hold: nothing new starts on it until you release the hold."
+    );
+    let tool = ops::container(&f.state, None, Some("m1"), "start", false, None)
+        .await
+        .unwrap_err();
+    assert!(tool.contains("lmgw__hold_set active=false"), "{tool}");
+    assert!(
+        tool.contains("sidebar") && !tool.contains("titlebar"),
+        "{tool}"
+    );
+}

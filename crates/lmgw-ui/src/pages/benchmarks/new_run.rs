@@ -19,7 +19,10 @@ use super::{phase_label, run_href, use_bn};
 use crate::bench_api as api;
 use crate::fmt::grouped;
 use crate::scope::{Latest, Scope};
-use crate::widgets::{Field, ImageClass, ImagePicker, Modal, ModalFooter, ModalSize, Select};
+use crate::widgets::{
+    err_line, focus_later, focus_lost, use_field, Busy, Field, ImageClass, ImagePicker, Modal,
+    ModalFooter, ModalSize, Select,
+};
 
 /// How long the form waits after a change before asking for the plan again.
 const PLAN_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -42,6 +45,8 @@ pub fn NewRunModal() -> impl IntoView {
     let bn = use_bn();
     let open = RwSignal::new(false);
     let seed = RwSignal::new(None::<BenchArgs>);
+    // A start the gateway refused says so in the dialog, not under it.
+    let err = RwSignal::new(None::<String>);
     // `?new=1` opens it — from the page's button, or a link from Models or
     // Backends carrying `model` and `image`.
     Effect::new(move |_| {
@@ -71,8 +76,8 @@ pub fn NewRunModal() -> impl IntoView {
         now
     });
     view! {
-        <Modal open=open title="New benchmark" size=ModalSize::Wide>
-            {move || seed.get().map(|s| view! { <NewRunBody seed=s open=open/> })}
+        <Modal open=open title="New benchmark" size=ModalSize::Wide error=err>
+            {move || seed.get().map(|s| view! { <NewRunBody seed=s open=open err=err/> })}
         </Modal>
     }
 }
@@ -196,7 +201,11 @@ impl Draft {
 }
 
 #[component]
-fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
+fn NewRunBody(
+    seed: BenchArgs,
+    open: RwSignal<bool>,
+    err: RwSignal<Option<String>>,
+) -> impl IntoView {
     let bn = use_bn();
     let scope = Scope::new();
     let d = Draft::from(&seed);
@@ -292,7 +301,24 @@ fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
         move || current.get() && plan.with(|p| matches!(p, Some(Ok(p)) if p.blocked.is_none()));
 
     let starting = RwSignal::new(false);
-    let start = move |_| {
+    // While it starts, Start keeps the focus (busy, not disabled), so a
+    // refusal finds the reader on it.
+    let busy = Busy::new(starting);
+    // A refusal's fresh plan may block Start for a moment (a run started
+    // elsewhere): the focus it dropped comes back once Start can be pressed.
+    let refused = RwSignal::new(false);
+    // The review opens on its Start button: the button that opened it is
+    // gone, and Enter or Space there is what the review asks for.
+    let start_btn: NodeRef<leptos::html::Button> = NodeRef::new();
+    Effect::new(move |_| {
+        if refused.get() && ready() {
+            refused.set(false);
+            if focus_lost() {
+                focus_later(start_btn);
+            }
+        }
+    });
+    let start = move |_: leptos::ev::MouseEvent| {
         let Some(mut a) = plan_args.get_untracked() else {
             return;
         };
@@ -302,7 +328,7 @@ fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
         spawn_local(async move {
             match api::start(&a).await {
                 Ok(s) => {
-                    toasts.ok(s.message);
+                    toasts.ok_for("Starting the benchmark", s.message);
                     if !bn.scope.alive() {
                         return;
                     }
@@ -310,8 +336,9 @@ fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
                     open.try_set(false);
                 }
                 Err(e) => {
-                    toasts.err(format!("not started: {e}"));
+                    err.try_set(Some(err_line("Starting the benchmark", e)));
                     starting.try_set(false);
+                    refused.try_set(true);
                     // What changed (a run started elsewhere, the hold) shows
                     // in a fresh plan.
                     if let Some(a) = plan_args.try_get_untracked().flatten() {
@@ -373,7 +400,14 @@ fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
                 fallback=move || {
                     view! {
                         <button class="btn ghost" on:click=move |_| step.set(0)>"Back"</button>
-                        <button class="btn primary" disabled=move || starting.get() || !ready() on:click=start>
+                        <button
+                            class="btn primary"
+                            node_ref=start_btn
+                            disabled=move || !ready()
+                            aria-disabled=busy.aria_disabled()
+                            aria-busy=busy.aria_busy()
+                            on:click=busy.press(start)
+                        >
                             {move || if starting.get() { "Starting…" } else { "Start benchmark" }}
                         </button>
                     }
@@ -394,7 +428,10 @@ fn NewRunBody(seed: BenchArgs, open: RwSignal<bool>) -> impl IntoView {
                             })
                         }
                     }
-                    on:click=move |_| step.set(1)
+                    on:click=move |_| {
+                        step.set(1);
+                        focus_later(start_btn);
+                    }
                 >
                     "Review and start…"
                 </button>
@@ -437,7 +474,7 @@ fn RowSection(
                     let mut v = vec![(
                         "0".to_string(),
                         format!(
-                            "base · {} · {} ctx",
+                            "base · {} · {} context",
                             file(&r.gguf_path),
                             r.params
                                 .ctx_size
@@ -449,7 +486,7 @@ fn RowSection(
                         (
                             (i + 1).to_string(),
                             format!(
-                                "rung {} · {} · {} ctx",
+                                "rung {} · {} · {} context",
                                 i + 1,
                                 file(&g.gguf_path),
                                 grouped(g.ctx_size.max(0) as u64)
@@ -471,11 +508,11 @@ fn RowSection(
             <h3>"Row and build"</h3>
             {move || load_err().map(|e| view! { <div class="notice err">{format!("Reading the rows failed: {e}")}</div> })}
             <div class="field-grid">
-                <Field label="Local chat row" hint="The row is rendered as it would run; the overrides below change the bench container only.">
+                <Field label="Local chat row" hint="The row is rendered as it would run; the overrides below change the bench container only">
                     <Select value=d.model options=options placeholder="pick a row"/>
                 </Field>
                 <Show when=move || rungs.with(|r| r.len() > 1)>
-                    <Field label="Rung" hint="A ladder row's rung: its own weights and context.">
+                    <Field label="Rung" hint="A ladder row's rung: its own weights and context">
                         <Select value=d.rung options=rungs/>
                     </Field>
                 </Show>
@@ -564,13 +601,7 @@ fn OverrideSection(
         move |label: &'static str, key: &'static str, sig: RwSignal<String>, ph: Signal<String>| {
             view! {
                 <Field label=label error=field_err(key)>
-                    <input
-                        class="input"
-                        inputmode="numeric"
-                        placeholder=move || ph.get()
-                        prop:value=move || sig.get()
-                        on:input=move |ev| sig.set(event_target_value(&ev))
-                    />
+                    <NumberInput value=sig placeholder=ph/>
                 </Field>
             }
         };
@@ -648,25 +679,53 @@ fn PhaseSection(d: Draft, reps_err: Signal<Option<String>>) -> impl IntoView {
                     .collect_view()}
             </div>
             <div class="field-grid bn-reps">
-                <Field label="Repetitions" hint="Of every point; each keeps its median, min and max." error=reps_err>
-                    <input
-                        class="input"
-                        inputmode="numeric"
-                        placeholder="3"
-                        prop:value=move || d.reps.get()
-                        on:input=move |ev| d.reps.set(event_target_value(&ev))
-                    />
+                <Field label="Repetitions" hint="Of every point; each keeps its median, min and max" error=reps_err>
+                    <NumberInput value=d.reps placeholder=Signal::derive(|| "3".to_string())/>
                 </Field>
                 <Field label="Notes" wide=true>
-                    <textarea
-                        class="input ta bn-notes-ta"
-                        placeholder="What this run is for — stored with it, editable later"
-                        prop:value=move || d.notes.get()
-                        on:input=move |ev| d.notes.set(event_target_value(&ev))
-                    ></textarea>
+                    <NotesInput value=d.notes/>
                 </Field>
             </div>
         </div>
+    }
+}
+
+/// A number typed as text in a [`Field`], named and described by it.
+#[component]
+fn NumberInput(value: RwSignal<String>, placeholder: Signal<String>) -> impl IntoView {
+    let f = use_field();
+    let id = f.as_ref().map(|f| f.id.clone());
+    let described = f.as_ref().map(|f| f.described_by());
+    let invalid = f.as_ref().map(|f| f.aria_invalid());
+    view! {
+        <input
+            class="input"
+            inputmode="numeric"
+            id=id
+            aria-describedby=described
+            aria-invalid=move || invalid.as_ref().and_then(|i| i())
+            placeholder=move || placeholder.get()
+            prop:value=move || value.get()
+            on:input=move |ev| value.set(event_target_value(&ev))
+        />
+    }
+}
+
+/// The run's notes in its [`Field`], named by it.
+#[component]
+fn NotesInput(value: RwSignal<String>) -> impl IntoView {
+    let f = use_field();
+    let id = f.as_ref().map(|f| f.id.clone());
+    let described = f.as_ref().map(|f| f.described_by());
+    view! {
+        <textarea
+            class="input ta bn-notes-ta"
+            id=id
+            aria-describedby=described
+            placeholder="What this run is for — stored with it, editable later"
+            prop:value=move || value.get()
+            on:input=move |ev| value.set(event_target_value(&ev))
+        ></textarea>
     }
 }
 

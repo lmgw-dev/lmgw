@@ -249,7 +249,7 @@ async fn a_lapsed_or_ended_token_is_refused_saying_which() {
         (410, code::PAIRING_TOKEN_EXPIRED.into()),
         "{b}"
     );
-    assert!(b.contains("devices.token_minutes"), "{b}");
+    assert!(b.contains("Pairing token lasts"), "{b}");
     let (s, _, b) = post_raw(&ended, enrolment(&token_of(&ended), &spki)).await;
     assert_eq!(
         (s, read_refusal(s, &b).code),

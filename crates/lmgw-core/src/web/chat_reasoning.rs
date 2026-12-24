@@ -55,7 +55,7 @@ pub(super) fn check(t: &mut ChatThread) -> Result<(), String> {
         .map(str::to_string);
     if let Some(b) = t.reasoning_budget.filter(|b| *b < 0) {
         return Err(format!(
-            "reasoning budget: expected a non-negative number of tokens, got {b}"
+            "The reasoning budget is a non-negative number of tokens, not {b}"
         ));
     }
     let effort_none = t
@@ -64,18 +64,18 @@ pub(super) fn check(t: &mut ChatThread) -> Result<(), String> {
         .is_some_and(|e| e.eq_ignore_ascii_case("none"));
     match t.reasoning_enabled {
         Some(true) if effort_none => {
-            Err("reasoning 'on' contradicts an effort of 'none' — pick a level, or clear it".into())
+            Err("Reasoning 'on' contradicts an effort of 'none' — pick a level, or clear it".into())
         }
         Some(true) if t.reasoning_budget == Some(0) => {
-            Err("reasoning 'on' contradicts a budget of 0 — raise it, or clear it".into())
+            Err("Reasoning 'on' contradicts a budget of 0 — raise it, or clear it".into())
         }
         Some(false) if t.reasoning_effort.is_some() && !effort_none => Err(format!(
-            "reasoning 'off' contradicts an effort of '{}' — clear the effort, or switch \
+            "Reasoning 'off' contradicts an effort of '{}' — clear the effort, or switch \
              reasoning back to the model's default",
             t.reasoning_effort.as_deref().unwrap_or_default()
         )),
         Some(false) if t.reasoning_budget.is_some_and(|b| b > 0) => Err(
-            "reasoning 'off' contradicts a positive budget — clear the budget, or switch \
+            "Reasoning 'off' contradicts a positive budget — clear the budget, or switch \
              reasoning back to the model's default"
                 .into(),
         ),

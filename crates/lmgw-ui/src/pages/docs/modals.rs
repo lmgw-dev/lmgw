@@ -8,10 +8,12 @@ use serde_json::{json, Value};
 
 use crate::fmt::{fmt_bytes, grouped};
 use crate::widgets::{
-    use_toasts, InfoRow, Modal, ModalFooter, ModelPicker, PrefGroup, StackRow, SwitchRow,
+    err_line, use_toasts, ConfirmDelete, InfoRow, Modal, ModalFooter, ModelPicker, PrefGroup,
+    StackRow, SwitchRow,
 };
 
 use super::{start_job, use_docs};
+use crate::widgets::Loading;
 
 /// Two things behind one dialog, because they are the same job with and
 /// without a new pin. Filling in missing vectors keeps the corpus where it
@@ -75,6 +77,7 @@ pub(super) fn ReembedModal(target: RwSignal<Option<CorpusView>>) -> impl IntoVie
                     <StackRow title="Move it to another model" sub="Optional" class="kb-picker">
                         <ModelPicker
                             value=model
+                            label="Embedding model"
                             tasks=&["embedding"]
                             empty_label="keep the pinned model"
                             recent_key="docs.embed"
@@ -105,9 +108,10 @@ pub(super) fn ReembedModal(target: RwSignal<Option<CorpusView>>) -> impl IntoVie
 pub(super) fn DeleteCorpusModal(target: RwSignal<Option<CorpusView>>) -> impl IntoView {
     let state = use_docs();
     let toasts = use_toasts();
-    let location = leptos_router::hooks::use_location();
-    let navigate = StoredValue::new(leptos_router::hooks::use_navigate());
+    let nav = crate::widgets::list_pane::Nav::new();
     let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let want = target.with(Option::is_some);
         if open.get_untracked() != want {
@@ -119,49 +123,57 @@ pub(super) fn DeleteCorpusModal(target: RwSignal<Option<CorpusView>>) -> impl In
             target.set(None);
         }
     });
-    let delete = move |_| {
+    // The dialog stays up until the answer: a failure is said in it. The
+    // open corpus gone, its neighbour in the list is selected and focused.
+    let delete = Callback::new(move |()| {
         let Some(c) = target.get_untracked() else {
             return;
         };
-        open.set(false);
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
         let id = c.id;
+        let planned = state.list.get_value().map(|l| l.before_delete(&id));
         spawn_local(async move {
-            match crate::api::post::<MessageAck, _>(
+            let res = crate::api::post::<MessageAck, _>(
                 format!("/api/docs/corpora/{id}/delete"),
                 &json!({}),
             )
-            .await
-            {
+            .await;
+            busy.try_set(false);
+            let ok = res.is_ok();
+            match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    open.try_set(false);
+                    toasts.ok_for("Deleting the corpus", v.message);
                     state.bump();
-                    // The deleted corpus was the one shown: back to the list.
-                    if location.pathname.get_untracked() == super::corpus_href(id) {
-                        navigate.with_value(|n| n("/docs", Default::default()));
-                    }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    error.try_set(Some(err_line("Deleting the corpus", e)));
+                }
+            }
+            if let Some(d) = planned {
+                d.finish(nav, ok, |next| {
+                    next.map_or_else(|| "/docs".to_string(), |n| super::corpus_href(*n))
+                });
             }
         });
-    };
+    });
     view! {
-        <Modal open=open title="Delete corpus">
-            <p>
-                "Delete "
-                <span class="mono-sm">
-                    {move || target.with(|t| t.as_ref().map(|c| c.corpus_id.clone()).unwrap_or_default())}
-                </span>
-                " — its documents, chunks, vectors, golden queries and eval history?"
-            </p>
-            <ModalFooter>
-                <button class="btn" on:click=move |_| open.set(false)>
-                    "Keep it"
-                </button>
-                <button class="btn destructive pill" on:click=delete>
-                    "Delete corpus"
-                </button>
-            </ModalFooter>
-        </Modal>
+        <ConfirmDelete
+            open=open
+            kind="corpus"
+            name=Signal::derive(move || {
+                target.with(|t| t.as_ref().map(|c| c.corpus_id.clone()).unwrap_or_default())
+            })
+            consequence=Signal::derive(|| {
+                "Its documents, chunks, vectors, golden queries and eval history go.".to_string()
+            })
+            busy=busy
+            error=error
+            on_confirm=delete
+        />
     }
 }
 
@@ -182,7 +194,7 @@ pub(super) fn ExportModal(open: RwSignal<bool>) -> impl IntoView {
                     "restorable by copying it back or importing it on another gateway."
                 </p>
                 {move || match manifest.get() {
-                    None => view! { <div class="dim">"Reading the manifest…"</div> }.into_any(),
+                    None => view! { <Loading what="the manifest"/> }.into_any(),
                     Some(Err(e)) => {
                         view! { <div class="notice err">{e.to_string()}</div> }.into_any()
                     }
@@ -260,7 +272,7 @@ pub(super) fn ImportModal(open: RwSignal<bool>) -> impl IntoView {
 
     let send = move |validate_only: bool| {
         let Some(f) = file.get_untracked() else {
-            toasts.err("pick a corpus file first");
+            toasts.err("Pick a corpus file first");
             return;
         };
         if busy.get_untracked() {
@@ -281,7 +293,7 @@ pub(super) fn ImportModal(open: RwSignal<bool>) -> impl IntoView {
                     let committed = !r.dry_run;
                     report.set(Some(r));
                     if committed {
-                        toasts.ok("corpus file imported");
+                        toasts.ok_for("Importing the corpus file", "Corpus file imported");
                         state.bump();
                     }
                 }

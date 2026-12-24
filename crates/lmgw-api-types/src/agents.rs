@@ -225,7 +225,7 @@ pub struct AgentBatchShape {
     /// The tools Apply reaches, named next to the button so the reviewer knows
     /// what is about to be called.
     pub apply_tools: Vec<String>,
-    /// `apply_tools` is the ceiling the agent's token enforces rather than the
+    /// `apply_tools` is the ceiling the agent's key enforces rather than the
     /// calls the step makes — true for a container, whose image decides. The
     /// Run tab says "may call" instead of "calls".
     pub apply_tools_are_ceiling: bool,
@@ -476,11 +476,11 @@ pub struct AgentToken {
     /// A token has been minted. `false` until the first run or the first Copy
     /// token: an agent that is never run never mints a credential.
     pub has_value: bool,
-    /// The derived scope in words — "Its token reaches any model", or the
+    /// The derived scope in words — "Its key reaches any model", or the
     /// aliases it is fenced to. Shown next to Copy token so the scope is never
     /// invisible.
     pub scope_note: String,
-    /// The model names and patterns its token reaches; empty = any model.
+    /// The model names and patterns its key reaches; empty = any model.
     pub scope_models: Vec<String>,
 }
 
@@ -768,8 +768,8 @@ pub struct AgentConfigSaved {
     /// Always `true`; a refusal is an error answer instead.
     pub ok: bool,
     pub id: String,
-    /// The agent's token scope, re-derived from the saved config, in words:
-    /// "Its token reaches any model" or the aliases it is fenced to.
+    /// The agent key's scope, re-derived from the saved config, in words:
+    /// "Its key reaches any model" or the models it is fenced to.
     pub token_scope: String,
     /// The folder and file slots whose stored path changed, cleared ones
     /// included.

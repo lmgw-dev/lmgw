@@ -220,7 +220,7 @@ pub(super) const OPS: &[OpDoc] = &[
         tag: TAG,
         summary: "Check the optional document tools again",
         description: Some(
-            "Settings › Documents' Check again: every optional tool (poppler, tesseract, \
+            "Settings › Document conversion' Check again: every optional tool (poppler, tesseract, \
              pandoc, ffmpeg, LibreOffice) is looked up on PATH (lmgw's own document reader \
              where lmgw installs it, never on PATH) and, where found, run for its \
              version (and, by tool, its language packs, audio decoders or installed parts) in \

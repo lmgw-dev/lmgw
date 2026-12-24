@@ -139,13 +139,14 @@ impl Forward {
         })
     }
 
-    /// The send failed before an answer: a connect that failed is
-    /// `unreachable`, handed on when the hop has a fallback.
+    /// The send failed before an answer: a connect that failed, or a
+    /// redirect that was not followed, is `unreachable`, handed on when the
+    /// hop has a fallback.
     pub(super) async fn send_failed(self, e: reqwest::Error) -> Native {
-        if !(e.is_connect() && !e.is_timeout()) {
+        if !crate::vram::unreached(&e) {
             return Native::answered(self.failed(GatewayError::from(e)).await);
         }
-        let e = GatewayError::Unreachable(e.to_string());
+        let e = GatewayError::Unreachable(crate::redirect::describe(&e));
         if self.hop_fallback.is_none() {
             let tried = self.tried.clone();
             return Native::answered(self.failed(e.with_clause(&tried)).await);

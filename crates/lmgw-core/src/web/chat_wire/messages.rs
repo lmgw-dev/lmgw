@@ -20,6 +20,11 @@ pub(crate) fn message(
     let store::ChatMessageRow {
         id,
         thread_id,
+        parent_id,
+        // The line is the read's: a message it lists is the chosen one, and
+        // the answers kept aside are named by `variants`, which the read
+        // sets ([`with_variants`]).
+        chosen: _,
         role,
         content,
         reasoning,
@@ -40,11 +45,19 @@ pub(crate) fn message(
         origin,
         pending_approvals,
         task,
+        end,
+        error,
+        error_code,
+        error_facts,
         created_at,
     } = m.clone();
     api::Message {
         id,
         thread_id,
+        parent_id,
+        variants: None,
+        following: 0,
+        resend_deletes: 0,
         role,
         content,
         reasoning,
@@ -68,7 +81,33 @@ pub(crate) fn message(
             .as_ref()
             .map(|p| p.requests())
             .filter(|r| !r.is_empty()),
+        end,
+        error,
+        error_code,
+        error_facts,
     }
+}
+
+/// `messages` with their place in `tree` (the thread's messages, every one,
+/// in creation order): the other versions each shares its parent with
+/// (`Message::variants`), how many messages a delete of it takes along
+/// (`Message::following`) and, on a user message, how many an edit and
+/// resend of it deletes (`Message::resend_deletes`).
+pub(crate) fn with_variants(
+    mut messages: Vec<api::Message>,
+    tree: &[store::chat_tree::Node],
+) -> Vec<api::Message> {
+    let mut all = store::chat_tree::all_variants(tree);
+    let under = store::chat_tree::following(tree);
+    for m in &mut messages {
+        m.variants = all.remove(&m.id);
+        let u = under.get(&m.id).copied().unwrap_or_default();
+        m.following = u.messages;
+        if m.role == "user" {
+            m.resend_deletes = u.messages - u.results;
+        }
+    }
+    messages
 }
 
 /// An attachment's metadata as the API carries it.

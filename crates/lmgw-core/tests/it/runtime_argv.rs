@@ -1514,3 +1514,22 @@ fn a_charge_is_recorded_in_a_label_and_nothing_else_changes() {
         assert_eq!(podman_run_argv(&spec), without);
     }
 }
+
+/// `lazy_mode` renders `--lazy-mode VALUE`, and a copy in the freeform args
+/// under either spelling is dropped beside it; unset, the flag is left out
+/// so llama-server's own default applies.
+#[test]
+fn lazy_mode_renders_and_wins_over_a_copy_in_the_args() {
+    let params = LlamaParams {
+        lazy_mode: Some("off".into()),
+        ..Default::default()
+    };
+    for stale in [&["--lazy-mode", "on"][..], &["-lzm", "on"]] {
+        let args = render_llama_args(&chat_spec("q", "q.gguf", params.clone(), stale));
+        assert!(has_pair(&args, "--lazy-mode", "off"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "-lzm" || a == "on"), "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--lazy-mode").count(), 1);
+    }
+    let args = render_llama_args(&chat_spec("q", "q.gguf", LlamaParams::default(), &[]));
+    assert!(!args.iter().any(|a| a.contains("lazy")), "{args:?}");
+}

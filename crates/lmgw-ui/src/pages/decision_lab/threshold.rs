@@ -26,6 +26,7 @@ use super::batch_view::{PresetRead, RunPage};
 use super::sets::set_of;
 use crate::api;
 use crate::fmt::{grouped, pct};
+use crate::widgets::Busy;
 
 /// A cut as the page writes it: at most three decimals, no trailing zeros
 /// ("0.72", "0.815", "1").
@@ -224,12 +225,15 @@ pub(super) fn ThresholdSlider(page: RunPage, m: QuestionMetrics) -> impl IntoVie
             busy.set(false);
             match got {
                 Ok(v) => {
-                    page.toasts.ok(format!(
-                        "'{}' threshold {} written into the set '{}'",
-                        body.question,
-                        cut(body.value),
-                        v.name
-                    ));
+                    page.toasts.ok_for(
+                        "Writing the threshold",
+                        format!(
+                            "'{}' threshold {} written into the set '{}'",
+                            body.question,
+                            cut(body.value),
+                            v.name
+                        ),
+                    );
                     page.took_preset(v);
                 }
                 Err(api::Error::Api(e)) => err.set(Some(match e.code.as_str() {
@@ -254,6 +258,12 @@ pub(super) fn ThresholdSlider(page: RunPage, m: QuestionMetrics) -> impl IntoVie
                 min="0"
                 max=(n - 1).to_string()
                 step="1"
+                // The part of the track before the knob, which kit.css draws
+                // from --p.
+                style=move || {
+                    let span = n.saturating_sub(1).max(1) as f64;
+                    format!("--p: {:.2}%", at.get() as f64 * 100.0 / span)
+                }
                 aria-label=format!("{qid}: the threshold on the {cut_on}")
                 prop:value=move || at.get().to_string()
                 on:input={
@@ -292,9 +302,11 @@ pub(super) fn ThresholdSlider(page: RunPage, m: QuestionMetrics) -> impl IntoVie
             <div class="dl-thr-act">
                 <button
                     class="btn sm primary"
-                    disabled=move || busy.get() || why_not().is_some()
+                    disabled=move || why_not().is_some()
+                    aria-disabled=Busy::new(busy).aria_disabled()
+                    aria-busy=Busy::new(busy).aria_busy()
                     title=move || why_not().unwrap_or_else(|| "Write this cut and its measurement into the saved set the run ran".to_string())
-                    on:click=use_it
+                    on:click=Busy::new(busy).press(use_it)
                 >
                     "Use as threshold"
                 </button>

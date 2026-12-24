@@ -6,6 +6,10 @@
 #
 # Usage: LMGW_TOKEN=<owner bearer> [STEPS="1 2 3 4"] scripts/media-tools-live.sh <gateway-url> [image-alias]
 #
+# Before its first generation it checks that the row's container image is in the podman store
+# (scripts/sd-image-present.sh) and stops with one line when it is not; ALLOW_PULL=1 lets the gateway
+# pull it (about 3 GiB for the default sd.cpp image).
+#
 # STEPS picks the checks to run (each costs one generation): 1 a Chat turn at 512x512 with the
 # row's preview mode, 2 an /mcp call at 512x512 with a progress token, 3 a Chat turn at 512x512
 # with full-decoder previews, 4 a Chat turn at 1024x1024 cancelled mid-generation.
@@ -41,6 +45,12 @@ if [ -z "$ALIAS" ]; then
     exit 0
 fi
 echo "image row: $ALIAS"
+# Its first generation starts the row's container: an image not in the store would be pulled there,
+# unasked. ALLOW_PULL=1 lets it.
+if [ "${ALLOW_PULL:-0}" != 1 ]; then
+    "$ROOT/scripts/sd-image-present.sh" "$BASE" "$TOKEN" "$ALIAS" >/dev/null \
+        || { echo "stopped before any generation (ALLOW_PULL=1 lets the gateway pull it)" >&2; exit 1; }
+fi
 
 # -- The Chat's model: a mock that asks for one picture per turn ------------------------------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"

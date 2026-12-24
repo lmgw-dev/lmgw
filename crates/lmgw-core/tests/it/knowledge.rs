@@ -506,7 +506,10 @@ async fn chunk_sizes_are_refused_not_clamped() {
     )
     .await;
     assert_eq!(status, 400, "{v}");
-    assert!(v["message"].as_str().unwrap().contains("chunk_overlap"));
+    assert!(
+        v["message"].as_str().unwrap().contains("The chunk overlap"),
+        "{v}"
+    );
 
     // And on an edit.
     let id = create(&gw, json!({"name": "Fine", "embed_alias": "embed-model", "chunk_tokens": 200, "chunk_overlap": 20})).await;
@@ -1048,6 +1051,7 @@ async fn a_southbound_server_cannot_take_the_kb_prefix() {
     .unwrap();
     let err = lmgw_core::ops::mcp_server_set(&state, patch, lmgw_core::ops::RowWriter::Dashboard)
         .await
+        .map_err(String::from)
         .unwrap_err();
     assert!(err.contains("reserved"), "{err}");
     assert!(lmgw_core::mcp::RESERVED_NAMESPACES

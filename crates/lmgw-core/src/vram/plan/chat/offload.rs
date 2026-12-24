@@ -367,16 +367,11 @@ fn layer_of(name: &str) -> Option<u64> {
 }
 
 /// Where `overrides` put the weights of `s` (module doc), or `None` without
-/// overrides. `host_inputs` says whether `s`'s host-kept input embeddings
-/// are subtracted from its bytes already (the model's are, a draft model's
-/// are not). `whose` names the model in the notes ("its", "the draft
-/// model's").
-pub(crate) fn place(
-    s: &ModelSummary,
-    overrides: &[Override],
-    host_inputs: bool,
-    whose: &str,
-) -> Option<Placed> {
+/// overrides. `s`'s host-kept input embeddings are subtracted from its bytes
+/// already (the model's and a draft model's are), so an override to the CPU
+/// keeps nothing more of them there and one to a device charges them.
+/// `whose` names the model in the notes ("its", "the draft model's").
+pub(crate) fn place(s: &ModelSummary, overrides: &[Override], whose: &str) -> Option<Placed> {
     if overrides.is_empty() {
         return None;
     }
@@ -417,7 +412,7 @@ pub(crate) fn place(
              host memory are charged to the card",
             flags(overrides)
         ));
-        if host_inputs && overrides.iter().any(|o| !o.cpu()) {
+        if overrides.iter().any(|o| !o.cpu()) {
             p.onto_card = s.host_input_bytes;
             p.notes.push(onto_note(whose, p.onto_card));
         }
@@ -432,8 +427,8 @@ pub(crate) fn place(
     let mut shadowed = 0u64;
     let expert = experts_regex();
     for (name, bytes) in &list.tensors {
-        let host_kept = host_inputs
-            && (name == "per_layer_token_embd.weight" || (name == "token_embd.weight" && !tied));
+        let host_kept =
+            name == "per_layer_token_embd.weight" || (name == "token_embd.weight" && !tied);
         let Some(k) = matchers.iter().position(|m| m.matches(name)) else {
             continue;
         };
@@ -469,7 +464,7 @@ pub(crate) fn place(
             p.onto_card = p.onto_card.saturating_add(*bytes);
         }
     }
-    if shadow.is_some() && host_inputs {
+    if shadow.is_some() {
         p.onto_card = s.host_input_bytes;
     }
     let by: Vec<(&str, u64)> = overrides

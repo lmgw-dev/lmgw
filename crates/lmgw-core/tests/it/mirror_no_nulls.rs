@@ -214,6 +214,7 @@ fn an_mcp_status_view_always_writes_a_whole_number_tool_count() {
         status: "stopped",
         tool_count: 0,
         detail: None,
+        last_seen: None,
     })
     .unwrap();
     assert_eq!(v["tool_count"], 0, "{v}");

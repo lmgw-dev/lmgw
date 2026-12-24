@@ -12,7 +12,7 @@ use lmgw_api_types::builds::{
     BuildExtra, Forge, ForgePr, ForgePrArgs, ForgePrsArgs, RateLimit, RemoteRefsView,
 };
 
-use super::{ago, local_ts, sha7, short_repo, use_bk};
+use super::{ago, local_ts, sha7, short_repo, tip_ts, use_bk};
 use crate::backends_api as api;
 use crate::scope::Scope;
 use crate::widgets::{Ico, Icon, ShowMore};
@@ -783,7 +783,7 @@ fn PrBrowser(
                         {
                             let n = p.number;
                             let (c, l) = pr_state(&p);
-                            let title = format!("#{n} {}\nby {} · updated {}\n{}", p.title, p.author, local_ts(&p.updated_at), p.url);
+                            let title = format!("#{n} {}\nby {} · updated {}\n{}", p.title, p.author, tip_ts(&p.updated_at), p.url);
                             view! {
                                 <div class="bk-pr" title=title>
                                     <span class="mono-sm">{format!("#{n}")}</span>

@@ -1,6 +1,16 @@
 [
  {
+  "js": "'A folder a device deleted is hidden from devices: the Conversations list marks it and says why on hover, its folder settings say it and what devices will then see, and Show to devices again asks once more before it shows it, then leaves Folder settings open without the notice, the focus on Name, until Esc closes it. It SAVES: the folder is shown to devices again. SETUP (only a device\\'s delete hides a folder; the owner\\'s API can only show it again): on a dev copy or a fresh instance, a folder made for it, then sqlite3 <dir>/lmgw.sqlite \"UPDATE chat_folders SET devices_hidden = 1 WHERE id = <its id>\" (again before each run). Sizes 1152x768 and 800x600 (a one-pane window opens the list from its rail). Run: scripts/ui-drive.py scripts/drive/chat-folder-hidden.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+ },
+ {
   "nav": "/chat"
+ },
+ {
+  "until": "!!document.querySelector('.chat-shell > .dock.left')",
+  "timeout": 15
+ },
+ {
+  "js": "(() => { const r = document.querySelector('.chat-shell > .dock.left > .dock-rail'); if (r) r.click(); return r ? 'the list opened from its rail' : 'the list is docked'; })()"
  },
  {
   "until": "!!document.querySelector('.thread-folder .folder-hidden')",
@@ -15,7 +25,7 @@
   "shot": "folder-hidden-list"
  },
  {
-  "js": "(() => { const f = document.querySelector('.folder-hidden').closest('.thread-folder'); window.__folder = f.dataset.folderId; f.querySelector('.row-menu-btn').click(); return window.__folder; })()"
+  "js": "(() => { const f = document.querySelector('.folder-hidden').closest('.thread-folder'); window.__folder = f.dataset.folderId; f.parentElement.querySelector('.row-menu-btn').click(); return window.__folder; })()"
  },
  {
   "wait": 0.3
@@ -31,7 +41,7 @@
   "label": "the folder settings say it"
  },
  {
-  "expect": "document.querySelector('dialog[open] .folder-devices-hidden').textContent.includes('never Admin Chat')",
+  "expect": "document.querySelector('dialog[open] .folder-devices-hidden').textContent.includes('never an admin conversation')",
   "label": "and what devices will then see"
  },
  {
@@ -54,9 +64,24 @@
   "js": "(() => { const b = [...document.querySelectorAll('dialog[open] .folder-devices-hidden button')].find(b => b.textContent.trim().startsWith('Show it to devices?')); b.click(); return !!b; })()"
  },
  {
+  "until": "!!document.querySelector('dialog[open]') && !document.querySelector('dialog[open] .folder-devices-hidden')",
+  "timeout": 10,
+  "label": "shown to devices again: Folder settings stay open, the notice gone"
+ },
+ {
+  "expect": "document.activeElement === document.querySelector('dialog[open] [data-field=\"name\"] input')",
+  "label": "the focus on Name"
+ },
+ {
+  "shot": "folder-shown-settings"
+ },
+ {
+  "key": "Escape"
+ },
+ {
   "until": "!document.querySelector('dialog[open]') && !document.querySelector(`.thread-folder[data-folder-id=\"${window.__folder}\"] .folder-hidden`)",
   "timeout": 10,
-  "label": "shown to devices again: the mark is gone"
+  "label": "Esc closes them, and the list's mark is gone"
  },
  {
   "shot": "folder-shown"

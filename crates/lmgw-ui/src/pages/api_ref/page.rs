@@ -20,7 +20,7 @@ use crate::widgets::list_pane::{query_without, seg, ListNav, ListRefs};
 use crate::widgets::nav_split::{
     provide_save_key, track_scroll, DetailHead, NavSplit, SplitConf, SplitState,
 };
-use crate::widgets::{filter_words, Ico, Icon, MenuItem, PrefGroup};
+use crate::widgets::{filter_words, Ico, Icon, LoadError, MenuItem, PrefGroup};
 
 use super::detail::OperationDoc;
 use super::doc::{ApiDoc, Operation};
@@ -35,7 +35,7 @@ const CONF: SplitConf = SplitConf {
     // height from the page's density.
     class: "api-split density-dense",
     width_key: "api_ref.list.width",
-    list_width: (260, 28, 380),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 480,
     narrow_below: 800.0,
     handle_label: "Resize the list",
@@ -95,11 +95,25 @@ pub fn ApiReference() -> impl IntoView {
     let load_error = RwSignal::new(None::<String>);
     let auth_enabled = RwSignal::new(true);
 
-    scope.spawn(async move {
-        match crate::api::get::<Value>("/api/openapi.json").await {
-            Ok(v) => doc.set(Some(ApiDoc::parse(&v))),
-            Err(e) => load_error.set(Some(e.to_string())),
+    let load = Callback::new(move |()| {
+        load_error.set(None);
+        scope.spawn(async move {
+            match crate::api::get::<Value>("/api/openapi.json").await {
+                Ok(v) => doc.set(Some(ApiDoc::parse(&v))),
+                Err(e) => load_error.set(Some(e.to_string())),
+            }
+        });
+    });
+    load.run(());
+    // lmgw back after an outage: a description that did not load is read
+    // again.
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() && doc.with_untracked(Option::is_none) {
+            load.run(());
         }
+        n
     });
     scope.spawn(async move {
         if let Ok(c) = crate::api::get::<ConnectInfo>("/api/connect").await {
@@ -307,6 +321,7 @@ pub fn ApiReference() -> impl IntoView {
                         type="button"
                         class="seg-btn"
                         class:active=move || identity.get() == Identity::Session
+                        aria-pressed=move || (identity.get() == Identity::Session).to_string()
                         on:click=move |_| identity.set(Identity::Session)
                     >
                         "Session"
@@ -315,6 +330,7 @@ pub fn ApiReference() -> impl IntoView {
                         type="button"
                         class="seg-btn"
                         class:active=move || identity.get() == Identity::Key
+                        aria-pressed=move || (identity.get() == Identity::Key).to_string()
                         on:click=move |_| identity.set(Identity::Key)
                     >
                         "API key"
@@ -323,6 +339,7 @@ pub fn ApiReference() -> impl IntoView {
                         type="button"
                         class="seg-btn"
                         class:active=move || identity.get() == Identity::None
+                        aria-pressed=move || (identity.get() == Identity::None).to_string()
                         on:click=move |_| identity.set(Identity::None)
                     >
                         "No credential"
@@ -402,11 +419,16 @@ pub fn ApiReference() -> impl IntoView {
                     }
                         .into_any(),
                 };
-                if let Some(e) = load_error.get() {
+                if load_error.with(Option::is_some) {
                     return view! {
                         {head(None)}
                         <div class="detail-scroll mdetail-scroll">
-                            <div class="notice err api-load-err">"Could not load the API description: " {e}</div>
+                            <LoadError
+                                what="the API description"
+                                error=load_error
+                                retry=load
+                                class="api-load-err"
+                            />
                         </div>
                     }
                         .into_any();
@@ -471,7 +493,7 @@ pub fn ApiReference() -> impl IntoView {
                                     {method.clone()}
                                 </span>
                                 <div class="hero-text">
-                                    <h1>{op_label(&op)}</h1>
+                                    <h2>{op_label(&op)}</h2>
                                     {(!summary.is_empty()).then(|| view! { <div class="sub">{summary.clone()}</div> })}
                                 </div>
                             </div>
@@ -511,7 +533,9 @@ pub fn ApiReference() -> impl IntoView {
                         query=query
                         operations=Signal::derive(move || filtered.get())
                         total=Signal::derive(move || total.get())
-                        loaded=Signal::derive(move || doc.with(Option::is_some) || load_error.with(Option::is_some))
+                        loaded=Signal::derive(move || doc.with(Option::is_some))
+                        error=load_error
+                        retry=load
                         facets=facets
                     />
                 }
@@ -534,7 +558,7 @@ fn ApiStatus(
             <div class="detail-hero">
                 <div class="glyph"><Icon ico=Ico::Book/></div>
                 <div class="hero-text">
-                    <h1>"API reference"</h1>
+                    <h2>"API reference"</h2>
                     <div class="sub">
                         {move || {
                             if loaded.get() {

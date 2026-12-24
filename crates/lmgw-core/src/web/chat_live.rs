@@ -15,9 +15,11 @@
 //! in-process, and so is every worker):
 //!
 //! - **A generation per thread.** Every write that rewrites a thread's
-//!   history — a new user message, an edit, a delete, a truncation, the
-//!   thread going away — moves it ([`LiveTurns::write`]), and so does starting
-//!   a turn ([`LiveTurns::begin`]). A turn captures it when it starts; its
+//!   history — a new user message, an edit, a truncation, the thread going
+//!   away — moves it ([`LiveTurns::write`]), and so does starting a turn
+//!   ([`LiveTurns::begin`]). A message delete moves it when it takes what the
+//!   live turn answers, and leaves a turn alone whose history it does not
+//!   touch (answers kept aside, [`LiveTurns::deleted`]). A turn captures it when it starts; its
 //!   reply is saved only while it has not moved ([`Ticket::save_lock`]),
 //!   under the same per-thread lock the rewrites take, so the check and the
 //!   write cannot be split by one. A reply that lost is dropped and logged.
@@ -119,6 +121,11 @@ struct SlotState {
 struct Live {
     id: u64,
     cancel: watch::Sender<bool>,
+    /// The last message of the history it read ([`Ticket::answers`]): a
+    /// delete that takes it (or a message before it) takes what the turn
+    /// answers; one that does not leaves the turn alone
+    /// ([`LiveTurns::deleted`]). `None` until the turn read its history.
+    answers: Option<i64>,
     /// The device key that started it, and its thread's level
     /// (`ChatThread::reach_level`): a turn whose thread left that device's
     /// reach — the toolset attached, the device's admin-tools switch turned
@@ -247,6 +254,38 @@ impl LiveTurns {
         }
     }
 
+    /// [`Self::write`] only while no turn of `thread_id` is live and no user
+    /// message waits for its turn to begin ([`Self::sending`]), decided
+    /// under the thread's lock: `None` when one is, and then nothing moved
+    /// and nothing was cancelled. What a rewrite holds that must not throw
+    /// away a reply being written (a switch between the answers to a
+    /// message).
+    pub(crate) async fn write_idle(&self, thread_id: i64) -> Option<HistoryWrite> {
+        let slot = self.inner.slot(thread_id);
+        let guard = slot.write.clone().lock_owned().await;
+        let idle = {
+            let mut st = lock(&slot.state);
+            let idle = st.live.is_none() && st.sending == 0;
+            if idle {
+                st.generation = self.inner.next();
+            }
+            idle
+        };
+        if !idle {
+            drop(guard);
+            drop(slot);
+            self.inner.release(thread_id);
+            return None;
+        }
+        Some(HistoryWrite {
+            inner: self.inner.clone(),
+            thread_id,
+            slot: Some(slot),
+            _guard: Some(guard),
+            going: None,
+        })
+    }
+
     /// Whether a turn answers thread `thread_id` now (a send, an edit, a
     /// regenerate, a continue, a bound session's voice turn), or a user
     /// message was written for one that has not begun yet
@@ -293,6 +332,34 @@ impl LiveTurns {
             slot: Some(slot),
             _guard: Some(guard),
             going: None,
+        }
+    }
+
+    /// A delete made under the lock [`Self::hold`] took (`held`) is
+    /// written: `gone`, what it took. When that holds the message the live
+    /// turn answers ([`Ticket::answers`]; the history before it lies on its
+    /// path, so a delete of any of it takes that message too), or the turn
+    /// has not read its history yet, the turn's history is gone: as
+    /// [`Self::write`], the generation moves and the turn is cancelled, and
+    /// its reply is not saved. A delete of answers kept aside, which the
+    /// turn does not read, leaves it running, and its reply is saved. With
+    /// no turn live the generation moves, as for any rewrite.
+    pub(crate) fn deleted(&self, held: &HistoryWrite, gone: &[i64]) {
+        let Some(slot) = &held.slot else {
+            return;
+        };
+        let mut st = lock(&slot.state);
+        let apart = st
+            .live
+            .as_ref()
+            .and_then(|l| l.answers)
+            .is_some_and(|a| !gone.contains(&a));
+        if apart {
+            return;
+        }
+        st.generation = self.inner.next();
+        if let Some(live) = st.live.take() {
+            let _ = live.cancel.send(true);
         }
     }
 
@@ -428,6 +495,7 @@ impl LiveTurns {
                 let live = Live {
                     id,
                     cancel,
+                    answers: None,
                     device,
                     level,
                 };
@@ -542,6 +610,11 @@ impl Drop for Sending {
     }
 }
 
+/// A turn runs in the thread, or a user message waits for its turn
+/// ([`LiveTurns::write_idle`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Busy;
+
 /// One turn's hold on its thread ([`LiveTurns::begin`]).
 pub(crate) struct Ticket {
     inner: Arc<Inner>,
@@ -566,14 +639,26 @@ impl Ticket {
         self.generation
     }
 
-    /// Resolves when a newer turn of this thread started, or the thread went
-    /// away; pends for as long as this turn is the live one.
+    /// Resolves when a newer turn of this thread started, a message it
+    /// answers was deleted, or the thread went away; pends for as long as
+    /// this turn is the live one.
     pub(crate) async fn superseded(&self) {
         let mut rx = self.cancelled.clone();
         if rx.wait_for(|c| *c).await.is_err() {
             // The switch was dropped without being thrown: this turn is no
             // longer registered (it ended) — nothing will ever cancel it.
             std::future::pending::<()>().await;
+        }
+    }
+
+    /// The history this turn read ends with message `id` (`None`: it is
+    /// empty): what a delete must take to take the turn's history
+    /// ([`LiveTurns::deleted`]).
+    pub(crate) fn answers(&self, id: Option<i64>) {
+        if let Some(slot) = &self.slot {
+            if let Some(live) = lock(&slot.state).live.as_mut().filter(|l| l.id == self.id) {
+                live.answers = id;
+            }
         }
     }
 
@@ -647,6 +732,33 @@ mod tests {
             t.is_superseded(),
             "cancelled by the rewrite, not the next begin"
         );
+    }
+
+    /// A delete stops the live turn only when it takes what the turn
+    /// answers, or the turn has not read its history yet.
+    #[tokio::test]
+    async fn a_delete_stops_the_turn_only_when_it_takes_what_the_turn_answers() {
+        let live = LiveTurns::default();
+        let t = live.begin(9).await;
+        t.answers(Some(40));
+        // Answers kept aside (41, 42): the turn goes on, and saves.
+        let held = live.hold(9).await;
+        live.deleted(&held, &[41, 42]);
+        drop(held);
+        assert!(!t.is_superseded());
+        assert!(t.save_lock().await.is_some(), "its reply is still saved");
+        // What it answers: stopped, and its reply is not saved.
+        let held = live.hold(9).await;
+        live.deleted(&held, &[38, 39, 40]);
+        drop(held);
+        assert!(t.is_superseded());
+        assert!(t.save_lock().await.is_none());
+        // A turn that has not read its history yet is stopped by any delete.
+        let t = live.begin(9).await;
+        let held = live.hold(9).await;
+        live.deleted(&held, &[41]);
+        drop(held);
+        assert!(t.is_superseded());
     }
 
     #[tokio::test]

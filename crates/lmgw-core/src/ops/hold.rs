@@ -115,42 +115,47 @@ async fn change(state: &SharedState, active: bool) -> Result<dto::HoldSet, Strin
         // just asked for back. Nothing retries it (see `HoldSweep::failed`),
         // so silence here would be a lie by omission.
         let mut m = format!(
-            "GPU hold engaged — {} container(s) stopped, {} still draining; local models are \
-             refused or served by their fallback until it is released",
-            sweep.stopped.len(),
+            "GPU hold engaged: {} stopped, {} still draining. Local models are refused or \
+             served by their fallback until the hold is released",
+            super::counted(sweep.stopped.len(), "container", "containers"),
             sweep.draining.len()
         );
         if !sweep.kept_on_cpu.is_empty() {
             m.push_str(&format!(
-                "; models that run on the CPU keep serving ({})",
+                ". Models that run on the CPU keep serving ({})",
                 sweep.kept_on_cpu.join(", ")
             ));
         }
         if let Some(run) = &bench_aborted {
             match &run.removal_error {
                 None => m.push_str(&format!(
-                    "; benchmark run {} was aborted and its container removed",
+                    ". Benchmark run {} was aborted and its container removed",
                     run.run_id
                 )),
                 Some(e) => m.push_str(&format!(
-                    "; benchmark run {} was aborted but its container could NOT be removed and \
-                     may still be holding GPU memory: {e}",
+                    ". Benchmark run {} was aborted, but its container could not be removed \
+                     and may still hold GPU memory: {e}",
                     run.run_id
                 )),
             }
         }
         if !sweep.failed.is_empty() {
             m.push_str(&format!(
-                ". {} container(s) could NOT be stopped and are still holding GPU memory — \
-                 lmgw retries the ones it started on later reaper ticks, backing off while the \
-                 stop keeps failing; `podman stop` them if they stay: {}",
-                sweep.failed.len(),
+                ". {} could not be stopped and still {}: {}. lmgw tries the ones \
+                 it started again on later reaper ticks, waiting longer while the stop keeps \
+                 failing; stop them with podman stop if they stay",
+                super::counted(sweep.failed.len(), "container", "containers"),
+                if sweep.failed.len() == 1 {
+                    "holds GPU memory"
+                } else {
+                    "hold GPU memory"
+                },
                 sweep.failed.join("; ")
             ));
         }
         m
     } else {
-        "GPU hold released — local models start on demand again".to_string()
+        "GPU hold released: local models start on demand again".to_string()
     };
     Ok(dto::HoldSet {
         ok: true,
@@ -177,7 +182,7 @@ fn unchanged(state: &SharedState, active: bool) -> dto::HoldSet {
         kept_on_cpu: on_cpu_now(state, active),
         benchmark_aborted: None,
         message: format!(
-            "the GPU hold was already {} — nothing to do",
+            "The GPU hold was already {}: nothing changed",
             if active { "on" } else { "off" }
         ),
     }
@@ -262,6 +267,6 @@ mod tests {
     async fn an_unchanged_hold_is_a_no_op() {
         let state = crate::state::AppState::init_for_tests().await.unwrap();
         let r = hold_set(&state, false).await.unwrap();
-        assert_eq!(r.message, "the GPU hold was already off — nothing to do");
+        assert_eq!(r.message, "The GPU hold was already off: nothing changed");
     }
 }

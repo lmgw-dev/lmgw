@@ -12,7 +12,7 @@ use lmgw_api_types::bench::{Energy, Stat};
 use lmgw_api_types::bench_ops::BenchRun;
 
 use super::charts::{Axis, BarPanel, BarSeries, BarsCard, Pt, Series, XyCard};
-use super::{fmt_ms, fmt_ms_axis, fmt_rate, fmt_tokj, tokens_short};
+use super::{fmt_ms, fmt_ms_axis, fmt_tokj, tokens_short};
 
 /// One run as the charts draw it.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +40,7 @@ const STREAMS: Axis = Axis {
 };
 const RATE: Axis = Axis {
     log: false,
-    fmt: fmt_rate,
+    fmt: crate::fmt::rate,
     name: "tok/s",
 };
 const MS_LOG: Axis = Axis {
@@ -105,14 +105,14 @@ pub fn decode(lines: &[RunLine]) -> Vec<Series> {
                     .as_ref()
                     .and_then(|d| d.acceptance.map(|a| (a, d.accepted, d.drafted)))
                     .map(|(a, acc, dr)| {
-                        format!("draft acceptance {:.0} % ({acc} of {dr})", a * 100.0)
+                        format!("draft acceptance {:.0}% ({acc} of {dr})", a * 100.0)
                     });
                 // A low share of distinct tokens is a degenerate loop, which
                 // a drafter predicts perfectly.
                 let distinct = p
                     .distinct_token_ratio
                     .as_ref()
-                    .map(|d| format!("distinct tokens {:.0} %", d.median * 100.0));
+                    .map(|d| format!("distinct tokens {:.0}%", d.median * 100.0));
                 let note = [acc, distinct].into_iter().flatten().collect::<Vec<_>>();
                 let note = (!note.is_empty()).then(|| note.join(" · "));
                 pt(p.depth as f64, &p.tok_s).map(|q| q.with(note))
@@ -193,7 +193,7 @@ pub fn mixed(lines: &[RunLine]) -> Vec<BarPanel> {
                 Some(m) => vec![stat3(&m.before_tok_s), stat3(&m.during_tok_s)],
                 None => vec![None, None],
             }),
-            fmt: fmt_rate,
+            fmt: crate::fmt::rate,
         },
         BarPanel {
             title: "injected prompt, TTFT".into(),
@@ -425,7 +425,7 @@ mod tests {
         let panels = energy(&lines);
         assert_eq!(panels.len(), 1, "only prefill has anything");
         let p = &panels[0];
-        assert_eq!(p.cats, vec!["512", "32k"]);
+        assert_eq!(p.cats, vec!["512", "32K"]);
         let s = &p.series[0];
         assert_eq!(s.vals, vec![None, Some((120.0, 120.0, 120.0))]);
         assert_eq!(s.gaps[0].as_deref(), Some("too short to measure: 15 ms"));

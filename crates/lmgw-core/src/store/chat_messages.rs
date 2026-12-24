@@ -1,7 +1,8 @@
 //! Chat messages rewritten in place (chat-complete design §3): the message
-//! actions' half of the store — one message read, edited, deleted, or a
-//! thread cut back to a point. Appending stays in [`super::chat`] and
-//! [`super::chat_attachments`].
+//! actions' half of the store — one message read, edited, deleted with what
+//! follows it, or chosen among the answers to its message. Appending stays
+//! in [`super::chat`] and [`super::chat_attachments`]; the tree they all
+//! keep is [`super::chat_tree`]'s.
 //!
 //! Every write here takes the thread id as well as the message id and matches
 //! both, so a message id from another thread is simply not found; and every
@@ -14,6 +15,12 @@ use sqlx::SqlitePool;
 
 use super::chat::chat_message_from_row;
 use super::*;
+
+/// The delete of a message, and the choice among the answers to one: the
+/// writes that change which messages the line shows.
+mod line_writes;
+pub(crate) use line_writes::delete_one_chat_message;
+pub use line_writes::{choose_chat_message, delete_chat_message, Choice, MessagesDeleted};
 
 /// A message's editable columns, written together by
 /// [`update_chat_message`]. The caller states every one of them: editing an
@@ -68,6 +75,26 @@ pub struct ChatReply {
     /// The files the turn's image and audio tools stored (chat-media-tools
     /// design §6.3), bound to this reply in its own write.
     pub tool_files: Vec<i64>,
+    /// How the reply ended ([`ChatMessageRow::end`]); a continue's replaces
+    /// the row's.
+    pub end: Option<lmgw_api_types::chat_threads::TurnEnd>,
+    /// What went wrong ([`ChatMessageRow::error`]).
+    pub error: Option<String>,
+    /// A failed reply's code and facts ([`ChatMessageRow::error_code`]).
+    pub error_code: Option<String>,
+    pub error_facts: Option<lmgw_api_types::chat_frames::TurnErrorFacts>,
+    /// Where a new reply goes ([`append_chat_reply`]): `None` at the end of
+    /// the thread's chosen line; `Some(p)` under message `p` as one more
+    /// answer to it (a regenerate), which becomes the chosen one while the
+    /// earlier answers, and what follows them, stay aside.
+    pub under: Option<i64>,
+}
+
+/// [`ChatReply::error_facts`] as its column holds it.
+pub(crate) fn facts_column(
+    f: Option<&lmgw_api_types::chat_frames::TurnErrorFacts>,
+) -> Option<String> {
+    f.and_then(|f| serde_json::to_string(f).ok())
 }
 
 /// What [`continue_chat_reply`] did.
@@ -81,28 +108,74 @@ pub enum ContinueSave {
     Gone,
 }
 
-/// Append a turn's reply as a new assistant row and bump the thread's
-/// `updated_at`; its id.
+/// Append a turn's reply as a new assistant row where [`ChatReply::under`]
+/// puts it and bump the thread's `updated_at`; its id. A reply under a
+/// message that is not in the thread (any more) is not written
+/// (`NotFound`).
 pub async fn append_chat_reply(pool: &SqlitePool, thread_id: i64, r: &ChatReply) -> DbResult<i64> {
     append_chat_reply_by(pool, thread_id, r, None).await
 }
 
 /// [`append_chat_reply`], `by` naming the turn's starter in the feed's
 /// `message.added` record and the `approval.requested` records of a gated
-/// turn's calls.
+/// turn's calls. A reply `under` a message (a regenerate) is written only
+/// while that message is in the conversation as it reads now
+/// (`chat_tree::on_line`), so the read shows the answer it saved; the
+/// answers it sets aside leave the line with what followed them, a reply at
+/// the line's end that waited on approvals among them: its calls are
+/// declined as a new message declines them (`by` deciding), and the feed
+/// hears `message.line`.
 pub async fn append_chat_reply_by(
     pool: &SqlitePool,
     thread_id: i64,
     r: &ChatReply,
-    by: Option<&str>,
+    by: Option<&super::Decider>,
 ) -> DbResult<i64> {
     let mut tx = super::begin_write(pool).await?;
+    let named = by.map(|d| d.named.as_str());
+    let before = super::chat_tree::line_before(&mut tx, thread_id).await?;
+    let (parent, aside) = match r.under {
+        Some(p) => {
+            let nodes = super::chat_tree::nodes_in(&mut tx, thread_id).await?;
+            if !nodes.iter().any(|n| n.id == p) {
+                return Err(GatewayError::NotFound(format!(
+                    "message {p}, which the reply answers, is no longer in the conversation"
+                )));
+            }
+            if !super::chat_tree::on_line(&nodes, p) {
+                return Err(GatewayError::NotFound(format!(
+                    "message {p}, which the reply answers, is no longer in the conversation as \
+                     it reads now (another answer above it was chosen)"
+                )));
+            }
+            // What waits at the line's end leaves it with the answers set
+            // aside: declined, as for a new message.
+            let gateway = super::Decider::gateway();
+            super::chat_approvals::decline_waiting(&mut tx, thread_id, by.unwrap_or(&gateway))
+                .await?;
+            // The earlier answers step aside for this one.
+            let aside: Vec<i64> = sqlx::query_scalar(
+                "UPDATE chat_messages SET chosen = 0
+                 WHERE thread_id = ?1 AND parent_id = ?2 AND chosen <> 0 RETURNING id",
+            )
+            .bind(thread_id)
+            .bind(p)
+            .fetch_all(&mut *tx)
+            .await?;
+            (Some(p), aside)
+        }
+        None => (
+            super::chat_tree::line_end_in(&mut tx, thread_id).await?,
+            Vec::new(),
+        ),
+    };
     let id = sqlx::query(
         "INSERT INTO chat_messages
            (thread_id, role, content, reasoning, prompt_tokens, completion_tokens, ir_messages,
             model, answered_by, voice, images_note, pending_approvals, reasoning_seals,
-            notices)
-         VALUES (?1, 'assistant', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            notices, turn_end, turn_error, turn_error_code, turn_error_facts, parent_id)
+         VALUES (?1, 'assistant', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                 ?16, ?17, ?18)",
     )
     .bind(thread_id)
     .bind(&r.content)
@@ -121,17 +194,31 @@ pub async fn append_chat_reply_by(
     )
     .bind(super::chat_seals::to_column(&r.reasoning_seals))
     .bind(super::chat_notices::to_column(&r.notices))
+    .bind(r.end.map(|e| e.as_str()))
+    .bind(&r.error)
+    .bind(&r.error_code)
+    .bind(facts_column(r.error_facts.as_ref()))
+    .bind(parent)
     .execute(&mut *tx)
     .await?
     .last_insert_rowid();
     super::chat_tool_files::bind_tool_files(&mut tx, thread_id, id, &r.tool_files).await?;
-    feed::record_added(&mut tx, thread_id, id, by).await?;
+    feed::record_added(&mut tx, thread_id, id, named).await?;
+    feed::record_messages(
+        &mut tx,
+        feed::kind::MESSAGE_UPDATED,
+        thread_id,
+        &aside,
+        named,
+    )
+    .await?;
+    feed::record_line_moved(&mut tx, thread_id, &before, (&[id], &[]), named).await?;
     super::chat_approvals::record_requested(
         &mut tx,
         thread_id,
         id,
         r.pending_approvals.as_ref(),
-        by,
+        named,
     )
     .await?;
     touch_thread(&mut tx, thread_id).await?;
@@ -174,7 +261,8 @@ pub async fn continue_chat_reply(
     sqlx::query(
         "UPDATE chat_messages SET content=?3, reasoning=?4, prompt_tokens=?5,
            completion_tokens=?6, ir_messages=?7, model=?8, answered_by=?9, voice=?10,
-           images_note=?11, reasoning_seals=?12, notices=?13
+           images_note=?11, reasoning_seals=?12, notices=?13, turn_end=?14, turn_error=?15,
+           turn_error_code=?16, turn_error_facts=?17
          WHERE id=?1 AND thread_id=?2",
     )
     .bind(id)
@@ -190,6 +278,10 @@ pub async fn continue_chat_reply(
     .bind(&r.images_note)
     .bind(super::chat_seals::to_column(&r.reasoning_seals))
     .bind(super::chat_notices::to_column(&notices))
+    .bind(r.end.map(|e| e.as_str()))
+    .bind(&r.error)
+    .bind(&r.error_code)
+    .bind(facts_column(r.error_facts.as_ref()))
     .execute(&mut *tx)
     .await?;
     super::chat_tool_files::bind_tool_files(&mut tx, thread_id, id, &r.tool_files).await?;
@@ -201,9 +293,11 @@ pub async fn continue_chat_reply(
 
 /// Rewrite user message `id` for a resend, in one transaction (review R1
 /// finding 9): its text becomes `content`, its knowledge picks `kb_refs`, its
-/// stored retrieval goes (it described the old text), and every later message
-/// is deleted with its attachments — but a late MCP task result (role
-/// `tool`), which stays and is answered again (MCP Tasks design T13). Its own attachments stay bound. A
+/// stored retrieval goes (it described the old text), and everything under
+/// it is deleted with its attachments — every answer it had, the ones kept
+/// aside too, and what followed them — but a late MCP task result (role
+/// `tool`), which stays after it and is answered again (MCP Tasks design
+/// T13). Its own attachments stay bound. A
 /// dictated message whose text changed loses its `voice`: the text is no
 /// longer what was spoken (chat-voice design §3). Its `origin` stays unless
 /// the edit names one (chat-plane design §9.10). `false` — and nothing
@@ -238,18 +332,65 @@ pub async fn rewrite_chat_user_message(
         return Ok(false);
     }
     feed::record_updated(&mut tx, thread_id, id, by).await?;
-    let gone: Vec<i64> = sqlx::query_scalar(
-        "DELETE FROM chat_messages WHERE thread_id = ?1 AND id > ?2 AND role <> 'tool'
-         RETURNING id",
-    )
-    .bind(thread_id)
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
-    feed::record_deleted(&mut tx, thread_id, &gone, by).await?;
+    cut_after(&mut tx, thread_id, id, by).await?;
     touch_thread(&mut tx, thread_id).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Delete everything under message `id` on `conn` — every answer to it and
+/// what follows each, the ones kept aside included — but the late MCP task
+/// results among them (role `tool`), which stay and follow `id` in the
+/// order they entered, to be answered again (MCP Tasks design T13). The feed
+/// hears `message.deleted` for what went and `message.updated` for the
+/// results that moved, `by` the editor.
+async fn cut_after(
+    conn: &mut sqlx::SqliteConnection,
+    thread_id: i64,
+    id: i64,
+    by: feed::By<'_>,
+) -> DbResult<()> {
+    let before = super::chat_tree::line_before(conn, thread_id).await?;
+    let nodes = super::chat_tree::nodes_in(conn, thread_id).await?;
+    let under: Vec<i64> = super::chat_tree::subtree(&nodes, id)
+        .into_iter()
+        .skip(1)
+        .collect();
+    if under.is_empty() {
+        return Ok(());
+    }
+    let list = serde_json::to_string(&under).unwrap_or_else(|_| "[]".into());
+    let gone: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM chat_messages
+         WHERE thread_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND role <> 'tool'
+         RETURNING id",
+    )
+    .bind(thread_id)
+    .bind(&list)
+    .fetch_all(&mut *conn)
+    .await?;
+    feed::record_deleted(&mut *conn, thread_id, &gone, by).await?;
+    let kept: Vec<i64> = under.into_iter().filter(|m| !gone.contains(m)).collect();
+    let mut parent = id;
+    for k in &kept {
+        sqlx::query("UPDATE chat_messages SET parent_id = ?2, chosen = 1 WHERE id = ?1")
+            .bind(k)
+            .bind(parent)
+            .execute(&mut *conn)
+            .await?;
+        parent = *k;
+    }
+    feed::record_messages(
+        &mut *conn,
+        feed::kind::MESSAGE_UPDATED,
+        thread_id,
+        &kept,
+        by,
+    )
+    .await?;
+    // Results kept from an answer set aside come back onto the line.
+    feed::record_line_moved(&mut *conn, thread_id, &before, (&[], &gone), by).await?;
+    Ok(())
 }
 
 /// One message of `thread_id`, or `None` — also when `id` exists but belongs
@@ -312,16 +453,23 @@ pub async fn chat_messages_by_ids(
     ))
 }
 
-/// The thread's newest message, `None` when it has none.
+/// The last message of the thread's chosen line (the conversation as it is
+/// followed; `chat_tree`), `None` when it has none.
 pub async fn last_chat_message(
     pool: &SqlitePool,
     thread_id: i64,
 ) -> DbResult<Option<ChatMessageRow>> {
-    let row =
-        sqlx::query("SELECT * FROM chat_messages WHERE thread_id = ?1 ORDER BY id DESC LIMIT 1")
-            .bind(thread_id)
-            .fetch_optional(pool)
-            .await?;
+    // Reads only, for one snapshot: deferred, as no write lock is needed.
+    #[allow(clippy::disallowed_methods)]
+    let mut tx = pool.begin().await?;
+    let Some(id) = super::chat_tree::line_end_in(&mut tx, thread_id).await? else {
+        return Ok(None);
+    };
+    let row = sqlx::query("SELECT * FROM chat_messages WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(row.as_ref().map(chat_message_from_row))
 }
 
@@ -363,65 +511,7 @@ pub async fn update_chat_message(
     Ok(n > 0)
 }
 
-/// Delete one message; its attachments go with it (the `message_id` foreign
-/// key cascades, migration 0038). `false` when no such message is in this
-/// thread. `by`: who deleted it.
-pub async fn delete_chat_message(
-    pool: &SqlitePool,
-    thread_id: i64,
-    id: i64,
-    by: feed::By<'_>,
-) -> DbResult<bool> {
-    let mut tx = super::begin_write(pool).await?;
-    let n = sqlx::query("DELETE FROM chat_messages WHERE id=?1 AND thread_id=?2")
-        .bind(id)
-        .bind(thread_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if n > 0 {
-        feed::record_deleted(&mut tx, thread_id, &[id], by).await?;
-        touch_thread(&mut tx, thread_id).await?;
-    }
-    tx.commit().await?;
-    Ok(n > 0)
-}
-
-/// Cut the thread back to message `id`: delete every message after it, and
-/// `id` itself too when `inclusive`. Their attachments cascade. Returns how
-/// many messages went. "After" is id order, which is the order
-/// [`list_chat_messages`] reads a thread in. A late MCP task result (role
-/// `tool`) is no reply and stays: the work happened, and the turn that
-/// follows answers it again (MCP Tasks design T13). Deleting one by itself
-/// is [`delete_chat_message`]'s. The feed hears `message.deleted` for what
-/// went, `by` who cut it.
-pub async fn truncate_chat_messages(
-    pool: &SqlitePool,
-    thread_id: i64,
-    id: i64,
-    inclusive: bool,
-    by: feed::By<'_>,
-) -> DbResult<u64> {
-    let sql = if inclusive {
-        "DELETE FROM chat_messages WHERE thread_id=?1 AND id >= ?2 AND role <> 'tool' RETURNING id"
-    } else {
-        "DELETE FROM chat_messages WHERE thread_id=?1 AND id > ?2 AND role <> 'tool' RETURNING id"
-    };
-    let mut tx = super::begin_write(pool).await?;
-    let gone: Vec<i64> = sqlx::query_scalar(sql)
-        .bind(thread_id)
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
-    if !gone.is_empty() {
-        feed::record_deleted(&mut tx, thread_id, &gone, by).await?;
-        touch_thread(&mut tx, thread_id).await?;
-    }
-    tx.commit().await?;
-    Ok(gone.len() as u64)
-}
-
-async fn touch_thread(tx: &mut sqlx::SqliteConnection, thread_id: i64) -> DbResult<()> {
+pub(super) async fn touch_thread(tx: &mut sqlx::SqliteConnection, thread_id: i64) -> DbResult<()> {
     sqlx::query("UPDATE chat_threads SET updated_at=datetime('now') WHERE id=?1")
         .bind(thread_id)
         .execute(tx)

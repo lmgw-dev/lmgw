@@ -24,6 +24,7 @@ use lmgw_api_types::lab_store::LabUsage;
 use super::batch_view::{Progress, RunPage};
 use crate::api;
 use crate::fmt::{grouped, local_datetime};
+use crate::widgets::Busy;
 use crate::widgets::ConfirmButton;
 
 /// The status chip: its class and words ("interrupted at 340 of 1 000").
@@ -238,14 +239,17 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
             match got {
                 Ok(v) => {
                     page.take(ticket, v);
-                    page.toasts.ok(if abort {
-                        "aborting the calls in flight"
-                    } else {
-                        "canceling: the calls in flight finish first"
-                    });
+                    page.toasts.ok_for(
+                        "Cancelling the set run",
+                        if abort {
+                            "Aborting the calls in flight"
+                        } else {
+                            "Cancelling: the calls in flight finish first"
+                        },
+                    );
                 }
                 Err(e) => {
-                    page.toasts.err(format!("Cancel failed: {e}"));
+                    page.toasts.err_for("Cancelling the set run", e);
                     page.refresh();
                 }
             }
@@ -267,10 +271,10 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
             match got {
                 Ok(v) => {
                     page.take(ticket, v);
-                    page.toasts.ok("resumed");
+                    page.toasts.ok_for("Resuming the set run", "Resumed");
                 }
                 Err(e) => {
-                    page.toasts.err(format!("Resume failed: {e}"));
+                    page.toasts.err_for("Resuming the set run", e);
                     page.refresh();
                 }
             }
@@ -285,10 +289,11 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
             page.busy.set(false);
             match got {
                 Ok(_) => {
-                    page.toasts.ok(format!("set run #{id} deleted"));
+                    page.toasts
+                        .ok_for("Deleting the set run", format!("Set run #{id} deleted"));
                     navigate.with_value(|n| n("/decision-lab", Default::default()));
                 }
-                Err(e) => page.toasts.err(format!("Delete failed: {e}")),
+                Err(e) => page.toasts.err_for("Deleting the set run", e),
             }
         });
     });
@@ -310,8 +315,9 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
                     class="btn"
                     class:danger=c.abort_next
                     title=cancel_title
-                    disabled=move || page.busy.get()
-                    on:click=cancel
+                    aria-disabled=Busy::new(page.busy).aria_disabled()
+                    aria-busy=Busy::new(page.busy).aria_busy()
+                    on:click=Busy::new(page.busy).press(cancel)
                 >
                     {cancel_text}
                 </button>
@@ -343,8 +349,10 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
                 <button
                     class="btn primary"
                     title="A new job for the items without a run"
-                    disabled=move || page.busy.get() || !conc_ok()
-                    on:click=move |_| resume(retry.get_untracked())
+                    disabled=move || !conc_ok()
+                    aria-disabled=Busy::new(page.busy).aria_disabled()
+                    aria-busy=Busy::new(page.busy).aria_busy()
+                    on:click=Busy::new(page.busy).press(move |_| resume(retry.get_untracked()))
                 >
                     "Resume"
                 </button>
@@ -353,8 +361,10 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
                 <button
                     class="btn primary"
                     title="A new job for the items whose run failed; each failed run is replaced by the new one"
-                    disabled=move || page.busy.get() || !conc_ok()
-                    on:click=move |_| resume(true)
+                    disabled=move || !conc_ok()
+                    aria-disabled=Busy::new(page.busy).aria_disabled()
+                    aria-busy=Busy::new(page.busy).aria_busy()
+                    on:click=Busy::new(page.busy).press(move |_| resume(true))
                 >
                     {format!("Retry the {} failed", grouped(failed_n))}
                 </button>
@@ -365,7 +375,7 @@ pub(super) fn StatusCard(page: RunPage) -> impl IntoView {
     view! {
         <div class="card dl-runcard">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"Progress"</h3>
+                <h2 class="lab-h3">"Progress"</h2>
                 <span class="spacer"></span>
                 <span class="mini-note dim">
                     {move || page.view.with(|v| {

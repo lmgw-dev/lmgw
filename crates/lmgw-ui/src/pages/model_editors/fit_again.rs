@@ -37,9 +37,9 @@ async fn post(
 }
 
 /// The note in words: "Remembers 32 768 of the model's 262 144 tokens:
-/// fitted beside what ran on the graphics card (7.2 GiB to use) on
-/// 2026-11-04 09:12 UTC."
-pub(crate) fn note_line(n: &FitNote) -> String {
+/// fitted beside what ran on the graphics card (7.2 GiB to use) on Wed 4
+/// Nov, 10:12:33." (`when`: the fit's time in local words).
+pub(crate) fn note_line(n: &FitNote, when: &str) -> String {
     let tokens = crate::fmt::grouped(n.ctx);
     let of = n
         .trained_ctx
@@ -49,9 +49,8 @@ pub(crate) fn note_line(n: &FitNote) -> String {
         FitMeasure::Beside => "beside what ran on the graphics card",
         FitMeasure::WholeCard => "to the whole graphics card",
     };
-    let at = n.at.get(..16).unwrap_or(&n.at);
     format!(
-        "Remembers {tokens}{of} tokens: fitted {measure} ({} to use) on {at} UTC.",
+        "Remembers {tokens}{of} tokens: fitted {measure} ({} to use) on {when}.",
         crate::fmt::fmt_bytes(n.capacity_bytes)
     )
 }
@@ -133,7 +132,9 @@ pub fn FitAgainNote(
             Some(view! {
                 <section class="card edit-section editor-top">
                     <h3>"Context fitted to the graphics card"</h3>
-                    <p class="dim mini-note">{note_line(&note)}</p>
+                    <p class="dim mini-note" title=crate::pages::backends::tip_ts(&note.at)>
+                        {note_line(&note, &crate::pages::backends::local_ts(&note.at))}
+                    </p>
                     {move || {
                         offer.get().map(|o| {
                             let changes = (!o.changes.is_empty()).then(|| changes_line(&o.changes));
@@ -181,10 +182,10 @@ mod tests {
             headroom_bytes: 0,
             at: "2026-11-04 09:12:33".into(),
         };
-        let line = note_line(&n);
+        let line = note_line(&n, "Wed 4 Nov, 10:12:33");
         assert!(line.starts_with("Remembers 32"), "{line}");
         assert!(line.contains("beside what ran"), "{line}");
-        assert!(line.contains("2026-11-04 09:12 UTC"), "{line}");
+        assert!(line.ends_with("on Wed 4 Nov, 10:12:33."), "{line}");
     }
 
     #[test]

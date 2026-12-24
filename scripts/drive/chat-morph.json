@@ -34,7 +34,7 @@
   "js": "(() => { document.querySelector('.composer-send.primary').click(); return 'sent'; })()"
  },
  {
-  "until": "(() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; const l = a[a.length - 1]; const md = l && l.querySelector('.md'); return !!md && !l.querySelector('.caret') && !!l.dataset.mid && !!md.querySelector('.katex') && !!md.querySelector('code.hljs.language-rust') && !!md.querySelector('.mermaid-view svg') && !!md.querySelector('.mermaid-error') && md.querySelectorAll('.code-tools').length === 4; })()",
+  "until": "(() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; const l = a[a.length - 1]; const md = l && l.querySelector('.md'); return !!md && !l.classList.contains('streaming') && !!l.dataset.mid && !!md.querySelector('.katex') && !!md.querySelector('code.hljs.language-rust') && !!md.querySelector('.mermaid-view svg') && !!md.querySelector('.mermaid-error') && md.querySelectorAll('.code-tools').length === 4; })()",
   "timeout": 30,
   "label": "the reply settled with every decoration: math, highlighting, toolbars, the diagram and the failed diagram's error"
  },
@@ -48,7 +48,7 @@
   "nth": 0
  },
  {
-  "until": "(() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; const l = a[a.length - 1]; const md = l && l.querySelector('.md'); return !!md && !l.querySelector('.caret') && md.textContent.trim().endsWith('closing words…and then some more words.') && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
+  "until": "(() => { const a = [...document.querySelectorAll('.chat-col .msg-assistant')]; const l = a[a.length - 1]; const md = l && l.querySelector('.md'); return !!md && !l.classList.contains('streaming') && md.textContent.trim().endsWith('closing words…and then some more words.') && !!document.querySelector('.composer-send[aria-label=\"Send\"]'); })()",
   "timeout": 30,
   "label": "the continuation landed in the reply"
  },

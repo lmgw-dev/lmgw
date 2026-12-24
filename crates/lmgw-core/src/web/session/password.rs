@@ -25,6 +25,7 @@ use crate::state::SharedState;
 fn invalid() -> Refusal {
     Refusal {
         status: StatusCode::UNAUTHORIZED,
+        field: None,
         code: "login_invalid",
         message: "the sign-in name or password is wrong".into(),
     }

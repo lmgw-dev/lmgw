@@ -27,6 +27,7 @@ mod email;
 mod epub;
 mod html;
 mod image;
+mod msg;
 mod run;
 mod xls;
 
@@ -189,6 +190,9 @@ fn answer(op: Op) -> (Answer, Vec<Vec<u8>>) {
             epub::read(&stdin_bytes(), budget).map(|b| (Answer::Book(b), Vec::new()))
         }
         Op::Email => email::read(&stdin_bytes()).map(|(m, blobs)| (Answer::Mail(m), blobs)),
+        Op::Msg { budget } => {
+            msg::read(&stdin_bytes(), budget).map(|(m, blobs)| (Answer::Mail(m), blobs))
+        }
         Op::Xls => xls::read(&stdin_bytes()).map(|s| (Answer::Sheets(s), Vec::new())),
         Op::ImageInfo | Op::ImagePage { .. } => image_op(op),
         Op::Crop {
@@ -231,7 +235,7 @@ fn main() {
     let Some((memory, op)) = Op::parse_limited(&args) else {
         eprintln!(
             "lmgw-doc-reader is started by lmgw: [--memory-limit <bytes>] html | epub <budget> \
-             | email | xls | image-info | image-page <max pixels> [<directory offset>] | crop \
+             | email | msg <budget> | xls | image-info | image-page <max pixels> [<directory offset>] | crop \
              <width> <height> <budget> [<x,y,w,h> …], the file on stdin"
         );
         std::process::exit(EXIT_USAGE);

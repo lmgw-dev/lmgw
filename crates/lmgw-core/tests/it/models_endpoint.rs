@@ -400,7 +400,7 @@ async fn gateway() -> Gateway {
     let mut wan = image_row("wan-2.2");
     wan.modes = vec!["vid_gen".into()];
     wan.capabilities_override = Some(json!({
-        "capabilities": {"endpoints": ["/v1/images/generations"], "source": "owner"},
+        "capabilities": {"input_modalities": ["text", "image"], "source": "owner"},
         "notes": ["Video comes back through the native job API only; see the spec."]
     }));
     store::insert_image_model(&state.db, &wan).await.unwrap();
@@ -1219,6 +1219,11 @@ async fn image_edit_and_video_rows_publish_what_they_are() {
     // The owner's override merged over the derived object rather than
     // replacing it, and is attributed to them.
     assert_eq!(caps["source"], "owner");
-    assert_eq!(caps["input_modalities"], json!(["text"]));
+    assert_eq!(caps["input_modalities"], json!(["text", "image"]));
     assert_some_note(&video, "native job API only");
+    // No /v1 route serves a clip, and the images routes refuse a pipeline
+    // that draws no still (video-generation design §3).
+    assert_eq!(caps["endpoints"], json!([]));
+    assert_some_note(&video, "no /v1 route serves it yet");
+    assert_some_note(&video, "refuses POST /v1/images/generations");
 }

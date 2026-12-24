@@ -115,7 +115,7 @@ async fn gateway_with_everything() -> SharedState {
     }
     state.set_snapshot_for_tests(snap);
     // Connect the southbound server (Podman pull on first run may be slow).
-    state.mcp.reconcile(&state.snapshot()).await;
+    state.mcp.reconcile().await;
     state
 }
 

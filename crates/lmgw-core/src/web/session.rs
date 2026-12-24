@@ -373,6 +373,7 @@ async fn sign_in(
         }
         return Refusal {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "login_invalid",
             message: "that is not an enabled owner key — copy it again from Usage → Keys, or \
                       from the login link in the process log"

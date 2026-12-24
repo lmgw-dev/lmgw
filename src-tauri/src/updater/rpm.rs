@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use lmgw_core::update::UpdateInfo;
-use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
 
 /// The download's basename in the private dir.
 pub(super) const DOWNLOAD_NAME: &str = "lmgw-update.rpm";
@@ -36,10 +36,12 @@ pub(super) async fn install(app: AppHandle, info: UpdateInfo, rpm: PathBuf, run:
         Ok(()) => {
             let app2 = app.clone();
             let v = info.manifest.version.clone();
-            app.dialog()
-                .message(format!(
-                    "Updated to lmgw {v}. Restart now to use the new version?"
-                ))
+            // The models that run now, as the tray counts them: the restart
+            // stops them.
+            let running = app
+                .try_state::<lmgw_core::state::SharedState>()
+                .map_or(0, |s| s.runtime().list().len());
+            crate::dialogs::message(&app, restart_question(&v, running))
                 .title("Update installed")
                 .kind(MessageDialogKind::Info)
                 .buttons(MessageDialogButtons::OkCancelCustom(
@@ -53,5 +55,42 @@ pub(super) async fn install(app: AppHandle, info: UpdateInfo, rpm: PathBuf, run:
                 });
         }
         Err(detail) => super::failed(&app, format!("Install failed:\n{detail}")),
+    }
+}
+
+/// The question after the install of `version`, while `running` models run:
+/// a restart stops them, so it says so.
+fn restart_question(version: &str, running: usize) -> String {
+    let models = match running {
+        0 => return format!("Updated to lmgw {version}. Restart now to use the new version?"),
+        1 => "the 1 running model".to_string(),
+        n => format!("the {n} running models"),
+    };
+    format!(
+        "Updated to lmgw {version}. Restart now? It stops {models}; they start again when a \
+         request needs them."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_restart_question_names_the_models_it_stops() {
+        assert_eq!(
+            restart_question("0.9.0+3", 0),
+            "Updated to lmgw 0.9.0+3. Restart now to use the new version?"
+        );
+        assert_eq!(
+            restart_question("0.9.0+3", 1),
+            "Updated to lmgw 0.9.0+3. Restart now? It stops the 1 running model; they start \
+             again when a request needs them."
+        );
+        assert_eq!(
+            restart_question("0.9.0+3", 2),
+            "Updated to lmgw 0.9.0+3. Restart now? It stops the 2 running models; they start \
+             again when a request needs them."
+        );
     }
 }

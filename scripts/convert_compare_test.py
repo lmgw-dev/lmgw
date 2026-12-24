@@ -1577,7 +1577,7 @@ class Units(unittest.TestCase):
                      "ocr_language_missing"):
             self.assertEqual(M.enum(code, M.LMGW_WARNINGS), code)
         self.assertEqual(M.enum("invalid_option", M.LMGW_ERRORS), "invalid_option")
-        for fmt in ("html", "epub", "eml", "xls", "image"):
+        for fmt in ("html", "epub", "eml", "msg", "xls", "image"):
             self.assertEqual(M.enum(fmt, M.LMGW_FORMATS), fmt)
         for tool in ("reader", "tesseract"):
             self.assertEqual(M.enum(tool, M.TOOL_IDS), tool)

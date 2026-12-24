@@ -10,7 +10,7 @@ members = ["crates/lmgw-core", "crates/lmgw-api-types", "crates/lmgw-client", "c
 default-members = ["crates/lmgw-core", "crates/lmgw-api-types", "crates/lmgw-client", "crates/lmgw-machine", "crates/lmgw-machine-helper", "crates/lmgw-doc-reader", "crates/lmgw-private", "crates/lmgw-update", "crates/lmgw-server", "crates/quickdoc-core", "src-tauri", "examples/agents/folder-chat"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 
@@ -30,7 +30,8 @@ strip = true
 [profile.dev]
 debug = "line-tables-only"
 
-# Trunk builds lmgw-ui with --release for bundle size; wasm-opt does the rest.
+# A plain `--release` build of lmgw-ui; the shipped wasm no longer comes from
+# here but from wasm-release below.
 [profile.release.package.lmgw-ui]
 opt-level = "s"
 
@@ -38,6 +39,46 @@ opt-level = "s"
 # design, WP3b): it keeps the dashboard's size settings, here and below.
 [profile.release.package.lmgw-chat-ui]
 opt-level = "s"
+
+# The shipped dashboard wasm: `trunk build --release --cargo-profile
+# wasm-release` (ci/build.sh), opt-level "z" for every crate in it, its
+# dependencies included; host release builds are unchanged. An inheriting
+# profile takes release's per-package entries with it, and a per-package
+# entry outranks the profile's own opt-level, so the two UI crates name "z"
+# again here. CARGO_PROFILE_RELEASE_* in the environment (GitLab's thin LTO
+# and 16 codegen units) reaches this profile through `inherits` too (cargo
+# 1.98, its `-v` rustc lines).
+# Measured 2026-11-26 against the same tree at release's "s" (Trunk 0.21.14
+# with its wasm-opt 123 at -Oz, rustc 1.98.1, fat LTO; WebKitGTK 2.54.3,
+# Chrome 158; a dev copy behind scripts/feel/proxy.py on a test machine that
+# also ran other builds, before and after runs alternated):
+#   the wasm: raw 25 701 697 -> 19 720 609 bytes (-23 %), gzip -9 9 065 270
+#     -> 7 209 496 (-20 %), brotli -q 11 5 630 940 -> 4 757 983 (-15.5 %).
+#   WebKitGTK, scripts/feel/wkn.sh <base> <token file> scripts/feel/wasm-cost.json
+#     <out>, median of 18 runs in 6 sessions: WebAssembly.compileStreaming of
+#     the wasm 355 -> 358 ms; first open of /models, app started 650 -> 612 ms
+#     (cold cache 659 -> 622), content shown 738 -> 701 ms; a Chat thread of
+#     120 messages (96 000 characters, the list's first row) opened from
+#     another: shown 168 -> 174 ms, DOM settled 95 -> 101 ms.
+#   Chrome, scripts/feel/feel.py firstopen --routes /models --runs 3, median
+#     of 4 passes: app started 120 -> 138 ms warm, 195 -> 206 ms cold; the
+#     same thread (feel.py details --detail '/chat?t=<other> .thread-list
+#     [data-thread="<it>"]' --runs 3, 2 passes): shown 164 -> 158 ms, DOM
+#     settled 91 -> 93 ms.
+#   Both engines got the plain files: the dists measured had no .br copies
+#   yet. Over http://127.0.0.1 WebKitGTK 2.54.3 (libsoup 3.8.1) asks for
+#   `gzip, deflate` only and Chrome 158 for `gzip, deflate, br, zstd` (a
+#   loopback server logging the request header, 2026-11-26), so there the
+#   app window gets the plain files and the .br copies serve browsers.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+
+[profile.wasm-release.package.lmgw-ui]
+opt-level = "z"
+
+[profile.wasm-release.package.lmgw-chat-ui]
+opt-level = "z"
 
 # The debug `trunk build` (ci/check.sh, the dev loop). With full DWARF the
 # dashboard's debug wasm was 2.28 GB, and with the Benchmarks page rust-lld

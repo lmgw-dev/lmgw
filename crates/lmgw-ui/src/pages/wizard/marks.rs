@@ -28,6 +28,17 @@ pub(crate) struct Mark {
     pub tip: String,
 }
 
+/// Whether the file list's chip would only say again what the row's fit
+/// signals beside it say: room on the card now, at the same context. Then
+/// the row shows the signals alone.
+pub(crate) fn says_the_same(m: &Mark, c: &CardsFit) -> bool {
+    use lmgw_api_types::model_find::FreeState;
+    m.tone == "ok"
+        && c.free.state == FreeState::Now
+        && c.ctx
+            .is_some_and(|n| m.text == format!("fits · {}", tokens(n)))
+}
+
 /// "262 144 tokens".
 fn tokens(n: u64) -> String {
     format!("{} tokens", grouped(n))
@@ -129,6 +140,12 @@ pub(crate) fn mark(fit: &PlanFit, estimated_from: Option<&str>, lead: Lead) -> O
             w,
         ),
         FitMark::Unknown => ("size unknown · not checked".to_string(), "off", b),
+        // A size only bounds what a file puts on the card from above (a
+        // split file whose later part couldn't be read too): no "doesn't
+        // fit" without a header's word (find-a-model design D17 revised).
+        _ if w.mark == FitMark::DoesNotFitBySize => {
+            ("over the card by size · not checked".to_string(), "off", w)
+        }
         _ => ("doesn't fit".to_string(), "off", w),
     };
     let mut tip = tip(shown, estimated_from);
@@ -414,6 +431,19 @@ mod tests {
         assert_eq!(m.text, "fits by size · not checked");
         assert!(m.tip.starts_with("By its size alone"), "{}", m.tip);
 
+        let over = fit(
+            file(DoesNotFitBySize, WholeCard, None),
+            file(DoesNotFitBySize, Beside, None),
+            false,
+        );
+        let m = mark(&over, None, Lead::Beside).unwrap();
+        assert_eq!(
+            (m.text.as_str(), m.tone),
+            ("over the card by size · not checked", "off")
+        );
+        assert!(m.tip.starts_with("By its size alone"), "{}", m.tip);
+        assert!(!m.tip.contains("even at the shortest"), "{}", m.tip);
+
         let no_card = fit(
             file(NoCard, WholeCard, None),
             file(NoCard, Beside, None),
@@ -530,5 +560,28 @@ mod tests {
                 "a note".into(),
             ]
         );
+    }
+
+    #[test]
+    fn a_chip_that_repeats_the_signals_is_left_out() {
+        use lmgw_api_types::model_find::FreeState;
+        let mut c = CardsFit {
+            ctx: Some(262_144),
+            ..Default::default()
+        };
+        c.free.state = FreeState::Now;
+        let same = Mark {
+            text: "fits · 262\u{202F}144 tokens".into(),
+            tone: "ok",
+            tip: String::new(),
+        };
+        assert!(says_the_same(&same, &c));
+        let shorter = Mark {
+            text: "fits · 65\u{202F}536 of 262\u{202F}144 tokens".into(),
+            ..same.clone()
+        };
+        assert!(!says_the_same(&shorter, &c));
+        c.free.state = FreeState::AfterUnloading;
+        assert!(!says_the_same(&same, &c));
     }
 }

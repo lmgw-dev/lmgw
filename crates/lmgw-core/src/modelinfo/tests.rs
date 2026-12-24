@@ -232,12 +232,22 @@ fn image_attention_follows_llama_cpps_non_causal_list() {
             tokens: ImageTokens::Unmeasured
         }
     );
-    // Every other measured type decodes causally.
+    // So is the one b12648's source adds to the list (2026-11-24).
+    assert_eq!(
+        image_attention(Some(&projector(Some("sensenova_u1"))), None),
+        ImageAttention::NonCausal {
+            ty: "sensenova_u1".into(),
+            tokens: ImageTokens::Unmeasured
+        }
+    );
+    // Every other measured type decodes causally: Inkling 2's read a
+    // 4,147-token image right at ubatch 256.
     for ty in [
         "qwen3vl_merger",
         "qwen2vl_merger",
         "pixtral",
         "muse-glimmer",
+        "inkling2v",
     ] {
         assert_eq!(
             image_attention(Some(&projector(Some(ty))), Some(4096)),
@@ -603,7 +613,7 @@ fn a_chat_row_s_comparison_reads_as_the_typed_configured_as() {
         json!({ "spec_type": "draft-mtp", "spec_draft_n_max": 3 }),
         &[],
     );
-    let t = typed(&plan_diff(&row, &none, &none, false, None));
+    let t = typed(&plan_diff(&row, &none, &none, false, None, None));
     assert!(!t.in_sync);
     let unset = t.unset.unwrap();
     assert_eq!(
@@ -618,6 +628,7 @@ fn a_chat_row_s_comparison_reads_as_the_typed_configured_as() {
         &none,
         false,
         None,
+        None,
     ));
     assert!(synced.in_sync && synced.apply.is_none() && synced.change.is_empty());
 }
@@ -627,7 +638,7 @@ fn the_plan_diff_raises_a_small_ubatch_and_never_lowers_a_large_one() {
     let (params, why) = projector_plan();
     let mm = "gemma4/mmproj-BF16.gguf";
     let image = gemma4uv();
-    let diff = |row: &LocalModel| plan_diff(row, &params, &why, false, Some(&image));
+    let diff = |row: &LocalModel| plan_diff(row, &params, &why, false, Some(&image), None);
 
     // The crashing row: ubatch unset, batch at llama.cpp's default. Only
     // the ubatch needs to change; the patch applies as-is.

@@ -11,7 +11,7 @@ use wasm_bindgen::JsValue;
 
 use super::super::agent_detail::unbound_line;
 use super::{pull_note, pull_options, starter_manifest, AgentsCtx};
-use crate::widgets::{use_toasts, Modal, ModalFooter, PrefGroup, Select};
+use crate::widgets::{err_line, use_toasts, Busy, Modal, ModalFooter, PrefGroup, Select};
 
 // ---------------------------------------------------------------------------
 // Import (§5) — file or paste, one endpoint
@@ -35,7 +35,7 @@ pub(super) fn ImportModal(open: RwSignal<bool>, on_change: Callback<()>) -> impl
         let picked = file.get_untracked();
         let text = pasted.get_untracked();
         if picked.is_none() && text.trim().is_empty() {
-            toasts.err("pick a file or paste a manifest first");
+            toasts.err("Pick a file or paste a manifest first");
             return;
         }
         busy.set(true);
@@ -61,7 +61,7 @@ pub(super) fn ImportModal(open: RwSignal<bool>, on_change: Callback<()>) -> impl
                     let id = r.id.clone();
                     report.set(Some(r));
                     if committed {
-                        toasts.ok(format!("Imported '{id}'"));
+                        toasts.ok_for("Importing the agent", format!("Imported '{id}'"));
                         on_change.try_run(());
                     }
                 }
@@ -82,6 +82,7 @@ pub(super) fn ImportModal(open: RwSignal<bool>, on_change: Callback<()>) -> impl
         }
     };
 
+    let paste_id = crate::widgets::field_ctx::unique_id("agent-import-paste");
     view! {
         <Modal open=open title="Import an agent" guard=true>
             <div class="wiz">
@@ -117,8 +118,9 @@ pub(super) fn ImportModal(open: RwSignal<bool>, on_change: Callback<()>) -> impl
                     </div>
                 </PrefGroup>
                 <div class="field wide" style="margin-top:10px">
-                    <label>"…or paste the manifest"</label>
+                    <label for=paste_id.clone()>"…or paste the manifest"</label>
                     <textarea
+                        id=paste_id.clone()
                         class="input ta mono"
                         placeholder="{ \"schema_version\": 1, … }"
                         prop:value=move || pasted.get()
@@ -174,10 +176,10 @@ pub(super) fn ImportModal(open: RwSignal<bool>, on_change: Callback<()>) -> impl
                 }}
 
                 <ModalFooter>
-                    <button class="btn" disabled=move || busy.get() on:click=move |_| send(true)>
+                    <button class="btn" aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy() on:click=Busy::new(busy).press(move |_| send(true))>
                         {move || if busy.get() { "Checking…" } else { "Check" }}
                     </button>
-                    <button class="btn suggested" disabled=move || busy.get() on:click=move |_| send(false)>
+                    <button class="btn suggested" aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy() on:click=Busy::new(busy).press(move |_| send(false))>
                         "Import"
                     </button>
                 </ModalFooter>
@@ -213,7 +215,7 @@ pub(super) fn InstallModal(open: RwSignal<bool>, on_change: Callback<()>) -> imp
         }
         let ref_ = image.get_untracked().trim().to_string();
         if ref_.is_empty() {
-            toasts.err("type an image reference first");
+            toasts.err("Type an image reference first");
             return;
         }
         busy.set(true);
@@ -238,7 +240,7 @@ pub(super) fn InstallModal(open: RwSignal<bool>, on_change: Callback<()>) -> imp
                     let id = r.id.clone();
                     report.set(Some(r));
                     if committed {
-                        toasts.ok(format!("installed '{id}'"));
+                        toasts.ok_for("Installing the agent", format!("Installed '{id}'"));
                         on_change.try_run(());
                     }
                 }
@@ -250,6 +252,7 @@ pub(super) fn InstallModal(open: RwSignal<bool>, on_change: Callback<()>) -> imp
         });
     };
 
+    let image_id = crate::widgets::field_ctx::unique_id("agent-install-image");
     view! {
         <Modal open=open title="Install an agent from an image" guard=true>
             <div class="wiz">
@@ -266,8 +269,9 @@ pub(super) fn InstallModal(open: RwSignal<bool>, on_change: Callback<()>) -> imp
                 // which WebKitGTK draws light on the dark theme.
                 <div class="field-grid" style="margin-top:10px">
                     <div class="field wide">
-                        <label>"Image"</label>
+                        <label for=image_id.clone()>"Image"</label>
                         <input
+                            id=image_id.clone()
                             class="input mono-sm"
                             placeholder="localhost/mail-labeler:1"
                             prop:value=move || image.get()
@@ -331,15 +335,15 @@ pub(super) fn InstallModal(open: RwSignal<bool>, on_change: Callback<()>) -> imp
                 <ModalFooter>
                     <button
                         class="btn"
-                        disabled=move || busy.get()
-                        on:click=move |_| send(true)
+                        aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| send(true))
                     >
                         {move || if busy.get() { "Reading…" } else { "Check" }}
                     </button>
                     <button
                         class="btn suggested"
-                        disabled=move || busy.get()
-                        on:click=move |_| send(false)
+                        aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| send(false))
                     >
                         "Install"
                     </button>
@@ -368,7 +372,7 @@ pub(super) fn NewAgentModal(open: RwSignal<bool>, page: AgentsCtx) -> impl IntoV
         let id_v = id.get_untracked().trim().to_string();
         let name_v = name.get_untracked().trim().to_string();
         if id_v.is_empty() || name_v.is_empty() {
-            error.set(Some("an agent needs an id and a name".into()));
+            error.set(Some("An agent needs an id and a name".into()));
             return;
         }
         busy.set(true);
@@ -386,17 +390,24 @@ pub(super) fn NewAgentModal(open: RwSignal<bool>, page: AgentsCtx) -> impl IntoV
             match res {
                 Ok(_) => {
                     open.set(false);
-                    toasts.ok(format!("created '{id_v}' — edit its manifest here"));
-                    page.reload.run(());
-                    page.go(&format!("/agents/{id_v}"), false);
+                    toasts.ok_for(
+                        "Creating the agent",
+                        format!("Created '{id_v}' — edit its manifest here"),
+                    );
+                    // A page that is gone is not brought back.
+                    if page.reload.try_run(()).is_some() {
+                        page.go(&format!("/agents/{id_v}"), false);
+                    }
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(err_line("Creating the agent", e))),
             }
         });
     };
+    let id_field = crate::widgets::field_ctx::unique_id("agent-new-id");
+    let name_field = crate::widgets::field_ctx::unique_id("agent-new-name");
 
     view! {
-        <Modal open=open title="New agent" guard=true>
+        <Modal open=open title="New agent" guard=true error=error>
             <div class="wiz">
                 <p class="dim mini-note">
                     "This writes the smallest valid manifest — a chat agent with a model picker — "
@@ -404,10 +415,11 @@ pub(super) fn NewAgentModal(open: RwSignal<bool>, page: AgentsCtx) -> impl IntoV
                     "agent, is an edit to that document on its Definition tab."
                 </p>
                 <div class="field" style="margin-top:10px">
-                    <label>
+                    <label for=id_field.clone()>
                         "Id " <span class="fname">"a-z, 0-9 and dashes; the catalog key"</span>
                     </label>
                     <input
+                        id=id_field.clone()
                         class="input mono"
                         style="width:100%"
                         placeholder="receipt-filer"
@@ -416,8 +428,9 @@ pub(super) fn NewAgentModal(open: RwSignal<bool>, page: AgentsCtx) -> impl IntoV
                     />
                 </div>
                 <div class="field" style="margin-top:10px">
-                    <label>"Name"</label>
+                    <label for=name_field.clone()>"Name"</label>
                     <input
+                        id=name_field.clone()
                         class="input"
                         style="width:100%"
                         placeholder="Receipt filer"
@@ -425,12 +438,16 @@ pub(super) fn NewAgentModal(open: RwSignal<bool>, page: AgentsCtx) -> impl IntoV
                         on:input=move |ev| name.set(event_target_value(&ev))
                     />
                 </div>
-                {move || error.get().map(|e| view! { <div class="wiz-err">{e}</div> })}
                 <ModalFooter>
                     <button class="btn" on:click=move |_| open.set(false)>
                         "Cancel"
                     </button>
-                    <button class="btn suggested" disabled=move || busy.get() on:click=create>
+                    <button
+                        class="btn suggested"
+                        aria-disabled=Busy::new(busy).aria_disabled()
+                        aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(create)
+                    >
                         {move || if busy.get() { "Creating…" } else { "Create" }}
                     </button>
                 </ModalFooter>

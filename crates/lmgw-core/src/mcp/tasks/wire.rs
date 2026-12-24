@@ -200,7 +200,7 @@ pub(super) async fn call(
     let answer = peer
         .send_request(request)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::mcp::connect::describe(&e))?;
     answered(answer, true)
 }
 
@@ -222,7 +222,7 @@ fn wire_error(e: ServiceError) -> WireError {
             WireError::Unknown(d.message.to_string())
         }
         ServiceError::McpError(d) => WireError::Rpc(d.message.to_string()),
-        other => WireError::Link(other.to_string()),
+        other => WireError::Link(crate::mcp::connect::describe(&other)),
     }
 }
 

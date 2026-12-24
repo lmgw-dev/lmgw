@@ -1,6 +1,6 @@
 [
  {
-  "js": "'Upstreams as a list beside the detail: the status page at a wide window, a click selects (its path), the arrows move the selection, the search (/ focuses it, a miss says so, Esc clears it), a deep link to an upstream out of quota and to a llama.cpp router (their groups, from scripts/drive/upstreams-fake.js), a dirty change on the first upstream (the accent dot, the save toast, the guard asking when another row is picked, Ctrl+S saving, the value read back after a move away and back, then put back), the new-upstream form (Save off until something is typed), and the narrow window (one pane at a time, the back button). It SAVES: run it on a dev copy with the -demo upstreams, never on production. Run: scripts/ui-drive.py scripts/drive/upstreams-split.json --dsf 1.25 --init-script scripts/drive/upstreams-fake.js --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+  "js": "'Upstreams as a list beside the detail: the status page at a wide window, a click selects (its path), the arrows move the selection, the search (/ focuses it, a miss says so, Esc clears it), a deep link to an upstream out of quota and to a llama.cpp router (their groups, from scripts/drive/upstreams-fake.js), a dirty change on the first upstream (the accent dot, the save toast, the guard asking when another row is picked, Ctrl+S saving, the value read back after a move away and back, then put back), the new upstream (its provider tiles, the form an Other OpenAI-compatible pick asks for, Save off until something is typed, Discard back to the tiles), and the narrow window (one pane at a time, the back button). It SAVES: run it on a dev copy, never on production. SETUP: the two -demo upstreams it selects, on scripts/mock-openai.py: scripts/mock-openai.py <mock port> &  scripts/drive/upstreams-demo-setup.sh <dir>.token http://<addr> <mock port>. Run: scripts/ui-drive.py scripts/drive/upstreams-split.json --dsf 1.25 --init-script scripts/drive/upstreams-fake.js --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
  },
  {
   "js": "localStorage.removeItem('lmgw.ui.upstreams.list.width'); sessionStorage.setItem('lmgw.fake.upstreams', '1'); 'reset'"
@@ -73,7 +73,7 @@
   "type": "zzz-no-such-upstream"
  },
  {
-  "until": "document.querySelector('.mlist-empty') && document.querySelector('.mlist-empty').textContent.includes('Nothing matches')",
+  "until": "document.querySelector('.mlist-empty') && document.querySelector('.mlist-empty').textContent.includes('No upstreams match \u201czzz-no-such-upstream\u201d') && [...document.querySelectorAll('.mlist-empty button')].some(b => b.textContent.trim() === 'Clear')",
   "timeout": 5,
   "label": "a search with no match says so"
  },
@@ -143,7 +143,7 @@
   "label": "picking another row asks first"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.4
@@ -204,13 +204,21 @@
   "click": ".mlist-head .icon-btn[title=\"Add upstream\"]"
  },
  {
-  "until": "location.pathname === '/upstreams/new' && __prow('Name') && document.querySelector('.mdetail-head h1, .detail-hero h1').textContent.length > 0",
+  "until": "location.pathname === '/upstreams/new' && document.querySelectorAll('.up-tiles .up-tile').length === 5 && document.activeElement === document.querySelector('.up-tiles .up-tile') && !__prow('Name')",
   "timeout": 5,
-  "label": "+ opens the new-upstream form"
+  "label": "+ opens the new upstream on its provider tiles, the first one focused, no form yet"
  },
  {
   "expect": "!document.querySelector('.save-toast.show') && !document.querySelector('.mdetail-head .actions .btn')",
-  "label": "a blank form has nothing to save and nothing to test"
+  "label": "a blank form has nothing to save, nothing to test and no empty menu"
+ },
+ {
+  "js": "[...document.querySelectorAll('.up-tiles .up-tile')].find(t => t.textContent.startsWith('Other OpenAI-compatible')).click(); 'other'"
+ },
+ {
+  "until": "__prow('Name') && document.activeElement === __prow('Name').querySelector('input') && document.querySelector('.up-connection [data-field=\"base_url\"]') && document.querySelector('.up-connection input.up-key') && document.querySelector('.up-tile[aria-pressed=\"true\"]').textContent.startsWith('Other')",
+  "timeout": 5,
+  "label": "Other OpenAI-compatible asks for the name, the base URL and the key, the focus in its empty name"
  },
  {
   "js": "(() => { const i = __prow('Name').querySelector('input'); i.value = 'typed-demo'; i.dispatchEvent(new Event('input', {bubbles: true})); return 'typed' })()"
@@ -227,9 +235,9 @@
   "click": ".save-toast .btn:not(.suggested)"
  },
  {
-  "until": "!document.querySelector('.save-toast.show')",
+  "until": "!document.querySelector('.save-toast.show') && !__prow('Name') && !document.querySelector('.up-tile[aria-pressed=\"true\"]')",
   "timeout": 5,
-  "label": "Discard empties it again"
+  "label": "Discard starts it over at the tiles"
  },
  {
   "size": "819x560"

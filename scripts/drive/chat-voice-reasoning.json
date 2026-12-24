@@ -1,6 +1,6 @@
 [
  {
-  "js": "'Chat voice §8.5, the 2026-10-04 ruling: a voice turn whose model reasons although the turn asked for reasoning off shows the reasoning in the thread (the collapsed thinking block, live and after the read-back), never speaks or captions it, and says so once on the panel status line; the timing readout names the reasoning time. Against an in-page bound session (scripts/realtime-mock.js, which sends reasoning frames as the server does) and the fake microphone of the panel drive; no model runs. Run: scripts/ui-drive.py scripts/drive/chat-voice-reasoning.json --mute-audio --base <dev gateway> --token-file <its token> (the clips from scripts/drive/make-voice-fixtures.py in target/chat-voice/fixtures/voice-de.js).'"
+  "js": "'Chat voice §8.5, the 2026-10-04 ruling: a voice turn whose model reasons although the turn asked for reasoning off shows the reasoning in the thread (the collapsed thinking block, live and after the read-back), never speaks or captions it, and says so once on the panel status line; the timing readout names the reasoning time. Against an in-page bound session (scripts/realtime-mock.js, which sends reasoning frames as the server does) and the fake microphone of the panel drive; no model runs. Sizes: 1152x768 and wider; narrower it stops with one FAIL that says why. Run: scripts/ui-drive.py scripts/drive/chat-voice-reasoning.json --mute-audio --base <dev gateway> --token-file <its token> (the clips from scripts/drive/make-voice-fixtures.py in target/chat-voice/fixtures/voice-de.js).'"
  },
  {
   "nav": "/chat"
@@ -20,7 +20,21 @@
  {
   "js": "window.lmgwRealtimeMock.patchThread({})"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^='New temporary chat']"},
+ {
+  "until": "!!document.querySelector('.chat-list-more button')?.getClientRects().length",
+  "timeout": 10,
+  "label": "the docked Conversations list shows its More menu, where the drive makes its temporary chat: it runs at 1152x768 and wider (a narrower window folds the list to its rail)",
+  "abort": true
+ },
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^='New temporary conversation']"
+ },
  {
   "until": "location.search.startsWith('?t=-') && !!document.querySelector('[data-voice-mode-btn]') && document.querySelector('[data-voice-mode-btn]').dataset.disabledReason === ''",
   "timeout": 15,
@@ -41,12 +55,12 @@
   "js": "window.__done = window.lmgwRealtimeMock.respond(); 'responding'"
  },
  {
-  "until": "(() => { const d = [...document.querySelectorAll('.msg-assistant')].pop()?.querySelector('details.reasoning'); return !!d && /Uhrzeit/.test(d.textContent); })()",
+  "until": "(() => { const d = [...document.querySelectorAll('.msg-assistant')].pop()?.querySelector('details.reasoning'); if (!d) return false; d.open = true; const b = d.querySelector('.reasoning-body'); const ok = !!b && /Uhrzeit/.test(b.textContent); if (ok) d.open = false; return ok; })()",
   "timeout": 10,
-  "label": "live: the reply bubble shows the reasoning in its thinking block"
+  "label": "live: the reply bubble shows the reasoning in its thinking block (drawn while the block is open)"
  },
  {
-  "expect": "(() => { const d = [...document.querySelectorAll('.msg-assistant')].pop().querySelector('details.reasoning'); return !d.open && /thinking/.test(d.querySelector('summary').textContent); })()",
+  "expect": "(() => { const d = [...document.querySelectorAll('.msg-assistant')].pop().querySelector('details.reasoning'); return !d.open && /^(Thinking… \\d+ s|Thought for \\d+ s|Reasoning)$/.test(d.querySelector('summary').textContent.trim()); })()",
   "label": "the thinking block is collapsed, as in a text turn"
  },
  {
@@ -93,9 +107,9 @@
   "label": "Esc leaves voice mode"
  },
  {
-  "until": "(() => { const a = [...document.querySelectorAll('.msg-assistant')].pop(); const d = a?.querySelector('details.reasoning'); return !!d && /Uhrzeit/.test(d.textContent) && /halb neun/.test(a.querySelector('.md').textContent); })()",
+  "until": "(() => { const a = [...document.querySelectorAll('.msg-assistant')].pop(); const d = a?.querySelector('details.reasoning'); if (!d) return false; d.open = true; const b = d.querySelector('.reasoning-body'); const ok = !!b && /Uhrzeit/.test(b.textContent) && /halb neun/.test(a.querySelector('.md:not(.reasoning-body)').textContent); if (ok) d.open = false; return ok; })()",
   "timeout": 10,
-  "label": "after the read-back the reply still shows its reasoning block and its text"
+  "label": "after the read-back the reply still shows its reasoning block (drawn while the block is open) and its text"
  },
  {
   "shot": "voice-reasoning-after"

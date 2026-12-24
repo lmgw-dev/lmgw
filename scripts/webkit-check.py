@@ -2,8 +2,16 @@
 # Usage: scripts/webkit-check.py [--base URL] [--routes /a,/b,...] [--sizes WxH,...]
 #                                 [--shots DIR] [--token-file PATH] [--json OUT]
 #                                 [--backend auto|broadway|wayland] [--media] [--zoom 1.25]
-#                                 [--drive STEPS.json]
+#                                 [--drive STEPS.json] [--scheme dark|light]
 """WebKitGTK compatibility check for lmgw's dashboard.
+
+Limits of --drive against ui-drive.py, first: a step that is one expression is
+awaited when it gives a promise; a step that is a statement list runs as a
+top-level script (its let and const reach the next steps, as in Chrome) and a
+promise it ends on is NOT awaited here (WebKit does not hand it over, so such
+an expect or until FAILs, saying so): end such a step on a plain value, or make
+it one expression ((async () => { ... })()). No trusted input (click,
+key, type, hover), --var or --init-script yet (below).
 
 Every other UI script here (ui-matrix.py, ui-drive.py, screenshot.py) drives
 headless Chrome over the Chrome DevTools Protocol. That is a different
@@ -23,6 +31,18 @@ render there. The render path is picked the way the app picks it
 unless one of the WebKit render variables is already set. Each backend attempt
 runs in a fresh subprocess: GDK picks its backend once per process and cannot
 be steered mid-run.
+
+--sizes are the view's (window) pixels, and --zoom (the app's interface
+scale) divides them: at --zoom 1.25 a 1440x960 view is 1152x768 CSS px, the
+size ui-matrix.py and ui-drive.py call 1152x768 at --dsf 1.25 (their sizes are
+CSS pixels), while --sizes 1152x768 --zoom 1.25 is a 921x614 CSS page (the
+rail sidebar, a one-pane window where they show two). A drive's {"size"} step
+means the same window pixels here.
+
+The page sees a DARK system colour scheme unless --scheme light (the process's
+gtk-application-prefer-dark-theme, which WebKitGTK reports as prefers-color-scheme;
+Broadway otherwise reports light): the app's theme is `system` when nothing is
+stored, so a check that stores no theme renders dark, as it was written for.
 
 Per (route, size) it evaluates one JS probe that checks CSS.supports() and
 HTMLElement/HTMLDialogElement/ResizeObserver feature detection, main.content's
@@ -78,12 +98,29 @@ both engines):
   {"wait": 0.5}                      sleep (seconds)
   {"until": "expr", "timeout": 30}   re-evaluate every 0.25 s until truthy (PASS) or
                                      the timeout runs out (FAIL); a promise is
-                                     not awaited
+                                     awaited when the step is one expression
   {"shot": "name"}                   viewport PNG to --shots/name.png
 
 There are no trusted key or mouse events here: type by setting a field's
 value and dispatching `input`, click with `el.click()`. A result that is not
-a string is passed through JSON.stringify.
+a string is shown as JSON; expect and until judge its JavaScript truthiness. A
+step that is one expression is evaluated in an async function and its promise
+awaited; any other step as a top-level script in the page's global scope, as
+ui-drive.py does, so a statement list gives its last value and its let, const
+and class are seen by the next steps (a second let of the same name throws,
+as in Chrome); a promise such a step ends on is not awaited (first lines).
+
+Not yet here: ui-drive.py's click, dblclick, hover, focus, key, keydown/keyup,
+type, go and repeat steps, and its --var and --init-script, so a drive that
+uses them (the kit drives, fallback-picker.json, labs-delete.json,
+engines-deletes.json, ...) runs in Chrome only. What it would take: --var is
+ui-drive's text substitution before the steps load; --init-script a
+WebKit.UserScript at document start through the view's UserContentManager;
+trusted clicks and keys need the input to come from outside the page, which
+WebKitGTK gives only to an automation session (WebKitWebDriver's actions):
+el.click() and a synthetic KeyboardEvent do not do what ui-drive's trusted
+events do (no focus move on Tab, no default action of Enter or Escape, no
+pointerdown before a click), so the same step files would not run unchanged.
 
 Exit status: 0 the run completed (see the printed report for probe PASS/FAIL;
 with --media, 2 when a media check failed; with --drive, 2 when an expect
@@ -390,6 +427,7 @@ def orchestrate(args) -> int:
         "settle_max_ms": args.wait * 1000,
         "media": args.media,
         "zoom": args.zoom,
+        "scheme": args.scheme,
         "timeout": args.timeout,
         # The realtime phase's session mock rides along (chat-voice WP9).
         "probe": ((Path(__file__).parent / "realtime-mock.js").read_text() + "\n"
@@ -739,6 +777,10 @@ def worker_main(spec_path: str, result_path: str) -> int:
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def on_activate(app):
+        # The page's prefers-color-scheme is the process's GTK setting: the app follows
+        # it while no theme is stored.
+        Gtk.Settings.get_default().set_property(
+            "gtk-application-prefer-dark-theme", spec.get("scheme", "dark") == "dark")
         win = Gtk.Window(application=app)
         win.set_decorated(False)
         win.set_default_size(max_w, max_h)
@@ -1036,45 +1078,85 @@ def worker_main(spec_path: str, result_path: str) -> int:
             add(make_snapshot("chat_media_popover"))
         drive = spec.get("drive")
 
-        def make_drive_eval(expr, name, expect):
-            # The result as a string either way: a value that is not one
-            # (an object, a number) is stringified in the page.
-            script = ("(() => { const v = (" + expr + "); return typeof v === 'string' ? v"
-                      " : JSON.stringify(v === undefined ? null : v); })()")
+        # A drive step, as ui-drive.py's Runtime.evaluate runs it (a script in the page's
+        # global scope whose promise is awaited), in the two ways WebKit has: a step that is
+        # one expression runs in call_async_javascript_function, which awaits a promise (an
+        # expression declares nothing, so nothing is lost by its function scope); any other
+        # step (a statement list) runs as a top-level script with evaluate_javascript, so its
+        # let, const and class reach the next steps, as in Chrome; a promise it ends on is not
+        # awaited (header). Which of the two is asked of the page's own parser first (the
+        # Function constructor only parses). cb(value_text, truthy, error): the value as
+        # text (a string as it is, anything else as JSON), and its JavaScript truthiness.
+        def run_step(expr, cb):
+            probe = ("(() => { try { new Function('return (' + " + json.dumps(expr) + " + '\\n)');"
+                     " return 'expression'; } catch (e) { return 'statements'; } })()")
 
+            def done(val, e):
+                if e is not None and "Unsupported result type" in e:
+                    # A node, a function, or a promise a statement list ended on: shown,
+                    # never judged (truthy None: no expect or until passes on it).
+                    cb("(not handed over by WebKit: a node, a function or a promise)", None, None)
+                    return
+                if e is not None:
+                    cb(None, False, e)
+                    return
+                if val is None or val.is_undefined() or val.is_null():
+                    text = "null"
+                elif val.is_string():
+                    text = val.to_string()
+                else:
+                    try:
+                        text = val.to_json(0) or "null"
+                    except Exception:  # noqa: BLE001 - a value JSON cannot hold
+                        text = val.to_string()
+                cb(text, bool(val is not None and val.to_boolean()), None)
+
+            def finish(finisher):
+                def inner(wv, gres, data):
+                    try:
+                        done(finisher(gres), None)
+                    except Exception as e:  # noqa: BLE001 - reported, not raised
+                        done(None, str(e))
+                return inner
+
+            def kind(v, e):
+                if v == "expression":
+                    body = "return await (0, eval)(" + json.dumps("(" + expr + "\n)") + ");"
+                    webview.call_async_javascript_function(
+                        body, -1, None, None, None, None,
+                        finish(webview.call_async_javascript_function_finish), None)
+                else:
+                    webview.evaluate_javascript(expr, -1, None, None, None,
+                                                finish(webview.evaluate_javascript_finish), None)
+
+            ev(probe, kind)
+
+        def make_drive_eval(expr, name, expect):
             def step(nxt):
-                def cb(v, e):
+                def cb(v, truthy, e):
                     entry = {"name": name, "ok": e is None,
                              "detail": {"value": v} if e is None else {"error": e}}
                     if expect:
-                        try:
-                            val = json.loads(v) if v is not None else None
-                        except (TypeError, ValueError):
-                            val = v
-                        entry["drive_pass"] = e is None and bool(val)
+                        entry["drive_pass"] = e is None and truthy is True
                     interactions.append(entry)
                     nxt()
 
-                ev(script, cb)
+                run_step(expr, cb)
 
             return step
 
         def make_drive_until(expr, name, timeout_s):
-            # ui-drive.py's `until`, without the promise: the page's own
-            # truthiness, re-read every 0.25 s. What a fixed wait cannot
-            # cover is the page's own clock: under Broadway WebKit draws an
-            # idle page seldom (an animation frame asked for has waited over
-            # a second), so work that lands on a frame lands late.
-            script = "(() => { try { return (" + expr + ") ? 'true' : 'false'; }" \
-                     " catch (e) { return 'threw: ' + e; } })()"
-
+            # ui-drive.py's `until`: the step's truthiness (a promise awaited, as run_step
+            # says), re-read every 0.25 s. What a fixed wait cannot cover is the page's own
+            # clock: under Broadway WebKit draws an idle page seldom (an animation frame asked
+            # for has waited over a second), so work that lands on a frame lands late.
             def step(nxt):
                 t0 = time.monotonic()
 
                 def poll():
-                    def cb(v, e):
+                    def cb(v, truthy, e):
                         waited = round(time.monotonic() - t0, 2)
-                        if e is None and v == "true":
+                        if e is None and truthy is True:
                             interactions.append({"name": name, "ok": True, "drive_pass": True,
                                                  "detail": {"waited_s": waited}})
                             nxt()
@@ -1085,7 +1167,7 @@ def worker_main(spec_path: str, result_path: str) -> int:
                         else:
                             wait_ms(250, poll)
 
-                    ev(script, cb)
+                    run_step(expr, cb)
 
                 poll()
 
@@ -1218,6 +1300,9 @@ def main() -> int:
                      help="run a scripted interaction instead of the route probes")
     ap.add_argument("--zoom", type=float, default=1.0,
                      help="the webview's zoom, as the app's interface scale (1.25: its default)")
+    ap.add_argument("--scheme", choices=["dark", "light"], default="dark",
+                     help="the system colour scheme the page sees (prefers-color-scheme), dark by "
+                          "default: the app follows it while no theme is stored")
     args = ap.parse_args()
 
     if args._worker:

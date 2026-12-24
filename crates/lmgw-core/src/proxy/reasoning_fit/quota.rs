@@ -18,7 +18,8 @@
 //!   sites serve it as they serve a candidate's re-pick
 //!   ([`crate::gate::Sent::Rerouted`]). Without one, the quota error stands
 //!   with a note naming where a fallback would be set. A connect that
-//!   failed ([`GatewayError::Unreachable`]) is handed on the same way,
+//!   failed or a redirect that was not followed
+//!   ([`GatewayError::Unreachable`]) is handed on the same way,
 //!   reason `unreachable`, with its own `502` row. A `2xx` clears the
 //!   remembered state.
 //!
@@ -26,20 +27,22 @@
 //! answer's first byte (the stream checks its status before it relays).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::config::{HopKey, Route};
 use crate::error::{GatewayError, UpstreamLimit};
-use crate::gate::chain::{self, Chain, Next, Walk};
+use crate::gate::chain::{Chain, Walk};
 use crate::gate::{FallbackReason, RouteCheck, Sent};
 use crate::ir::ChatRequest;
+use crate::proxy::hand_on::{
+    attempt_row, configured, interval, no_fallback, remembered_error, walk, Attempt, AttemptGuard,
+};
 use crate::runtime::registry::Origin;
 use crate::state::SharedState;
+use crate::telemetry::RequestClass;
 use crate::vram::LocalHold;
 
-use super::send::{record_refused, RowAs};
-
-mod left;
+use super::send::RowAs;
 
 /// What a chat send carries to hand a request on at the send: the site's
 /// route check, whose traffic it is, and the chain it was handed along so
@@ -113,24 +116,13 @@ impl HandOn {
     }
 }
 
-/// A sent attempt's row (§14.7), written once the hand-over is made.
-#[derive(Debug)]
-struct Attempt {
-    route: Route,
-    started: Instant,
-    stream: bool,
-}
-
-/// The hop a send on `route` is for: the fallback it is, or the name the
-/// request asked for — and its identity, when it has one that can carry a
-/// fallback.
+/// The hop a send on `route` is for ([`crate::proxy::hand_on::hop`]).
 fn hop<'a>(
     state: &SharedState,
     route: &'a Route,
     rows: &'a RowAs<'_>,
 ) -> (&'a str, Option<HopKey>) {
-    let name = route.fallback.as_deref().unwrap_or(rows.alias());
-    (name, state.snapshot().hop_key(name))
+    crate::proxy::hand_on::hop(state, route, rows.alias())
 }
 
 /// Whether a send on `route` may be handed on for an upstream reason: a
@@ -139,12 +131,6 @@ fn eligible(hold: Option<&LocalHold>, route: &Route, hand: Option<&Handover>) ->
     hold.is_none()
         && crate::vram::classify(route).is_none()
         && hand.is_some_and(|h| h.check.quota_falls_back())
-}
-
-/// The re-check interval: the upstream's `Retry-After`, else the setting.
-fn interval(state: &SharedState, retry_after: Option<Duration>) -> Duration {
-    retry_after
-        .unwrap_or_else(|| Duration::from_secs(state.snapshot().settings.quota_recheck_seconds))
 }
 
 /// **Before the send** (module doc): `Some` when the upstream is remembered
@@ -165,15 +151,7 @@ pub(super) async fn before(
     if !state.upstream_quota.skips(id, interval(state, None)) {
         return None;
     }
-    let e = state.upstream_quota.get(id)?;
-    let remembered = GatewayError::UpstreamLimited {
-        limit: UpstreamLimit::Quota,
-        code: e.code.map(Into::into),
-        error_type: Some("insufficient_quota".into()),
-        message: e.message,
-        hints: Default::default(),
-        note: None,
-    };
+    let remembered = remembered_error(state.upstream_quota.get(id)?);
     if let Some(d) = &hand.deferred {
         d.put(HandOn {
             name: name.to_string(),
@@ -204,65 +182,14 @@ pub(crate) async fn open_deferred(
     let to = configured(state, &h.key);
     let guard = h
         .attempt
-        .map(|a| left::AttemptGuard::arm(state, &rows, a, &h.error, h.reason, to));
+        .map(|a| AttemptGuard::arm(state, &rows, a, &h.error, h.reason, to));
     let handed = hand_on(state, hand, &h.name, h.key, h.reason, h.error.clone()).await;
-    let attempt = guard.map(left::AttemptGuard::disarm);
+    let attempt = guard.map(AttemptGuard::disarm);
     let (sent, to) = handed?;
     if let Some(a) = attempt {
         attempt_row(state, &rows, &a, &h.error, h.reason, to, false).await;
     }
     Ok(sent)
-}
-
-/// The fallback the hop `key` names: where its request is being handed.
-fn configured(state: &SharedState, key: &HopKey) -> String {
-    state
-        .snapshot()
-        .fallback_of(key)
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The attempt's own row (§14.7): lmgw's status for it, the provider's
-/// words and where it went. No usage, no cost: nothing was charged.
-/// `left`: its client left while the request was handed on
-/// (`left::AttemptGuard`).
-async fn attempt_row(
-    state: &SharedState,
-    rows: &RowAs<'_>,
-    a: &Attempt,
-    error: &GatewayError,
-    reason: FallbackReason,
-    to: Option<String>,
-    left: bool,
-) {
-    let shown = match rows.anthropic() {
-        true => error.anthropic_status(),
-        false => error.http_status(),
-    };
-    let to = to.unwrap_or_default();
-    record_refused(
-        state,
-        rows.again(),
-        &a.route,
-        a.started,
-        a.stream,
-        shown.as_u16(),
-        (
-            error.kind(),
-            format!(
-                "{}; handed to fallback '{to}' ({}){}",
-                error.log_text(),
-                reason.as_str(),
-                if left {
-                    "; the client left before it answered"
-                } else {
-                    ""
-                }
-            ),
-        ),
-    )
-    .await;
 }
 
 /// **After the send** (module doc): `sent` as it came, or the fallback's
@@ -388,6 +315,7 @@ async fn on_error(
         route: route.clone(),
         started,
         stream,
+        class: RequestClass::Chat,
     };
     if let Some(d) = &hand.deferred {
         d.put(HandOn {
@@ -400,29 +328,12 @@ async fn on_error(
         return Err(error);
     }
     let to = configured(state, &key);
-    let guard = left::AttemptGuard::arm(state, rows, attempt, &error, reason, to);
+    let guard = AttemptGuard::arm(state, rows, attempt, &error, reason, to);
     let handed = hand_on(state, hand, name, key, reason, error.clone()).await;
     let attempt = guard.disarm();
     let (sent, answered_by) = handed?;
     attempt_row(state, rows, &attempt, &error, reason, answered_by, false).await;
     Ok(sent)
-}
-
-/// The error a hop without a fallback answers for `reason`: a quota names
-/// where a fallback would be set (§14.8) — nothing about privacy, a model
-/// without one is how privacy is chosen; both name the chain.
-fn no_fallback(
-    error: GatewayError,
-    name: &str,
-    reason: FallbackReason,
-    tried: &str,
-) -> GatewayError {
-    match reason {
-        FallbackReason::Quota => {
-            error.with_clause(&format!("'{name}' has no fallback configured{tried}"))
-        }
-        _ => error.with_clause(tried),
-    }
 }
 
 /// Hand the request on from the hop `name` (`key`) for `reason`: the
@@ -436,27 +347,7 @@ async fn hand_on(
     reason: FallbackReason,
     error: GatewayError,
 ) -> Result<(Sent, Option<String>), GatewayError> {
-    let walk = Walk {
-        check: hand.check,
-        origin: hand.origin,
-    };
-    let next = state.snapshot().next_hop(&key);
-    let mut tried = hand.chain.clone();
-    tried.leave(name, key.clone());
-    let first = |c: &Chain| {
-        c.hops()
-            .get(hand.chain.hops().len())
-            .map(|(n, _)| n.clone())
-    };
-    match chain::fall_back(state, walk, hand.chain.clone(), (name, key), next, reason).await {
-        Next::Opened(o) => {
-            let to = first(o.headers.chain());
-            Ok((Sent::Rerouted(Ok(o)), to))
-        }
-        Next::Failed(f) => {
-            let to = first(f.headers.chain());
-            Ok((Sent::Rerouted(Err(f)), to))
-        }
-        Next::Ended(clause) => Err(error.with_clause(&format!("{clause}{}", tried.tried()))),
-    }
+    let w = Walk::new(hand.check, hand.origin);
+    let (next, to) = walk(state, w, &hand.chain, (name, key), reason, error).await?;
+    Ok((Sent::Rerouted(next), to))
 }

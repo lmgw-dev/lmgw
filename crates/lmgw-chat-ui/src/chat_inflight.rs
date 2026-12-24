@@ -210,6 +210,16 @@ fn fork(m: &Msg) -> Msg {
         task: now(m.task),
         created_at: now(m.created_at),
         gpu_setup: now(m.gpu_setup),
+        following: now(m.following),
+        resend_deletes: now(m.resend_deletes),
+        end: now(m.end),
+        error: now(m.error),
+        error_code: now(m.error_code),
+        error_facts: now(m.error_facts),
+        variants: now(m.variants),
+        think_start: now(m.think_start),
+        thought_ms: now(m.thought_ms),
+        superseded: now(m.superseded),
     }
 }
 

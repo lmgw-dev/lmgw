@@ -233,7 +233,7 @@ async fn without_measurement_a_guest_only_uses_what_is_loaded() {
     g.state.reload_snapshot().await.unwrap();
 
     let why = blocked(guest_start(&g, "p", "jobs").await);
-    assert!(why.contains("Arbitrate GPU memory"), "{why}");
+    assert!(why.contains("Check that models fit"), "{why}");
     assert!(g.runs().is_empty());
 
     let mine = owner_hold(&g, "p").await;

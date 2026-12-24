@@ -204,6 +204,16 @@ pub struct ImageCapabilities {
     /// request struct (`img_gen` → `{width, height, sample_params, …}`):
     /// what a request that sets nothing gets.
     pub defaults_by_mode: serde_json::Map<String, serde_json::Value>,
+    /// The optional inputs and abilities per mode, as the server names them
+    /// (`vid_gen` → `{init_image, end_image, control_frames, …}`, each a
+    /// boolean). Kept as the server's own map, not a struct: the video
+    /// inputs grew between builds (`ref_videos`, `ref_audios` and
+    /// `ref_video_audios` are in `9e2415c`'s and not in `c678dfe`'s), and a
+    /// name lmgw does not know yet must reach the Video lab all the same.
+    pub features_by_mode: serde_json::Map<String, serde_json::Value>,
+    /// The output formats per mode (`vid_gen` → `["webm", "webp", "avi"]`),
+    /// the first the server's default when a request names none.
+    pub output_formats_by_mode: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Bounds the server enforces on a request. Every field is optional because a
@@ -293,6 +303,35 @@ impl<'de> Deserialize<'de> for ImageAsset {
 }
 
 impl ImageCapabilities {
+    /// The output formats of `mode`, the server's default first; empty where
+    /// the build names none for it.
+    pub fn formats_of(&self, mode: &str) -> Vec<String> {
+        self.output_formats_by_mode
+            .get(mode)
+            .and_then(serde_json::Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|f| f.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The features of `mode` the pipeline says it has, by the server's own
+    /// names, in its order.
+    pub fn features_of(&self, mode: &str) -> Vec<String> {
+        self.features_by_mode
+            .get(mode)
+            .and_then(serde_json::Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, v)| v.as_bool() == Some(true))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Parse a `GET /sdcpp/v1/capabilities` body.
     pub fn parse(body: &str) -> Result<Self, String> {
         serde_json::from_str(body).map_err(|e| format!("unreadable capabilities body: {e}"))

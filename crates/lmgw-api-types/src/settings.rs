@@ -17,15 +17,15 @@ pub struct SettingsFull {
     /// Days an ended async document-conversion job and its stored results
     /// are kept; `0` keeps them (document-conversion design §7.3).
     pub documents_job_retention_days: i64,
-    /// The page-reading model (Settings › Documents › Model help, "Read
+    /// The page-reading model (Settings › Document conversion › Model help, "Read
     /// pages with a model"); empty: none chosen. Read only here: the
     /// `settings_set` op is its one writer.
     pub documents_page_reader: String,
-    /// The picture-description model (Settings › Documents › Model help,
+    /// The picture-description model (Settings › Document conversion › Model help,
     /// "Describe pictures with"); empty: none chosen. Read only here, like
     /// `documents_page_reader`.
     pub documents_picture_alias: String,
-    /// Settings › Documents' "Transcribe audio with": the alias audio and
+    /// Settings › Document conversion' "Transcribe audio with": the alias audio and
     /// video files are transcribed with in a conversion; empty: none chosen,
     /// so they are not transcribed (document-conversion design §4.4, WP7).
     pub documents_asr_alias: String,
@@ -86,6 +86,10 @@ pub struct SettingsFull {
     pub chat_voice_audio_input: String,
     /// Tokens of knowledge-base excerpts one Chat turn may carry (> 0).
     pub chat_kb_budget_tokens: u32,
+    /// Titles from cloud models: a conversation answered by a cloud model
+    /// gets a title from it after its first reply too. Off (the default):
+    /// only a conversation on a local model gets a title from its model.
+    pub chat_titles_from_cloud: bool,
     /// The image and audio tools' default models (`GET
     /// /chat/api/media/defaults` lists the choices and says which no longer
     /// resolve); an absent field is no default. A folder and a thread can

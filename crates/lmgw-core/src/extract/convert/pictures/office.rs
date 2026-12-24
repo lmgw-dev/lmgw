@@ -130,8 +130,8 @@ pub fn collect(
 /// Whether a workbook's archive holds media.
 fn has_drawings(archive: &[u8]) -> bool {
     zip::ZipArchive::new(Cursor::new(archive)).is_ok_and(|z| {
-        z.file_names()
-            .any(|n| n.starts_with("xl/media/") || n.starts_with("Pictures/"))
+        z.file_names_raw()
+            .any(|n| n.starts_with(b"xl/media/") || n.starts_with(b"Pictures/"))
     })
 }
 

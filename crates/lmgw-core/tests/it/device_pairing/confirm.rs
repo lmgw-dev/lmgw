@@ -120,7 +120,8 @@ async fn an_enrolled_device_is_served_from_its_confirmation_on() {
     let (s, v) = w.op("device_confirm", json!({ "id": id })).await;
     assert_eq!(s, 400, "{v}");
     assert!(
-        v["message"].as_str().unwrap().contains("confirm_code"),
+        v["field"] == "confirm_code"
+            && v["message"].as_str().unwrap().contains("confirmation code"),
         "{v}"
     );
     let (s, v) = w

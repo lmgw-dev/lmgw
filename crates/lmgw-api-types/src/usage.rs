@@ -204,8 +204,10 @@ pub struct UsageLocalResponse {
 pub struct KeysChanged {
     /// The `api_keys.id` it is about.
     pub key_id: i64,
-    /// `link` (a device's connection opened or closed), `disabled`,
-    /// `rotated` or `deleted`; a device's pairing (device link design §9.3):
+    /// `link` (a device's connection opened or closed), `created`,
+    /// `changed` (a name, scope, budget or note saved, or the key switched
+    /// back on), `disabled`, `rotated` or `deleted`; a device's pairing
+    /// (device link design §9.3):
     /// `token` (a pairing token minted or ended), `enrolled` (a device sent
     /// its key: the row's code and peer address are in its `pairing`),
     /// `confirmed`, `contested` (a used token came back with another key);
@@ -514,6 +516,27 @@ pub struct PricesResponse {
     /// its tokens, busiest first: unpriced, since lmgw has no price unit for
     /// those fees yet.
     pub unpriced_hosted_tools: Vec<UnpricedHostedTool>,
+}
+
+/// `GET /api/usage/prices?count=1` — the two counts the Usage tabs show,
+/// without the list: the price rows, and the models seen in traffic that no
+/// price covers (the full answer's `prices` and `unpriced_models`, counted).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PricesCount {
+    pub count: u64,
+    pub unpriced: u64,
+}
+
+/// `GET /api/usage/prices`'s two forms: the counts with `count=1`, the
+/// whole list otherwise.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PricesAnswer {
+    Count(PricesCount),
+    List(PricesResponse),
 }
 
 /// `GET /api/usage/errors` — refusals and errors by kind.

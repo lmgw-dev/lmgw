@@ -1,5 +1,5 @@
 //! Document conversion (document-conversion design): the capability table,
-//! the detection of the optional tools, and what Settings › Documents reads.
+//! the detection of the optional tools, and what Settings › Document conversion reads.
 //! A dispatcher only; each concern is a child module.
 //!
 //! - [`caps`]: the one table of handlers, formats and tools, and

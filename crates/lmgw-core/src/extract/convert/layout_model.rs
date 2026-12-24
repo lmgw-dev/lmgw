@@ -6,7 +6,7 @@
 //! of from poppler's geometry alone ([`super::pdf_layout`]'s `regions`).
 //!
 //! **Off until present and chosen.** The model file is not shipped and
-//! nothing downloads it by itself ([`files`]): Settings › Documents shows
+//! nothing downloads it by itself ([`files`]): Settings › Document conversion shows
 //! it as found or missing ([`status`]) and "Use the layout model"
 //! (`documents.onnx_layout`) is off by default. [`configure`] takes both
 //! from every published settings snapshot, so the page and a conversion
@@ -79,7 +79,7 @@ pub use stage::{stage, MODEL_DEADLINE_SHARE, RENDER_BATCH_BYTES, RENDER_BATCH_PA
 /// The tool name the warnings carry.
 pub const TOOL: &str = "layout_model";
 
-/// What Settings › Documents chose, as the published settings have it.
+/// What Settings › Document conversion chose, as the published settings have it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Choice {
     /// "Use the layout model" (`documents.onnx_layout`).
@@ -249,7 +249,7 @@ pub fn notes(regions: &Regions, used: &Used, picked: &[u32]) -> Vec<ConvertWarni
         out.push(warn(
             WarningCode::ToolMissing,
             format!(
-                "the layout model is switched on under Settings → Documents but could not be \
+                "the layout model is switched on under Settings → Document conversion but could not be \
                  used: {why}; the pages it did not read were {BUILT_IN}"
             ),
             Vec::new(),

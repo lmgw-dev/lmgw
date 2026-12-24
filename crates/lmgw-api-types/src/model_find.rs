@@ -587,7 +587,8 @@ pub struct ModelCard {
     pub downloads: u64,
     pub kind: CardKind,
     /// The upload the file is from; empty when the walk passed the model
-    /// over without reading its uploads (`NothingFits`).
+    /// over without reading its uploads (`NothingFits` with no header read,
+    /// as on a metered connection).
     pub upload: String,
     /// The file (a split file's first part); empty when none was read.
     pub file: String,
@@ -613,12 +614,20 @@ pub struct ModelCard {
     pub download: DownloadEstimate,
     /// Free bytes where the files land (D125).
     pub disk_free_bytes: Option<u64>,
-    /// The file's fit by size (D123): beside what runs now when that pick
-    /// exists, else on the whole card (D120); `fit.measure` says which.
+    /// The file's fit: by size when the file fits by its size (D123), by
+    /// the upload's headers when size alone said no file of it fits and the
+    /// walk read them (D17); beside what runs now when that pick exists,
+    /// else on the whole card (D120); `fit.measure` says which.
     pub fit: FileFit,
+    /// The file whose header `fit` was estimated from (§3.3), when the walk
+    /// read the headers and the card's file is one the file list estimated
+    /// (an address's file, D77): its "fits" is true, but its figures are a
+    /// bound until its own header is read. `None` otherwise.
+    pub estimated_from: Option<String>,
     /// The whole card's pick, when it differs from `file` (D120).
     pub whole_card: Option<CardFile>,
-    /// "Why this file" (§3.2): the upload, the rule, the width by size.
+    /// "Why this file" (§3.2): the upload, the rule, the width by size or
+    /// the headers' pick and what was read.
     pub why: String,
     /// None for a private repo (D124) and for a card without a file.
     pub share: Option<ShareLink>,

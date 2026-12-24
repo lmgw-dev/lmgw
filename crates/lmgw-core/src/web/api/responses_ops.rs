@@ -12,11 +12,14 @@ pub(super) async fn response_chain_delete(
     st: &SharedState,
     args: &Args,
 ) -> Result<dto::MessageAck, String> {
-    let chain_id = super::arg_str(args, "chain_id").ok_or("pass chain_id")?;
+    let chain_id = super::arg_str(args, "chain_id").ok_or("Pass chain_id")?;
     let n = crate::store::delete_response_chain(&st.db, chain_id)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(dto::MessageAck::new(format!("deleted {n} response(s)")))
+    Ok(dto::MessageAck::new(format!(
+        "Deleted {}",
+        crate::ops::counted(n as usize, "stored response", "stored responses")
+    )))
 }
 
 /// `responses_gc { scope }`: `all` clears the store; anything else applies the
@@ -34,7 +37,8 @@ pub(super) async fn responses_gc(st: &SharedState, args: &Args) -> Result<dto::M
                 .unwrap_or(0);
         }
         return Ok(dto::MessageAck::new(format!(
-            "cleared {n} stored response(s)"
+            "Cleared {}",
+            crate::ops::counted(n as usize, "stored response", "stored responses")
         )));
     }
     let s = st.snapshot().settings.clone();
@@ -42,7 +46,10 @@ pub(super) async fn responses_gc(st: &SharedState, args: &Args) -> Result<dto::M
         .await
         .map_err(|e| e.to_string())?
     {
-        0 => Ok(dto::MessageAck::new("nothing to evict")),
-        n => Ok(dto::MessageAck::new(format!("evicted {n} response(s)"))),
+        0 => Ok(dto::MessageAck::new("Nothing to evict")),
+        n => Ok(dto::MessageAck::new(format!(
+            "Evicted {}",
+            crate::ops::counted(n as usize, "stored response", "stored responses")
+        ))),
     }
 }

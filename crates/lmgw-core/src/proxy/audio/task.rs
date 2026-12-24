@@ -7,6 +7,7 @@
 //! route relays everything else as it came, inline tags included. Any other
 //! row and any other route gets the body untouched.
 
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -18,10 +19,10 @@ use crate::audio::shape::{fit_text, ShapeReport};
 use crate::audio::voices::{row_of_route, row_profile};
 use crate::config::{AudioModel, Route};
 use crate::error::GatewayError;
-use crate::gate::GateHeaders;
+use crate::gate::{GateHeaders, Opened};
+use crate::proxy::hand_on::{along, Ask};
 use crate::proxy::synthesize::CharsSeen;
 use crate::proxy::Failed;
-use crate::runtime::registry::Origin;
 use crate::state::SharedState;
 
 /// What [`task_call`] produced: its outcome, and what shaping changed.
@@ -31,13 +32,13 @@ pub(super) struct Tasked {
 }
 
 /// Resolve → shape-check → admit → shape → send, for a task body, as
-/// `origin`'s traffic (per-request background design §3).
+/// `ask`'s traffic (per-request background design §3) — the shaping and the
+/// send again on each fallback the send hands the request to ([`along`]).
 pub(super) async fn task_call(
     state: &SharedState,
+    ask: &Ask<'_>,
     endpoint: &str,
     body: &Value,
-    started: Instant,
-    origin: Origin,
 ) -> Tasked {
     let refused = |failed: Failed, report: ShapeReport| Tasked {
         result: Err(failed),
@@ -47,11 +48,10 @@ pub(super) async fn task_call(
         let e = GatewayError::BadRequest("missing 'model'".into());
         return refused((None, GateHeaders::default(), e), ShapeReport::default());
     };
-    let routed =
-        match crate::gate::resolve(state, alias, crate::gate::RouteCheck::Audio, origin).await {
-            Ok(r) => r,
-            Err(f) => return refused((f.route, f.headers, f.error), ShapeReport::default()),
-        };
+    let routed = match crate::gate::resolve(state, alias, ask.check, ask.origin).await {
+        Ok(r) => r,
+        Err(f) => return refused((f.route, f.headers, f.error), ShapeReport::default()),
+    };
     // A text the resolved row would be sent nothing of is refused before
     // anything starts for it.
     let resolved = profile_on(state, routed.resolved()).await;
@@ -65,40 +65,80 @@ pub(super) async fn task_call(
             return refused((at, routed.headers().clone(), e), report);
         }
     }
-    let crate::gate::Opened {
-        route,
-        hold,
-        headers,
-    } = match routed.admit(state).await {
+    let opened = match routed.admit(state).await {
         Ok(o) => o,
         Err(f) => return refused((f.route, f.headers, f.error), ShapeReport::default()),
     };
-    let mut out = body.clone();
-    out["model"] = Value::String(route.upstream_model.clone());
-    // The row that answers: read again only when it is another one.
-    let snap = state.snapshot();
-    let same = |(row, _): &(AudioModel, std::sync::Arc<SpeechProfile>)| {
-        row_of_route(&snap, &route).is_some_and(|r| r.model_id == row.model_id)
+    let report = Mutex::new(ShapeReport::default());
+    let once = Once {
+        state,
+        endpoint,
+        body,
+        alias,
+        resolved: resolved.as_ref(),
+        started: ask.started,
+        report: &report,
     };
-    let answering = match resolved.filter(same) {
-        Some(r) => Some(r),
-        None => profile_on(state, &route).await,
-    };
-    let report = answering
-        .as_ref()
-        .map(|(_, p)| shape_task(p, &mut out))
-        .unwrap_or_default();
-    let name = headers.fallback().unwrap_or(alias).to_string();
-    note_chars(&report, &name);
-    let vocab = answering
-        .as_ref()
-        .and_then(|(_, p)| p.char_vocab.as_deref());
-    if let Err(e) = refuse_unsayable(task_text(&out), &report, &name, vocab) {
-        return refused((Some(Box::new(route)), headers, e), report);
-    }
+    let result = along(state, ask, opened, |o| once.send(o)).await;
     Tasked {
-        result: send_json(state, endpoint, (route, hold, headers), &out, started).await,
-        report,
+        result,
+        report: report.into_inner().unwrap_or_else(|e| e.into_inner()),
+    }
+}
+
+/// One route's shaping and send of [`task_call`], and what the last one
+/// changed.
+#[derive(Clone, Copy)]
+struct Once<'a> {
+    state: &'a SharedState,
+    endpoint: &'a str,
+    body: &'a Value,
+    alias: &'a str,
+    resolved: Option<&'a (AudioModel, std::sync::Arc<SpeechProfile>)>,
+    started: Instant,
+    report: &'a Mutex<ShapeReport>,
+}
+
+impl Once<'_> {
+    async fn send(self, opened: Opened) -> Result<MediaOutcome, Failed> {
+        let Opened {
+            route,
+            hold,
+            headers,
+        } = opened;
+        let state = self.state;
+        let mut out = self.body.clone();
+        out["model"] = Value::String(route.upstream_model.clone());
+        // The row that answers: read again only when it is another one.
+        let snap = state.snapshot();
+        let same = |(row, _): &&(AudioModel, std::sync::Arc<SpeechProfile>)| {
+            row_of_route(&snap, &route).is_some_and(|r| r.model_id == row.model_id)
+        };
+        let answering = match self.resolved.filter(same) {
+            Some(r) => Some(r.clone()),
+            None => profile_on(state, &route).await,
+        };
+        let report = answering
+            .as_ref()
+            .map(|(_, p)| shape_task(p, &mut out))
+            .unwrap_or_default();
+        let name = headers.fallback().unwrap_or(self.alias).to_string();
+        note_chars(&report, &name);
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = report.clone();
+        let vocab = answering
+            .as_ref()
+            .and_then(|(_, p)| p.char_vocab.as_deref());
+        if let Err(e) = refuse_unsayable(task_text(&out), &report, &name, vocab) {
+            return Err((Some(Box::new(route)), headers, e));
+        }
+        send_json(
+            state,
+            self.endpoint,
+            (route, hold, headers),
+            &out,
+            self.started,
+        )
+        .await
     }
 }
 

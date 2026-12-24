@@ -45,8 +45,8 @@ use crate::ops_state::{class_key, use_ops};
 use crate::scope::Scope;
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SaveKey, SplitConf, SplitState};
 use crate::widgets::{
-    use_dirty_guard, use_toasts, Explain, FormState, ImageClass, ImagePicker, Kind, MachineCheck,
-    ModelPicker, SaveToast, Select,
+    use_dirty_guard, use_toasts, Explain, FormState, ImageClass, ImagePicker, Kind, LoadError,
+    MachineCheck, ModelPicker, SaveToast, Select,
 };
 
 /// The machine check card's anchor: `/settings/gpu#machine` (machine-check
@@ -83,6 +83,8 @@ mod webrtc;
 mod controls;
 mod draft;
 mod explain;
+/// The fields to fix: their order and going to one.
+mod fix;
 mod forge;
 mod headroom;
 /// The category pane.
@@ -96,6 +98,7 @@ use controls::*;
 pub(super) use draft::href;
 use draft::*;
 use explain::*;
+use fix::*;
 use forge::*;
 use prow::SetField as Field;
 use render::*;
@@ -156,6 +159,16 @@ struct Page {
     machine_scroll: RwSignal<bool>,
     /// The router's move to a path (and whether it replaces the entry).
     go: Callback<(String, bool)>,
+    /// Fields drawn beside the draft whose text is no value yet (a card's
+    /// GiB box): their keys (`vram.keep_free.<card id>`). Save waits for
+    /// them like for any field to fix.
+    outside_invalid: RwSignal<BTreeSet<String>>,
+    /// Counts each time the draft goes back to what is stored (Discard, a
+    /// read of the settings): such fields show the stored value again.
+    reverted: RwSignal<u64>,
+    /// The request key the last refused save named (the refusal's
+    /// `field`): the save pill's message leads to its setting.
+    refused: RwSignal<Option<String>>,
 }
 
 impl Page {
@@ -215,6 +228,10 @@ pub fn Settings() -> impl IntoView {
     let load_err = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let save_err = RwSignal::new(None::<String>);
+    // The request key a refused save named (the refusal's `field`).
+    let save_err_field = RwSignal::new(None::<String>);
+    let outside_invalid = RwSignal::new(BTreeSet::<String>::new());
+    let reverted = RwSignal::new(0u64);
 
     // What the server holds becomes the baseline every field is compared to.
     let take = move |v: Value| {
@@ -230,6 +247,7 @@ pub fn Settings() -> impl IntoView {
         data.set(Some(v));
         load_err.set(None);
         under.set(BTreeSet::new());
+        reverted.update(|n| *n += 1);
     };
     let scope = Scope::new();
     let load = move || {
@@ -302,6 +320,9 @@ pub fn Settings() -> impl IntoView {
                 },
             )
         }),
+        outside_invalid,
+        reverted,
+        refused: save_err_field,
     };
     chat_media::provide(page.data);
     documents::provide();
@@ -309,8 +330,30 @@ pub fn Settings() -> impl IntoView {
     // Numbers that parse but are out of range, and what the server would
     // refuse across fields — of the fields this save judges only, per key.
     let range_errs = Memo::new(move |_| judged.with(|j| blocking(form, j)));
-    let invalid = Signal::derive(move || form.invalid_count() + range_errs.with(|r| r.len()));
+    let invalid = Signal::derive(move || {
+        form.invalid_count() + range_errs.with(|r| r.len()) + outside_invalid.with(|o| o.len())
+    });
     let dirty_count = Signal::derive(move || form.dirty_count());
+    // The keys of the fields to fix, in page order: a value that does not
+    // parse or a refusal's word on it (the form's messages), a range or
+    // cross-field problem, a box beside the draft.
+    let to_fix = Memo::new(move |_| {
+        let mut keys: Vec<String> = form.errors.with(|e| e.keys().cloned().collect());
+        range_errs.with(|r| keys.extend(r.keys().map(|k| k.to_string())));
+        outside_invalid.with(|o| keys.extend(o.iter().cloned()));
+        fix_order(keys)
+    });
+    let fix_by_cat = Memo::new(move |_| {
+        let mut n: BTreeMap<&'static str, usize> = BTreeMap::new();
+        to_fix.with(|keys| {
+            for k in keys {
+                if let Some(d) = def_of_fix(k) {
+                    *n.entry(d.cat).or_default() += 1;
+                }
+            }
+        });
+        n
+    });
     let dirty_by_cat = Memo::new(move |_| {
         let mut n: BTreeMap<&'static str, usize> = BTreeMap::new();
         for k in form.dirty_keys() {
@@ -332,7 +375,34 @@ pub fn Settings() -> impl IntoView {
         n
     });
     use_dirty_guard().watch("Settings", Signal::derive(move || dirty_count.get() > 0));
+    // The save pill's message names a setting a search hides in a category
+    // the search shows: the press ends the search and lands on it (a hidden
+    // category is opened through its own opener, see `render`). After the
+    // pill's own handler, which finds the row hidden.
+    let pill_press = window_event_listener(leptos::ev::click, move |ev| {
+        let on_link = ev
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            .and_then(|t| t.closest(".settings-split .save-link").ok().flatten())
+            .is_some();
+        if on_link {
+            if let Some(d) = refused_hidden_by_search(page) {
+                go_to_refused(page, d);
+            }
+        }
+    });
+    on_cleanup(move || pill_press.remove());
+    // "N fields to fix": the first in the categories' order, its category
+    // opened and the field focused (one draft: nothing is lost).
+    let on_fix = Callback::new(move |()| {
+        if let Some(d) = to_fix.with_untracked(|k| k.first().and_then(|k| def_of_fix(k))) {
+            go_to_field(page, d);
+        }
+    });
 
+    // The key the last refusal's message was put on: a newer refusal takes
+    // it away before it says its own (one refusal is about one save).
+    let refused_mark = StoredValue::new(None::<(String, String)>);
     let save = Callback::new(move |()| {
         if saving.get_untracked() || invalid.get_untracked() > 0 || dirty_count.get_untracked() == 0
         {
@@ -350,7 +420,8 @@ pub fn Settings() -> impl IntoView {
             match res {
                 Ok(v) => {
                     save_err.set(None);
-                    toasts.ok(v.message);
+                    save_err_field.set(None);
+                    toasts.ok_for("Saving the settings", v.message);
                     // Read back what was stored: the server trims and
                     // normalises (a prefix loses its slashes), and the
                     // secrets' "stored" flags move. Not for a page that was
@@ -382,18 +453,39 @@ pub fn Settings() -> impl IntoView {
                                 }
                             }
                             form.saved(&sent, now);
-                            toasts.err(format!("saved, but not read back: {e}"));
+                            toasts.warn_for(
+                                "Saving the settings",
+                                format!("Saved, but not read back: {e}"),
+                            );
                         }
                     }
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    // A refusal refuses the whole patch. When one field was
-                    // changed, the message is about that field: say it there
-                    // too.
-                    if let [only] = dirty.as_slice() {
-                        form.set_error(only, msg.clone());
+                    // A refusal refuses the whole patch. The field it names,
+                    // else the one field that was changed, is the one it is
+                    // about: say it there too. The pill's message leads to it.
+                    let named = e
+                        .field()
+                        .filter(|f| cat_of_key(f).is_some())
+                        .map(str::to_string);
+                    if let Some((k, said)) = refused_mark.get_value() {
+                        if form.error(&k).as_deref() == Some(said.as_str()) {
+                            form.errors.update(|e| {
+                                e.remove(&k);
+                            });
+                        }
                     }
+                    let marked = match (&named, dirty.as_slice()) {
+                        (Some(f), _) => Some(f.clone()),
+                        (None, [only]) => Some(only.clone()),
+                        _ => None,
+                    };
+                    if let Some(k) = &marked {
+                        form.set_error(k, msg.clone());
+                    }
+                    refused_mark.set_value(marked.map(|k| (k, msg.clone())));
+                    save_err_field.set(e.field().map(str::to_string));
                     save_err.set(Some(msg));
                 }
             }
@@ -403,7 +495,9 @@ pub fn Settings() -> impl IntoView {
     let discard = Callback::new(move |()| {
         form.discard();
         save_err.set(None);
+        save_err_field.set(None);
         under.set(BTreeSet::new());
+        reverted.update(|n| *n += 1);
     });
 
     // `/settings/<cat>#f-<key>`: scroll the field into view and flash it,
@@ -524,6 +618,7 @@ pub fn Settings() -> impl IntoView {
                 narrow=narrow
                 refs=refs
                 dirty_by_cat=dirty_by_cat
+                fix_by_cat=fix_by_cat
                 matches_by_cat=matches_by_cat
                 sub=sub
                 open_cat=open_cat
@@ -536,6 +631,8 @@ pub fn Settings() -> impl IntoView {
                     invalid=invalid
                     saving=saving
                     error=save_err
+                    error_field=save_err_field
+                    on_fix=on_fix
                     on_save=save
                     on_discard=discard
                 />
@@ -562,12 +659,12 @@ pub fn Settings() -> impl IntoView {
                         .get()
                         .map(|e| {
                             view! {
-                                <div class="notice err row set-load-err">
-                                    "Loading the settings failed: " {e}
-                                    <button class="btn sm" on:click=move |_| load()>
-                                        "Retry"
-                                    </button>
-                                </div>
+                                <LoadError
+                                    what="the settings"
+                                    error=Signal::stored(Some(e))
+                                    retry=Callback::new(move |()| load())
+                                    class="set-load-err"
+                                />
                             }
                         })
                 }}
@@ -575,7 +672,11 @@ pub fn Settings() -> impl IntoView {
                     {CATS.iter().map(|c| cat_view(c, page)).collect_view()}
                 </Show>
                 <Show when=move || data.with(Option::is_none) && load_err.with(Option::is_none)>
-                    <div class="mdetail-empty">"Loading…"</div>
+                    <crate::widgets::Loading
+                        what="the settings"
+                        retry=Callback::new(move |()| load())
+                        center=true
+                    />
                 </Show>
             </div>
             <SaveToast
@@ -583,6 +684,8 @@ pub fn Settings() -> impl IntoView {
                 invalid=invalid
                 saving=saving
                 error=save_err
+                error_field=save_err_field
+                on_fix=on_fix
                 on_save=save
                 on_discard=discard
             />

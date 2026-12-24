@@ -3,6 +3,7 @@
 //! the drawer itself.
 
 use super::*;
+use lmgw_ui_kit::widgets::SaveToast;
 
 /// The open thread's settings as they are being edited. Held by the page,
 /// not by the panel that shows them: the panel unmounts whenever it folds —
@@ -74,6 +75,22 @@ impl SettingsDraft {
             sampling: self.sampling.text(),
             profile: self.profile.get(),
         }
+    }
+
+    /// How many of the form's settings differ from the thread as stored
+    /// (tracked): each box and choice one, the tool servers, the knowledge,
+    /// the voice and the media tools' models one section each.
+    pub(crate) fn changed_count(&self, t: &ChatThread) -> usize {
+        self.text().changed_count(&SettingsText::of(t))
+            + [
+                self.picked.with(|p| *p != t.mcp_tools),
+                self.kb.differs_from(t),
+                self.voice.differs_from(&t.voice),
+                self.media.differs_from(&t.media_defaults),
+            ]
+            .into_iter()
+            .filter(|d| *d)
+            .count()
     }
 
     /// Does the form differ from the thread as stored? (tracked)
@@ -163,14 +180,24 @@ impl SettingsText {
     /// Numbers by value — `0.70` saved is `0.7` stored, and `0512` is `512` —
     /// or the marker would stay on after a save that took them.
     pub(crate) fn differs(&self, b: &Self) -> bool {
-        self.sys != b.sys
-            || !same_number::<f64>(&self.temp, &b.temp)
-            || !same_number::<i64>(&self.max_tok, &b.max_tok)
-            || !same_number::<i64>(&self.budget, &b.budget)
-            || self.think.trim() != b.think.trim()
-            || self.effort.trim() != b.effort.trim()
-            || self.sampling.differs(&b.sampling)
-            || self.profile != b.profile
+        self.changed_count(b) > 0
+    }
+
+    /// How many boxes differ, compared as [`Self::differs`] does.
+    pub(crate) fn changed_count(&self, b: &Self) -> usize {
+        [
+            self.sys != b.sys,
+            !same_number::<f64>(&self.temp, &b.temp),
+            !same_number::<i64>(&self.max_tok, &b.max_tok),
+            !same_number::<i64>(&self.budget, &b.budget),
+            self.think.trim() != b.think.trim(),
+            self.effort.trim() != b.effort.trim(),
+            self.profile != b.profile,
+        ]
+        .into_iter()
+        .filter(|d| *d)
+        .count()
+            + self.sampling.changed_count(&b.sampling)
     }
 }
 
@@ -187,19 +214,63 @@ pub(crate) fn same_number<T: std::str::FromStr + PartialEq>(a: &str, b: &str) ->
 /// gateway's own configuration, and no paired device reaches it.
 const SELF_ADMIN_LABEL: &str = "lmgw";
 
+/// [`field_above_pill`] once the change has reached the page (the pill it
+/// brings is shown then; reading its place lays it out).
+fn above_pill_soon(dock: NodeRef<leptos::html::Div>) {
+    set_timeout(move || field_above_pill(dock), std::time::Duration::ZERO);
+}
+
+/// The setting the focus is in, scrolled up within the dock until the save
+/// pill, when it shows, stands under it, not over it.
+fn field_above_pill(dock: NodeRef<leptos::html::Div>) {
+    let Some(d) = dock.try_get_untracked().flatten() else {
+        return;
+    };
+    let Some(a) = document().active_element().filter(|a| {
+        AsRef::<web_sys::Node>::as_ref(&d).contains(Some(AsRef::<web_sys::Node>::as_ref(a)))
+    }) else {
+        return;
+    };
+    let Some(pill) = d
+        .query_selector(":scope > .save-toast.show")
+        .ok()
+        .flatten()
+        .and_then(|p| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(p).ok())
+    else {
+        return;
+    };
+    // Where it comes to rest: it slides in (a transform), which its offset
+    // does not count.
+    let Some(top) = pill
+        .offset_parent()
+        .map(|p| p.get_bounding_client_rect().top() + f64::from(pill.offset_top()))
+    else {
+        return;
+    };
+    // The whole setting: its box and the "changed · Reset" under it.
+    let field = a.closest(".field").ok().flatten().unwrap_or(a);
+    let over = field.get_bounding_client_rect().bottom() - top + 8.0;
+    if over <= 0.0 {
+        return;
+    }
+    if let Some(scroller) = d.closest(".dock-body").ok().flatten() {
+        scroller.set_scroll_top(scroller.scroll_top() + over.ceil() as i32);
+    }
+}
+
 #[component]
 pub(crate) fn ThreadSettings(
     thread: RwSignal<Option<ChatThread>>,
     /// The page's: this panel comes and goes, the draft stays.
     draft: SettingsDraft,
     unsaved: Memo<bool>,
-    on_save: impl Fn(Value) + Copy + Send + Sync + 'static,
+    /// Saves the patch; the answer comes back through its callback.
+    on_save: Callback<(Value, Callback<Result<(), lmgw_ui_kit::http::Error>>)>,
     is_admin: bool,
     /// The ongoing folder this thread is the current thread of, by name.
     #[prop(into)]
     current_of: Signal<Option<String>>,
 ) -> impl IntoView {
-    let toasts = use_toasts();
     // Attaching the self-admin toolset to an ongoing conversation's current
     // thread takes it out of every paired device's reach, and the
     // conversation moves on for every client (client-apps design L3, review
@@ -220,16 +291,83 @@ pub(crate) fn ThreadSettings(
     // Why the overrides as typed cannot be saved; shown under them and
     // blocking Save, as the server would refuse them too.
     let errors = DraftErrors::of(draft);
-    let save = move |_| {
+    let changed =
+        Memo::new(move |_| thread.with(|t| t.as_ref().map_or(0, |t| draft.changed_count(t))));
+    // The save pill's state: a save on its way, and a refusal with the
+    // request key it names.
+    let saving = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let error_field = RwSignal::new(None::<String>);
+    let save = Callback::new(move |()| {
+        if saving.get_untracked() {
+            return;
+        }
+        error.set(None);
+        error_field.set(None);
         // The page applies it to the thread, and says so, once the server
         // has taken it.
         match draft_patch(&draft) {
-            Ok(body) => on_save(body),
-            Err(e) => toasts.err(e),
+            Ok(body) => {
+                saving.set(true);
+                on_save.run((
+                    body,
+                    Callback::new(move |r: Result<(), lmgw_ui_kit::http::Error>| {
+                        saving.try_set(false);
+                        if let Err(e) = r {
+                            error_field.try_set(e.field().map(str::to_string));
+                            error.try_set(Some(e.to_string()));
+                        }
+                    }),
+                ))
+            }
+            Err(e) => error.set(Some(e)),
         }
-    };
+    });
+    let discard = Callback::new(move |()| {
+        if let Some(t) = thread.get_untracked() {
+            draft.seed(&t);
+        }
+        error.set(None);
+        error_field.set(None);
+    });
+    // Ctrl+S saves the dock while it has something it can save.
+    let dock: NodeRef<leptos::html::Div> = NodeRef::new();
+    crate::chat_settings::save_key::install(
+        dock,
+        Signal::derive(move || unsaved.get() && !errors.any() && !saving.get()),
+        save,
+    );
+    // The pill goes after a Save or a Discard with the focus that was on it:
+    // the dock takes the focus, so the keyboard (Ctrl+S, Tab) stays in the
+    // settings.
+    Effect::new(move |was: Option<usize>| {
+        let n = changed.get();
+        match was {
+            Some(w) if w > 0 && n == 0 => request_animation_frame(move || {
+                request_animation_frame(move || {
+                    if !lmgw_ui_kit::widgets::focus_lost() {
+                        return;
+                    }
+                    if let Some(d) = dock.try_get_untracked().flatten() {
+                        lmgw_ui_kit::widgets::focus_el(&d);
+                    }
+                })
+            }),
+            _ => {}
+        }
+        n
+    });
     view! {
-        <div class="chat-settings density-dense">
+        // While the pill shows, the field typed in or focused is scrolled
+        // above it (the dock's scroll padding does the same for a focus
+        // where the engine honours it, chat.css).
+        <div
+            class="chat-settings density-dense"
+            node_ref=dock
+            tabindex="-1"
+            on:input=move |_| above_pill_soon(dock)
+            on:focusin=move |_| above_pill_soon(dock)
+        >
             <SettingsFields
                 draft=draft
                 errors=errors
@@ -260,39 +398,25 @@ pub(crate) fn ThreadSettings(
                         view! {
                             <div class="notice warn">
                                 {format!(
-                                    "This is the current thread of the ongoing conversation \
+                                    "This is the current conversation of the ongoing chat \
                                      '{folder}'. With the self-admin tools attached, paired \
-                                     devices can no longer reach it: the conversation \
-                                     continues in a new thread for every client the next \
-                                     time one of them asks for it."
+                                     devices can no longer reach it: the chat continues in a \
+                                     new conversation for every client the next time one of \
+                                     them asks for it."
                                 )}
                             </div>
                         }
                     })
             }}
-            <div class="chat-settings-save">
-                <Show when=move || unsaved.get()>
-                    <span class="count attn">"unsaved"</span>
-                    <button
-                        class="link-btn"
-                        title="Put this thread's saved settings back"
-                        on:click=move |_| {
-                            if let Some(t) = thread.get_untracked() {
-                                draft.seed(&t);
-                            }
-                        }
-                    >
-                        "Discard"
-                    </button>
-                </Show>
-                <button
-                    class="btn primary"
-                    disabled=move || errors.any()
-                    on:click=save
-                >
-                    "Save"
-                </button>
-            </div>
+            <SaveToast
+                dirty_count=changed
+                invalid=Signal::derive(move || errors.count())
+                saving=saving
+                error=error
+                error_field=error_field
+                on_save=save
+                on_discard=discard
+            />
         </div>
     }
 }

@@ -70,6 +70,7 @@ pub async fn mint_on(state: &SharedState, account_id: i64, base: &str) -> Result
 pub fn link_invalid() -> Refusal {
     Refusal {
         status: axum::http::StatusCode::UNAUTHORIZED,
+        field: None,
         code: "link_invalid",
         message: "this set-password link is unknown, used or expired — ask an admin for a new \
                   one"

@@ -139,7 +139,11 @@ Field rules:
   The three image values are picked by the row's own columns, not by a probe,
   because exposure cannot wait for a container: `edit` ⇒ `image_edit`, a
   `modes` list that is `vid_gen` and nothing else ⇒ `video_generation`,
-  otherwise `image_generation`. Cloud: `image_generation` when the catalog's
+  otherwise `image_generation`. *(rev 2026-12-11: a local `video_generation`
+  row publishes no `endpoints`, as a cloud one does: no lmgw route serves
+  video, and the images routes refuse a pipeline that draws no still. A row
+  whose modes name both keeps the image task and routes and lists `image` and
+  `video` as its output; video-generation design §3.)* Cloud: `image_generation` when the catalog's
   `output_modalities` contain `image` and **no** `text` — "contains image"
   would take the chat routes away from every chat model that can also draw.
 - `capabilities.endpoints` — the lmgw routes that accept this model id.
@@ -217,8 +221,10 @@ Field rules:
   `none` (template renders no tools;
   aux/audio rows), `text` when the template renders tools in a syntax that
   matches none of the known markers (`format: unknown`; llama-server may
-  return such calls as prose) *(rev 3)* — or through an owner override. `--jinja` is on by default in the shipped build and lmgw
-  never emits `--no-jinja`, so `params.jinja` does not enter this *(rev)*.
+  return such calls as prose) *(rev 3)* — or through an owner override. `--jinja` is on by default in the shipped build and lmgw's
+  typed params never emit `--no-jinja`, so `params.jinja` does not enter this *(rev)*.
+  A `--no-jinja` or `--chat-template` in a row's freeform args is not read
+  for tool calls yet *(rev 2026-11-26)*; reasoning reads it (§3.2).
   `parallel`: true when the template loops over `tool_calls` (cloud: absent).
   `format`: the native syntax family the template renders, informational:
   `hermes-json` (`<tool_call>{json}</tool_call>`), `qwen-xml`
@@ -226,6 +232,8 @@ Field rules:
   `mistral` (`[TOOL_CALLS]`), `llama3` (`<|python_tag|>`), `lfm2`
   (`<|tool_call_start|>`), `gpt-oss` (`<|channel|>commentary to=`),
   `deepseek` (`<｜tool▁calls▁begin｜>`), `granite` (`<|tool_call|>`),
+  `inkling` (`<|content_invoke_tool_json|>`, *rev 2026-11-24*: llama-server
+  b12648 returned two structured calls in one turn for Inkling 2 Mini),
   `provider` for cloud, `unknown` when the template renders tools with none
   of these markers.
 - `capabilities.structured_output` — `json_schema` / `json_object` booleans.
@@ -258,7 +266,9 @@ Field rules:
   newer one) of the catalog's `capabilities.compaction` whose `supported`
   is `true`, sorted; omitted when none (and when that block says
   `supported: false`).
-- `capabilities.source` — `gguf+config`, `catalog`, `config` (aux, audio and
+- `capabilities.source` — `gguf+config`, `gguf+props+config` *(rev
+  2026-11-24: a local chat row whose llama-server has said what its chat
+  template takes, §3.7)*, `catalog`, `config` (aux, audio and
   image rows, where there is no GGUF signal to read — an image row's
   `files`/`args`/`modes`/`edit` are the whole story *(rev 2026-09-21)*),
   `owner` (a per-model override, §7).
@@ -357,8 +367,8 @@ Computed from `tokenizer.chat_template`, or from the row's
 | `enable_thinking_var` | references `enable_thinking` |
 | `enable_thinking_default` | `enable_thinking \| default(false)` / `default(true)` → that; an `enable_thinking is undefined or … is true`-style guard → true; else unknown |
 | `reasoning_effort_var` | references `reasoning_effort` or `reasoning_strength` |
-| `effort_levels` | every quoted literal (single or double quotes) compared against `reasoning_effort` / `resolved_reasoning_effort` (`==`, `!=`, `in (…)`, `not in (…)`, `default('…')`), filtered to the canonical vocabulary, sorted canonically. `none` is never a level. |
-| `effort_default` | the literal in `reasoning_effort \| default('…')` |
+| `effort_levels` | every quoted literal (single or double quotes) compared against `reasoning_effort` / `resolved_reasoning_effort` (`==`, `!=`, `in (…)`, `not in (…)`, `default('…')`), filtered to the canonical vocabulary, sorted canonically. `none` is never a level. *(rev 2026-11-24)* Also the keys of the template's own table of levels: a `{% set X = {…} %}` mapping keyed by effort words alone (`none` or not among them), at least two of them levels, in a template that reads an effort variable. Inkling 2 compares the variable with no literal and looks the level up in such a table (`effort_map = {"none": 0.0, "minimal": 0.1, …}`). |
+| `effort_default` | the literal in `reasoning_effort \| default('…')`. *(rev 2026-11-24)* Where the template falls back to a number of its table of levels (Inkling 2: `… else 0.9`), the first level, in canonical order, the table gives that number (`high`). |
 | `preserve_thinking_var` | references `preserve_thinking` |
 | `tools_var` | references `tools` as a variable (`if tools`, `for tool in tools`, `tools is`, `tools \|`) |
 | `parallel_tool_calls` | loops over `tool_calls` (`for … in ….tool_calls`) |
@@ -374,7 +384,9 @@ Verified against the 25 distinct templates on this box on 2026-09-17 (ten of
 them are checked in under `crates/lmgw-core/tests/fixtures/chat_templates/`):
 Qwen3.8 yields `levels = [low, medium, high, xhigh]`, `default = xhigh`,
 toggle var, `<think>`, `qwen-xml`, parallel; Qwen3.5/3.6 the same minus
-effort; gemma4 `enable_thinking` default false, `<|channel>thought`, `gemma`;
+effort; gemma4 `enable_thinking` default false (a signal only: llama-server
+never lets it apply, so an unconfigured gemma4 row is on, §3.2 rev
+2026-11-26), `<|channel>thought`, `gemma`;
 DeepSeek V4 Flash toggle + `<think>`; Cohere North `reasoning_effort` only as
 `== "none"` → `levels = []` ⇒ treated as `toggle`; gemma3 / medgemma /
 qwen2vl nothing ⇒ `fixed`, `enabled: false`, `tool_calls.kind: none` unless
@@ -388,17 +400,23 @@ model's container is up, llama-server `/props` reports `chat_template_caps`
 answer must not depend on a container being up), but `lmgw__local_model_test`
 reports both and names any disagreement *(rev — pulled forward from
 follow-ups; the dashboard model page is still a follow-up)*.
+*(rev 2026-11-24)* The answer still does not depend on a container being up,
+and it now follows the server where the server spoke: the last `/props`
+answer about a row's template is remembered after its container stops
+(§3.7).
 
 ### 3.2 Reasoning kind for a local row *(rev: folds in budget and kwargs; rev 3: only a control a request can reach counts)*
 
 ```
 markers      = thinking_markers || enable_thinking_var || reasoning_effort_var
 kwargs_on    = params.chat_template_kwargs["enable_thinking"] as bool   // Option
-configured_on =
-    if params.reasoning_budget == Some(0)        → Some(false)   // budget 0 = no thinking
-    else match params.reasoning { Some("on") => Some(true), Some("off") => Some(false), _ => None }
-        .or(kwargs_on)
-effective_on = configured_on.or(enable_thinking_default).unwrap_or(markers)
+configured_on =                                      // rev 2026-11-26 (2): typed and
+    if budget in effect == 0                     → Some(false)   // freeform, in argv order
+    else the last writer of enable_thinking on the argv lmgw renders:
+         --reasoning on|off (typed, then a freeform -rea / --reasoning),
+         then chat_template_kwargs.enable_thinking (rendered after --reasoning)
+effective_on = configured_on.unwrap_or(markers)     // rev 2026-11-26: the engine's rule;
+                                                    // enable_thinking_default decides nothing
 default_effort = params.reasoning_effort            // fold_reasoning_effort() already
                  .or(effort_default)                 // merged kwargs.reasoning_effort in
 
@@ -428,6 +446,160 @@ preserve_history = params.reasoning_preserve
 `params.reasoning == "off"` on a `levels` template is still `levels` with
 `enabled: false` — the request can turn it on (`x-lmgw-reasoning: on`), which
 is exactly what the consuming spec's `kind` is meant to convey.
+
+**The unconfigured default is the engine's** *(rev 2026-11-26)*. Until this
+revision `effective_on` was `configured_on.or(enable_thinking_default)
+.unwrap_or(markers)`, so a Gemma 4 row with `reasoning` unset published
+`enabled: false` and "Reasoning is OFF by default". Measured on a CI build of lmgw
+with llama.cpp b12767, on gemma-4-12b-it-qat and nemotron-3.5-bolt-e4b,
+`reasoning` unset, no reasoning control in the requests: 12 of 13 and 6 of 6
+answers carried `reasoning_content` while `/v1/models` said off;
+`x-lmgw-reasoning: off` switched it off. The decision: publish what the engine
+does. What lmgw sends to llama-server is unchanged, and no row gets
+`--reasoning off`.
+
+The engine's rule, read at llama.cpp b12648 and b12767
+(`tools/server/server-context.cpp`, where the chat template params are
+populated):
+
+```
+template_supports_thinking = params_base.use_jinja
+                             && common_chat_templates_support_enable_thinking(tmpls)
+enable_thinking            = params_base.enable_reasoning != 0 && template_supports_thinking
+```
+
+- `enable_reasoning` is `-1` for `--reasoning auto` (the default), `1` for
+  `on`, `0` for `off`; `on`/`off` also put `enable_thinking` into the
+  default template kwargs (`common/arg.cpp`). `--reasoning-budget` does not
+  touch it: a budget of 0 leaves `enable_thinking` true and the budget
+  sampler ends the trace at once, so 0 stays `enabled: false` here.
+- `use_jinja` is on by default in llama-server, and lmgw's typed params
+  never pass `--no-jinja`. A row's freeform args can *(rev 2026-11-26, 3)*:
+  the last of `--jinja` / `--no-jinja` there being `--no-jinja` publishes
+  `fixed`, `enabled: false`, with a note that llama-server then renders no
+  chat template and hands the model no switch. A freeform `--chat-template`
+  (or an unhoisted `--chat-template-file`) makes the server render a template
+  lmgw does not read yet: the published reasoning stays the one read from the
+  model file's template (or the row's `chat_template_file`), and a note says
+  so. Beside `--no-jinja` (`--no-jinja --chat-template chatml` is the pair
+  llama-server's own startup error suggests) the server still renders no
+  template: it formats the turns in the built-in format it matches to that
+  template, and the row's one reasoning note says so. Not read yet: the same
+  switches for tool calls (§2.1), and the
+  environment spellings `LLAMA_ARG_JINJA` / `LLAMA_ARG_CHAT_TEMPLATE` in a
+  row's extra run args. An ik row with `jinja: false` cannot be told from an
+  official one (`false` renders no flag, which is jinja on there); see
+  below.
+- `common_chat_templates_support_enable_thinking` (`common/chat.cpp`) renders
+  one user message with `enable_thinking: true` and returns the result's
+  `supports_thinking`. That is set by the family's specialised parser where
+  the template matches one (`common/parsers/*.cpp`: true for Gemma 4, gpt-oss,
+  DeepSeek V3.2/V4, Kimi, LFM2, Ministral 3, MiniMax M3 and others, false for
+  GigaChat V3 and TranslateGemma), else by the differential analysis
+  (`common/chat-diff-analyzer.cpp`): the template renders an assistant
+  message's `reasoning_content` between markers, or its generation prompt
+  gains a start marker or loses an end marker when `enable_thinking` flips
+  from false to true, or one of its named workarounds applies (old Qwen
+  `content.split('</think>')`, Granite 3.3, Nemotron Nano v2).
+- The value is handed to every render (`{"enable_thinking", …}` in
+  `common_chat_template_direct_apply_impl`), so a template's own
+  `enable_thinking | default(…)` never applies.
+- Per request (`tools/server/server-common.cpp`): the merged
+  `chat_template_kwargs.enable_thinking` (the row's kwargs, then the
+  request's) replaces it both ways, and `reasoning_effort: "none"` sets it
+  false. That is the `x-lmgw-reasoning` path of §5.3, unchanged.
+
+**The row's switch is the one the engine ends up with** *(rev 2026-11-26,
+2)*. `common/arg.cpp` parses the argv in order: `-rea`/`--reasoning` on and
+off (its words: `on`, `enabled`, `true`, `1` and `off`, `disabled`, `false`,
+`0`; `auto` and `-1` write nothing) set `enable_reasoning` and write
+`enable_thinking` into the default template kwargs, and
+`--chat-template-kwargs` writes the same map, so the later of the two decides.
+`--reasoning-budget` has that one spelling. The argv lmgw renders
+(`runtime::argv`) has the typed flags first, `--reasoning` before
+`--chat-template-kwargs`, then the freeform args ("Extra llama-server flags"),
+a freeform flag whose key a typed one took dropped. The loader hoists the long
+`--reasoning`, `--reasoning-budget`, `--chat-template-kwargs` and
+`--chat-template-file` into typed params; the short `-rea` stays freeform.
+`capabilities::row_switches` reads the argv `runtime::argv::chat_row_argv`
+assembles through the same functions as `render_llama_args` (a test pins the
+two token for token), the way llama-server's parser reads it: `_` as `-` in a
+`--` argument, no `--flag=value` spelling, a flag that takes a value taking
+the next argument whatever it is. So a row with `-rea off` in its freeform
+args publishes off and its note says "(-rea off in the extra llama-server
+flags)". A reasoning flag there llama-server will not start with (an `=`
+spelling such as `-rea=off`, no value, a word or number it does not take,
+kwargs that are not a JSON object) is published as if it were not there, and
+a note names it and why; so is an `enable_thinking` kwarg that is not a
+boolean, with which the server answers every request that does not set
+`enable_thinking` itself with 400. Until this revision the freeform args were not read, and
+`reasoning` beat the kwarg. Two configured combinations publish differently
+now: `reasoning: on` with `chat_template_kwargs.enable_thinking: false` is off
+(was on), and `reasoning: off` with the kwarg `true` is on (was off), because
+the kwarg is rendered later and llama-server takes it; the notes of such a row
+say so ("The row sets thinking both ways: llama-server reads
+chat_template_kwargs.enable_thinking false after --reasoning on, and the later
+one decides."). Open question: whether
+the model editor should say so when a row sets both and they disagree.
+Not read yet: llama-server's environment spellings (`LLAMA_ARG_REASONING`,
+`LLAMA_ARG_THINK_BUDGET`) that a row's extra run args could set.
+
+The same expression and test since b8287 (`--reasoning` replaced
+`params_base.reasoning_budget != 0` in it) and b8227 (before it the test
+rendered the prompt with `enable_thinking` false and true and compared). In
+b8226 to b8286 a row with `--reasoning-budget 0` was off in the template
+itself; published the same either way. ik_llama.cpp computes the same
+expression with the same test (`examples/server/server-context.cpp`,
+`common/chat.cpp`, read at 7ff619c and 479a41aa), so its rows follow the
+same rule; its `use_jinja` is off unless the row passes `--jinja`, and the
+derivation does not know a row's engine yet, so an ik row without `--jinja`
+is published as if its template were rendered (as its tools are, §3.4).
+
+`markers` is lmgw's stand-in for the support test. They can differ in three
+ways; none of the 34 local rows checked falls in any of
+them (2026-11-26, templates read from their GGUF headers):
+
+- **Gap 1.** A template that reads `enable_thinking` (or an effort variable)
+  and renders no trace the analysis finds (the variable only changes a
+  sentence in the middle of the prompt): lmgw publishes on, the engine
+  renders it with `enable_thinking` false. No such template is known: one
+  whose prompt changes at the generation tail when the switch flips is
+  caught by the analysis. Not mirrored yet; mirroring would mean copying
+  the engine's family table, and for the only class seen (Gemma 4) its
+  parser says true.
+- **Gap 2.** A family whose specialised parser says `supports_thinking: true`
+  while the text has none of lmgw's markers (LFM2, Ministral 3): lmgw
+  publishes `fixed` off, the engine renders `enable_thinking` true into a
+  template that does not read it. This is **not** the class of error that
+  started this revision: the non-thinking variants (LFM2-1.2B,
+  Ministral-3-8B-Instruct-2512) read no switch and carry no marker, so
+  nothing reaches the model and it does not think, which is what lmgw
+  publishes; the thinking variants (LFM2.5-1.2B-Thinking,
+  Ministral-3-8B-Reasoning-2512) carry `<think>` / `[THINK]`, which lmgw
+  sees. Left as is.
+- **Gap 3.** An ik row without `--jinja` (above). ik_llama.cpp switches jinja
+  on by itself for the `lfm2` and `lfm2moe` architectures
+  (`examples/server/server-context.cpp:331-335` at 479a41aa), so the gap is
+  every other ik row without the flag. Not read yet: the builder does not
+  know a row's engine; `capabilities::exposed` resolves the row's image, and
+  telling an ik preset from it (with `jinja` and the arch) would close it
+  for reasoning and tool calls together.
+
+No engine output names the value: `/props` at b12648 and b12767 has no
+thinking field (`chat_template_caps` carries `supports_preserve_reasoning`
+and `supports_reasoning_effort` among its booleans; `default_generation_settings`
+carries sampling parameters and no reasoning switch), and the only line that
+states it, `SRV_TRC("chat template, thinking = %d")` in
+`server-context.cpp`, is logged at TRACE, above llama-server's default
+verbosity. So no remembered answer (§3.7) decides `enabled`; one reaches it
+only through the effort signals `with_server` folds in.
+`enable_thinking_default` stays a template signal in `/api` model reads.
+
+Open question *(2026-11-26)*: a row that sets both `reasoning` and
+`chat_template_kwargs.enable_thinking` with different values publishes the
+kwarg's value since rev 2026-11-26 (2), as llama-server takes it; before, lmgw
+published the `reasoning` value. Whether the model editor should flag the
+combination, or one of the two settings should go, is undecided.
 
 ### 3.3 Modalities for a local row *(rev: explicitly configured projector only)*
 
@@ -471,6 +643,75 @@ upstream, its capabilities are derived from the backing local row (looked up
 by `upstream_model_id`) exactly as in §3.2–3.4, with `param_overrides`
 (including `max_tokens` and, after §5, `reasoning`) applied over the row's
 defaults. `AudioCpp`-kind aliases derive from the audio row.
+
+### 3.7 What the row's llama-server said about its template *(new 2026-11-24, owner-approved)*
+
+**Why.** The text rules of §3.1 lag every template they have not seen.
+Inkling 2 Mini was published with `tool_calls.kind: text`, format `unknown`
+and a `toggle` without levels, while its llama-server (b12648) returned two
+structured tool calls in one turn and took six effort levels. The server
+renders the template and says what came of it in `GET /props`; lmgw read
+that at every start and used it for nothing `/v1/models` publishes, because
+the answer went with the container.
+
+**The rule.** The template's part of a chat container's last `/props` answer
+is kept after the container stops: `chat_template_caps`' booleans, and from
+builds that send them (b12648) `reasoning_effort_levels` and
+`reasoning_effort_rejected`, with the build that said so
+(`llama_facts::TemplateSaid`). In memory on the state and in the store
+(migration 0116, one line per model id, which goes with its row when the row
+is deleted or renamed), so it holds across a restart of lmgw. Taken for the
+one container that settled, after its start or climb, and after a local
+model test read its `/props` again (`llama_facts::remember`). One line per
+row is the base weights' answer: a ladder rung that loads another file than
+the row's own is not remembered. A container boot adopted is not remembered
+either (see below). `/v1/models` then answers the same whether or not the
+model runs, as before, and by the server's word from the row's first start
+on.
+
+**Keyed, not reset.** An answer belongs to the chat template in effect (the
+row's `chat_template_file`, else the one in the weights' header), the image
+in effect and the row's own arguments (`llama_facts::template_key`); the
+weights, context, slots, projector and reasoning defaults change nothing the
+template's booleans say and are out. The key is the **started** container's:
+worked out once per start from the template as it is when the start begins,
+read ahead of the container's own read and without holding the start up, and
+kept on its registry entry (`LlamaEntry::template_key`). An edit of the
+template file or the weights' header while the container runs changes the
+key `/v1/models` looks up, never the one the answer is filed under, so a
+container still running a previous configuration never answers for the new
+one. A container boot adopted after lmgw was down has no such key: what its
+template was at its start is not known, so nothing it says is remembered
+until the row starts again (its stored line from before still reads where
+its key matches). A row edited to another key keeps its line until its next
+start replaces it and is published from the text meanwhile. A rebuilt image
+under the same tag is not detected; the row's next start reads the answer
+again.
+
+**How it enters the derivation** (`capabilities::with_server`, over the
+signals of §3.1, before §3.2–§3.4 judge them):
+
+| Server said | Effect |
+|---|---|
+| `supports_tools: true` | `tools_var`; `tool_calls.kind: native` even where no marker of §2.1 matched (`format: unknown`): the server has the parser lmgw's table lacks. |
+| `supports_tools: false` | `tool_calls.kind: none`, whatever the text names. This boolean decides what llama-server does with a request's tools (the template's syntax, or its generic prompt-injected format), so it wins both ways. |
+| `supports_parallel_tool_calls` | `tool_calls.parallel`. |
+| `supports_reasoning_effort: true`, or a level in `reasoning_effort_levels` | A request's `reasoning_effort` reaches the template (the effort controls are published), and the levels it took are **added** to the ones the text names. Added, not put in their place: the server lists two levels that render alike once, under the later name (Qwen3.8 folds `high` into `xhigh` and lists `xhigh`; Inkling 2's `xhigh` and `max` are one number and it lists `max`). |
+| a level in `reasoning_effort_rejected` | Taken out of the levels (Qwen3.8: `minimal`, `max`), and the text's default with it when it names that level (the row's own setting stays). |
+| `supports_reasoning_effort: false` | Nothing. The boolean decides nothing in llama-server, which hands the variable to the template either way, and what the text saw compared against it stands. `lmgw__local_model_test` still names the disagreement. |
+| `reasoning_effort_levels` sent at all | An off also goes out as `reasoning_effort: "none"` (§5.3; *rev 2026-12-10*, before only where the list names `none`): the server reads it by this list, and where the list does not name `none` it takes the level out of the render, its own `--reasoning-effort` too (llama egress design §7). |
+| `none` in `reasoning_effort_levels` | That `none` reaches the template as a level, and the row's note says so. `can_disable` stays the template's `enable_thinking`: at its lowest effort Inkling 2 Mini still thought, only less. |
+
+`capabilities.source` is `gguf+props+config` for a row published this way.
+`preserve_history`, the modalities and the context stay §3.2's and §3.3's:
+the row and its projector's header say them without a start.
+
+`lmgw__local_model_test` remembers what its live `/props` read says before
+it derives the row, so it compares the server with what `/v1/models`
+publishes from that read on: tool calls and effort levels no longer
+disagree, and what it lists is what lmgw keeps publishing against the
+server's word (an effort no beside levels the text names, `preserve_history`,
+a modality).
 
 ## 4. Cloud catalogs (`catalog::ModelInfo` grows; the Anthropic arm is split off the OpenAI one) *(rev)*
 
@@ -595,7 +836,7 @@ maps the normalised triple, so no cell can contradict another.
 
 | Route | `enabled=false` | `enabled=true` alone | `effort=L` | `budget=N` |
 |---|---|---|---|---|
-| llama-server (`UpstreamKind::LlamaServer`, local rows) | `chat_template_kwargs.enable_thinking: false` and no `reasoning_effort` key at all *(rev 2: a live probe of the shipped build showed `reasoning_effort: "none"` does not switch thinking off there — that special case is newer than the build — and Qwen3.8's template raises on an unknown level)* | `chat_template_kwargs.enable_thinking: true` | `reasoning_effort: L` + `chat_template_kwargs.enable_thinking: true` (so a `--reasoning off` row honours it) | `reasoning_budget_tokens: N` — forwarded; whether the running llama.cpp build honours a per-request budget is the build's business (the shipped build did not in the probe), so `control` for local rows does not list the budget header |
+| llama-server (`UpstreamKind::LlamaServer`, local rows) | `chat_template_kwargs.enable_thinking: false` and no `reasoning_effort` key at all *(rev 2: a live probe of the shipped build showed `reasoning_effort: "none"` does not switch thinking off there — that special case is newer than the build — and Qwen3.8's template raises on an unknown level; rev 2026-11-24: where the server's `/props` lists `none` among the efforts its template took (§3.7; Inkling 2, which reads no `enable_thinking`), `reasoning_effort: "none"` goes out beside the kwarg — the kwarg alone left such a model at its default effort; rev 2026-12-10: beside the kwarg to every server whose `/props` sent an effort list at all, since such a server then also takes its own `--reasoning-effort` default out of the render, which Qwen4's template raises on beside the kwarg, llama egress design §7)* | `chat_template_kwargs.enable_thinking: true` | `reasoning_effort: L` + `chat_template_kwargs.enable_thinking: true` (so a `--reasoning off` row honours it) | `reasoning_budget_tokens: N` — forwarded; whether the running llama.cpp build honours a per-request budget is the build's business (the shipped build did not in the probe), so `control` for local rows does not list the budget header |
 | generic OpenAI-protocol upstream | `reasoning_effort: "none"` — fitted to the model (§5.6) | ignored ⇒ `enabled` | `reasoning_effort: L` | ignored ⇒ `budget` |
 | Anthropic upstream | `thinking: {type: "disabled"}` — fitted to the model (§5.6); `thinking: {type: "between_tools"}` when the control is spelled so, with no effort beside it | `thinking: {type: "adaptive"}` | `thinking: {type: "adaptive"}`, `output_config: {effort: L}` | `thinking: {type: "enabled", budget_tokens: N}`; `max_tokens` raised to `N + 1024` when smaller (the API requires it) |
 | Gemini upstream | `generationConfig.thinkingConfig.thinkingBudget: 0` — fitted to the model (§5.6): `thinkingLevel: "minimal"` unless known otherwise | ignored ⇒ `enabled` | `thinkingConfig.thinkingLevel: L` | `thinkingConfig.thinkingBudget: N` |

@@ -6,7 +6,7 @@
 //! | | official (0c6a6a7) | ik_llama.cpp (7ff619c) |
 //! |---|---|---|
 //! | `modalities` | `vision`, `audio`, `video` | `vision`, `audio` |
-//! | `chat_template_caps` | 9 booleans | `{}` |
+//! | `chat_template_caps` | 9 booleans; at b12648 also the effort levels the template took and refused | `{}` |
 //! | context | `default_generation_settings.n_ctx` (per slot) | that, plus a top-level `n_ctx` (the whole context) |
 //! | `build_info` | `b<number>-<commit>` | absent |
 //! | router mode | without `?model=`: `role: "router"`, no model facts | none |
@@ -53,6 +53,22 @@ pub struct LlamaFacts {
     /// `None` when the server sends none; ik sends `{}`, so every cap is
     /// unknown there. Read one with [`Self::cap`].
     pub caps: Option<BTreeMap<String, bool>>,
+    /// `chat_template_caps.reasoning_effort_levels`, read at b12648 (not
+    /// sent at 0c6a6a7, nor by ik): the values of `reasoning_effort` the
+    /// server rendered the template with and that came out differently, of
+    /// its own list (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+    /// `max`). Two that render alike are listed once, under the later
+    /// name: Qwen3.8, which folds `high` into `xhigh`, lists `xhigh`;
+    /// Inkling 2, whose `xhigh` and `max` are one number, lists `max`. So
+    /// a name missing here is not a level the template refuses; those are
+    /// [`Self::effort_rejected`]. `None` when the server sends no list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_levels: Option<Vec<String>>,
+    /// `chat_template_caps.reasoning_effort_rejected`: the values the
+    /// template raised on (Qwen3.8: `minimal`, `max`). `None` when the
+    /// server sends no list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_rejected: Option<Vec<String>>,
     /// `default_generation_settings.n_ctx`: one slot's context, in tokens.
     /// Never ik's top-level `n_ctx`, which is the whole context across slots.
     pub n_ctx_slot: Option<u64>,
@@ -71,6 +87,20 @@ impl LlamaFacts {
     /// One `chat_template_caps` boolean, `None` when the server did not say.
     pub fn cap(&self, name: &str) -> Option<bool> {
         self.caps.as_ref()?.get(name).copied()
+    }
+
+    /// Whether an off also goes out as `reasoning_effort: "none"`: the
+    /// server sent an effort list ([`Self::effort_levels`]), whatever is
+    /// in it. A server that sends the list reads `none` in a request by
+    /// it (`server-common.cpp`, read at b12648 and at b13151): it turns
+    /// thinking off, hands the template `none` where the list names it
+    /// (Inkling 2, whose template reads no `enable_thinking` and maps
+    /// `none` to its lowest effort), and otherwise takes the level out of
+    /// the template's variables, the one its own `--reasoning-effort` put
+    /// there too. `false` where the server sent no list: an older build
+    /// handed `none` to the template, and Qwen3.8's raises on it.
+    pub fn takes_off_as_none(&self) -> bool {
+        self.effort_levels.is_some()
     }
 }
 
@@ -116,6 +146,17 @@ impl Props {
                     .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
                     .collect()
             });
+        let effort = |k: &str| {
+            obj.get("chat_template_caps")
+                .and_then(|c| c.get(k))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+        };
         // A slot of no context is not a fact about any model: a router's
         // dummy, or a server that does not know yet.
         let n_ctx_slot = obj
@@ -128,6 +169,8 @@ impl Props {
             audio: modality("audio"),
             video: modality("video"),
             caps,
+            effort_levels: effort("reasoning_effort_levels"),
+            effort_rejected: effort("reasoning_effort_rejected"),
             n_ctx_slot,
             build_info,
             raw: body,
@@ -213,7 +256,7 @@ pub async fn probe(
     let resp = with_timeout(rb, timeout)
         .send()
         .await
-        .map_err(|e| PropsFailure::Unreachable(e.to_string()))?;
+        .map_err(|e| PropsFailure::Unreachable(crate::redirect::describe(&e)))?;
     let status = resp.status();
     let text = resp
         .text()

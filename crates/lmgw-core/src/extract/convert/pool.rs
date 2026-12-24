@@ -16,7 +16,7 @@
 //! alone bound the pool.
 //!
 //! **By hand.** The owner can set the number of steps at once under
-//! Settings › Documents ("Parallel tool runs", `documents.tool_slots`; 0 is
+//! Settings › Document conversion ("Parallel tool runs", `documents.tool_slots`; 0 is
 //! derived): that many run at once and memory is not charged, as a size set
 //! by hand always did (the owner's figure replaces both inputs). The page
 //! shows the size, the memory considered, each kind of step's charge and how

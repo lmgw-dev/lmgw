@@ -1,4 +1,5 @@
 [
+ {"js": "'A key\\'s tool scope in Keys & budgets: limited in the New key form before it is made, the picker\\'s sources, a hand-written glob that comes back after a reload, narrowing to single tools, Discard. Creates the client key drive-key and deletes it (and any earlier drive-key) again. SETUP: none beyond an instance; scripts/chat-drives.sh runs it on its fresh instance. Run: scripts/chat-drives.sh --only key-scope-editor, or scripts/ui-drive.py scripts/drive/key-scope-editor.json --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"},
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/api/usage/keys');let n=0;for(const k of (r.keys||[]))if(k.name==='drive-key'){await j('/api/op/key_delete',{id:k.id});n++}return 'removed '+n+' earlier drive-key'})()"
  },
@@ -25,7 +26,7 @@
  },
  {
   "expect": "!!document.querySelector('.key-create-scope .scope-mode')",
-  "label": "Fence it now shows the scope rows in the New key form"
+  "label": "Limit it before it is made shows the scope rows in the New key form"
  },
  {
   "click": ".key-create-scope .select > button",

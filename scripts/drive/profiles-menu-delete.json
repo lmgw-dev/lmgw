@@ -1,0 +1,53 @@
+[
+ {
+  "js": "'Chat profiles: a saved profile\\'s header has a menu named for it with Delete profile…, which opens the delete question; Keep it gives the focus back to the menu button; Delete profile there removes it, selects the next row in the list (the previous after the last) and focuses the list. The new-profile page has no menu. It CREATES and DELETES profiles named menu-a and menu-b: a dev copy only, never production. Run: scripts/ui-drive.py scripts/drive/profiles-menu-delete.json --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+ },
+ {"nav": "/chat/profiles"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {
+  "js": "(async () => { const j = async (u, b) => (await fetch(u, {method: b === undefined ? 'GET' : 'POST', headers: {'content-type': 'application/json'}, body: b === undefined ? undefined : JSON.stringify(b)})).json(); const l = await j('/chat/api/profiles'); for (const p of l.profiles) if (/^menu-[ab]$/.test(p.name)) await j('/chat/api/profiles/' + p.id + '/delete', {}); for (const n of ['menu-a', 'menu-b']) await j('/chat/api/profiles', {name: n, persona: '', length_rule: '', examples: [], voice_block: null, reasoning: null, voice: {}}); return 'made'; })()"
+ },
+ {"nav": "/chat/profiles/new"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {"until": "document.querySelector('.mdetail-head')", "timeout": 8},
+ {
+  "expect": "!document.querySelector('.mdetail-head .actions [aria-label^=\"More actions\"]')",
+  "label": "a new profile has no menu"
+ },
+ {"js": "window.__row = n => [...document.querySelectorAll('.mlist .lrow')].find(r => r.querySelector('.lrow-name')?.textContent === n); 'helpers'"},
+ {"until": "__row('menu-a') && __row('menu-b')", "timeout": 8},
+ {"js": "__row('menu-a').click(); 'open menu-a'"},
+ {
+  "until": "document.querySelector('.mdetail-head .actions [aria-label=\"More actions for menu-a\"]')",
+  "timeout": 8,
+  "label": "the header's menu is named for the profile"
+ },
+ {"click": ".mdetail-head .actions [aria-label=\"More actions for menu-a\"]"},
+ {"until": "[...document.querySelectorAll('[role=menuitem]')].some(m => m.textContent.includes('Delete profile'))", "timeout": 5},
+ {"js": "[...document.querySelectorAll('[role=menuitem]')].find(m => m.textContent.includes('Delete profile')).click(); 'delete…'"},
+ {
+  "until": "document.querySelector('dialog[open]')?.innerText.includes(\"Delete 'menu-a'?\") && document.activeElement?.textContent === 'Keep it'",
+  "timeout": 5,
+  "label": "Delete profile… opens the delete question on Keep it"
+ },
+ {"click": "dialog[open] .btn[data-autofocus]"},
+ {
+  "until": "!document.querySelector('dialog[open]') && document.activeElement === document.querySelector('.mdetail-head .actions [aria-label=\"More actions for menu-a\"]')",
+  "timeout": 5,
+  "label": "Keep it: the focus back on the menu button"
+ },
+ {"js": "window.__next = (() => { const rows = [...document.querySelectorAll('.mlist .lrow[data-key]')]; const i = rows.indexOf(__row('menu-a')); const n = rows[i + 1] || rows[i - 1]; return n ? n.dataset.key : null; })(); window.__next"},
+ {"click": ".mdetail-head .actions [aria-label=\"More actions for menu-a\"]"},
+ {"until": "[...document.querySelectorAll('[role=menuitem]')].some(m => m.textContent.includes('Delete profile'))", "timeout": 5},
+ {"js": "[...document.querySelectorAll('[role=menuitem]')].find(m => m.textContent.includes('Delete profile')).click(); 'delete…'"},
+ {"until": "document.querySelector('dialog[open] .btn.danger')", "timeout": 5},
+ {"click": "dialog[open] .btn.danger"},
+ {
+  "until": "!document.querySelector('dialog[open]') && !__row('menu-a') && location.pathname === __next && document.activeElement === (document.querySelector('.mlist').getClientRects().length ? document.querySelector('.mlist') : document.querySelector('.mdetail-scroll'))",
+  "timeout": 10,
+  "label": "deleted: the next row in the list selected, the list focused (a narrow window, which shows that row's detail and no list: its detail's scroller)"
+ },
+ {
+  "js": "(async () => { const l = await (await fetch('/chat/api/profiles')).json(); for (const p of l.profiles) if (/^menu-[ab]$/.test(p.name)) await fetch('/chat/api/profiles/' + p.id + '/delete', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}); return 'cleaned'; })()"
+ }
+]

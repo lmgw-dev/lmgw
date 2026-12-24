@@ -129,7 +129,7 @@ async fn an_upstream_save_and_an_alias_save_answer_the_row_they_wrote() {
     let created = common::round_trips::<dto::RowSaved>(what, &live);
     assert_keys(&live, &keys);
     assert!(live["id"].is_i64(), "{live}");
-    assert_eq!(created.message, "upstream 'o1' created");
+    assert_eq!(created.message, "Upstream 'o1' created");
     let up = created.id;
     for (action, extra) in [
         ("update", json!({"name": "o1b", "timeout_ms": 5000})),
@@ -149,7 +149,7 @@ async fn an_upstream_save_and_an_alias_save_answer_the_row_they_wrote() {
             "enable" => "enabled",
             _ => "updated",
         };
-        assert_eq!(saved.message, format!("upstream 'o1b' {verb}"), "{action}");
+        assert_eq!(saved.message, format!("Upstream 'o1b' {verb}"), "{action}");
     }
 
     // Aliases.
@@ -163,7 +163,7 @@ async fn an_upstream_save_and_an_alias_save_answer_the_row_they_wrote() {
     let created = common::round_trips::<dto::RowSaved>(what, &live);
     assert_keys(&live, &keys);
     assert!(live["id"].is_i64(), "{live}");
-    assert_eq!(created.message, "alias 'gpt' created");
+    assert_eq!(created.message, "Alias 'gpt' created");
     let alias = created.id;
     for (action, extra) in [
         ("update", json!({"alias": "gpt2", "upstream_model": "m2"})),
@@ -183,19 +183,19 @@ async fn an_upstream_save_and_an_alias_save_answer_the_row_they_wrote() {
             "enable" => "enabled",
             _ => "updated",
         };
-        assert_eq!(saved.message, format!("alias 'gpt2' {verb}"), "{action}");
+        assert_eq!(saved.message, format!("Alias 'gpt2' {verb}"), "{action}");
     }
     let live = op(&gw, "model_set", json!({"action": "delete", "id": alias})).await;
     let deleted = common::round_trips::<dto::RowSaved>(what, &live);
     assert_keys(&live, &keys);
-    assert_eq!(deleted.message, "alias 'gpt2' deleted");
+    assert_eq!(deleted.message, "Alias 'gpt2' deleted");
 
     let live = op(&gw, "upstream_set", json!({"action": "delete", "id": up})).await;
     let deleted = common::round_trips::<dto::RowSaved>("POST /api/op/upstream_set", &live);
     assert_keys(&live, &keys);
     assert_eq!(
         (deleted.id, deleted.message.as_str()),
-        (up, "upstream 'o1b' deleted")
+        (up, "Upstream 'o1b' deleted")
     );
 }
 
@@ -233,7 +233,7 @@ async fn an_mcp_server_test_counts_its_tools_and_no_other_action_does() {
     assert_keys(&live, &["ok", "id", "tool_count", "message"]);
     assert_eq!(tested.tool_count, Some(2));
     assert!(live["tool_count"].is_u64(), "a whole number: {live}");
-    assert_eq!(tested.message, "connected to 'srv' — 2 tools");
+    assert_eq!(tested.message, "Connected to 'srv': 2 tools");
 
     for (action, extra) in [
         ("update", json!({"name": "srv2", "timeout_ms": 7000})),
@@ -344,7 +344,7 @@ async fn a_key_save_lists_the_fields_it_changed_and_an_empty_list_for_none() {
     assert_eq!((none.id, none.name.as_str()), (id, "kilo"));
     assert_eq!(
         none.message,
-        "'kilo' already reads exactly that — nothing written"
+        "Key 'kilo' already reads exactly that: nothing was written"
     );
 
     // The order is the op's, not the body's.
@@ -361,10 +361,8 @@ async fn a_key_save_lists_the_fields_it_changed_and_an_empty_list_for_none() {
         saved.changed,
         ["enabled", "scope_mode", "rpm_limit", "expires_at", "note"]
     );
-    assert_eq!(
-        saved.message,
-        "'kilo': updated enabled, scope_mode, rpm_limit, expires_at, note"
-    );
+    // Said in words; the field names are `changed`'s.
+    assert_eq!(saved.message, "Saved kilo");
 
     // Said again, it reads the same and writes nothing.
     let live = op(
@@ -397,7 +395,7 @@ async fn a_settings_save_lists_the_settings_it_changed_in_the_order_it_applied_t
     let one = common::round_trips::<dto::SettingsSaved>(what, &live);
     assert_keys(&live, &["ok", "changed", "message"]);
     assert_eq!(one.changed, ["retention_days"]);
-    assert_eq!(one.message, "updated retention_days");
+    assert_eq!(one.message, "Saved 1 setting");
 
     // A section's fields are named under it, after the plain ones.
     let live = op(
@@ -418,10 +416,7 @@ async fn a_settings_save_lists_the_settings_it_changed_in_the_order_it_applied_t
             "realtime.default_voice"
         ]
     );
-    assert_eq!(
-        many.message,
-        "updated retention_days, max_body_mb, realtime.asr_alias, realtime.default_voice"
-    );
+    assert_eq!(many.message, "Saved 4 settings");
 }
 
 /// `benchmark_aborted` is there only when a run was aborted: not on a no-op,
@@ -449,7 +444,10 @@ async fn the_hold_leaves_benchmark_aborted_out_unless_a_run_was_aborted() {
         "no global fallback: {live}"
     );
     assert_eq!(live["stopped"], json!([]));
-    assert_eq!(noop.message, "the GPU hold was already off — nothing to do");
+    assert_eq!(
+        noop.message,
+        "The GPU hold was already off: nothing changed"
+    );
 
     // A fallback is a string; nothing is running, so nothing is stopped.
     crate::support::fallbacks::every_chat_model_falls_back_to(&state, Some("cloud-chat")).await;
@@ -467,7 +465,7 @@ async fn the_hold_leaves_benchmark_aborted_out_unless_a_run_was_aborted() {
     let noop = common::round_trips::<dto::HoldSet>(what, &live);
     assert_keys(&live, &without_run);
     assert_eq!(noop.benchmark_aborted, None);
-    assert_eq!(noop.message, "the GPU hold was already on — nothing to do");
+    assert_eq!(noop.message, "The GPU hold was already on: nothing changed");
 
     let live = op(&gw, "hold_set", json!({"active": false})).await;
     let released = common::round_trips::<dto::HoldSet>(what, &live);
@@ -476,6 +474,6 @@ async fn the_hold_leaves_benchmark_aborted_out_unless_a_run_was_aborted() {
     assert!(!released.active);
     assert_eq!(
         released.message,
-        "GPU hold released — local models start on demand again"
+        "GPU hold released: local models start on demand again"
     );
 }

@@ -185,15 +185,13 @@ async fn stage(d: &Describe, found: &mut Found) -> Described {
     // may not use the model never loads it.
     let snap = chosen.state.snapshot();
     let key = chosen.ctx.current_key_name(&snap);
-    if let Err(e) = crate::policy::check_scope(&snap, key.as_deref(), &chosen.alias) {
+    // Not by its name: the key may not use it, and so is told no name of it.
+    if crate::policy::check_scope(&snap, key.as_deref(), &chosen.alias).is_err() {
         let (said, parts) = not_described(found, &indexes);
         out.partial = true;
         out.warnings.push(warning(
             WarningCode::ModelNotAllowed,
-            format!(
-                "{said}: the picture-description model is one this key may not \
-                 use ({e}); {KEPT}"
-            ),
+            format!("{said}: the picture-description model is one this key may not use; {KEPT}"),
             parts,
         ));
         return out;

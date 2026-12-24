@@ -169,7 +169,7 @@ pub(crate) fn unanswered_usage(ir: &ChatRequest, anthropic: Option<&Signer>) -> 
         ..Default::default()
     };
     let message = format!(
-        "stopped by the caller before the upstream answered; prompt tokens estimated at ~4 \
+        "{BY_CALLER} before the upstream answered; prompt tokens estimated at ~4 \
          characters a token (the request had gone out){}",
         estimate::left_out_clause(&estimate::uncounted(ir, anthropic))
     );
@@ -185,6 +185,22 @@ pub(crate) struct StopCost {
     pub count: Option<crate::pricing::LocalCount>,
 }
 
+/// How every stopped row's message begins, unless its consumer knows better
+/// who stopped it ([`StopCost::by`]).
+const BY_CALLER: &str = "stopped by the caller";
+
+impl StopCost {
+    /// The message with `who` (`"stopped because …"`) in place of "stopped
+    /// by the caller": for a consumer that knows what ended the call, such as
+    /// the Chat, whose page closing and whose Stop both end a turn.
+    pub(crate) fn by(mut self, who: &str) -> Self {
+        if let Some(rest) = self.message.strip_prefix(BY_CALLER) {
+            self.message = format!("{who}{rest}");
+        }
+        self
+    }
+}
+
 /// [`unanswered_usage`], on `route`: on an `openai` row the prompt counted
 /// with the platform's tokenizer as the budgets' lower bound, its tokens
 /// left unknown.
@@ -192,9 +208,7 @@ pub(crate) async fn unanswered_cost(route: &crate::config::Route, ir: &ChatReque
     if let Some(count) = crate::egress::openai::count_chat(route, ir, String::new()).await {
         return StopCost {
             usage: Usage::default(),
-            message: "stopped by the caller before the upstream answered (the request had gone \
-                      out)"
-                .to_string(),
+            message: format!("{BY_CALLER} before the upstream answered (the request had gone out)"),
             count: Some(count),
         };
     }
@@ -223,7 +237,7 @@ pub(crate) async fn stopped_cost(
         if let Some(count) = crate::egress::openai::count_chat(route, ir, relayed).await {
             return StopCost {
                 usage: reported,
-                message: "stopped by the caller".to_string(),
+                message: BY_CALLER.to_string(),
                 count: Some(count),
             };
         }
@@ -273,14 +287,14 @@ pub(crate) fn stopped_usage(
         });
     }
     let message = if estimated.is_empty() {
-        "stopped by the caller".to_string()
+        BY_CALLER.to_string()
     } else {
         let left_out = match estimated.first() {
             Some(&"prompt") => estimate::left_out_clause(&estimate::uncounted(ir, anthropic)),
             _ => String::new(),
         };
         format!(
-            "stopped by the caller; {} tokens estimated at ~4 characters a token (the upstream \
+            "{BY_CALLER}; {} tokens estimated at ~4 characters a token (the upstream \
              reported none before the stop){left_out}",
             estimated.join(" and ")
         )

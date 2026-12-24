@@ -19,6 +19,7 @@ use lmgw_api_types::{PriceRowView, PriceUnit};
 use super::page::Lab;
 use crate::api;
 use crate::fmt::price;
+use crate::widgets::Loading;
 
 /// One row as the line reads it: "Tokens per 1M tokens: in 0.8 · out 2.4
 /// USD (manual, alias)".
@@ -185,14 +186,11 @@ pub(super) fn PriceLine(lab: Lab) -> impl IntoView {
             .into_any();
         }
         let says = match read.get() {
-            None => {
-                return view! { <p class="mini-note dim dl-price">"Reading the price rows…"</p> }
-                    .into_any()
-            }
+            None => return view! { <Loading what="the price rows"/> }.into_any(),
             Some(Err(e)) => {
                 return view! {
                     <p class="mini-note bad dl-price">
-                        {format!("The price rows did not load: {e} ")}
+                        {format!("Could not load the price rows: {e} ")}
                         <button class="btn ghost sm" on:click=move |_| fetch()>"Retry"</button>
                     </p>
                 }

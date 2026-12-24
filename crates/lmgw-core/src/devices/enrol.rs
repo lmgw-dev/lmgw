@@ -341,8 +341,9 @@ async fn commit(job: Job) -> Result<Enrolment, Response> {
                 StatusCode::GONE,
                 code::PAIRING_TOKEN_EXPIRED,
                 &format!(
-                    "this pairing token lapsed at {at} (a token lives devices.token_minutes); \
-                     make a new one in lmgw under Usage → Keys & budgets"
+                    "This pairing token lapsed at {at}: make a new one with Pair a device… in \
+                     lmgw under Connect → Apps & devices (how long a token lasts is Settings → \
+                     Network & access → Devices → Pairing token lasts)"
                 ),
             ))
         }
@@ -462,8 +463,8 @@ fn unknown_token() -> Response {
     refusal(
         StatusCode::UNAUTHORIZED,
         code::PAIRING_TOKEN_UNKNOWN,
-        "lmgw knows no such pairing token (never made, or its device was deleted); make a new \
-         link with Pair a device… in lmgw under Usage → Keys & budgets",
+        "lmgw knows no such pairing token (never made, or its device was deleted): make a new \
+         link with Pair a device… in lmgw under Connect → Apps & devices",
     )
 }
 
@@ -481,6 +482,7 @@ fn refusal(status: StatusCode, code: &'static str, message: &str) -> Response {
         status,
         code,
         message: message.to_string(),
+        field: None,
     }
     .into_response()
 }

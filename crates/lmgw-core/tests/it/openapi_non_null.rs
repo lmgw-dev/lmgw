@@ -286,9 +286,15 @@ async fn a_title_hit_leaves_message_id_and_role_out() {
     let id = store::create_chat_thread(&state.db, "m", "chat")
         .await
         .unwrap();
-    store::set_chat_thread_title(&state.db, id, "Quarterly planning", None)
-        .await
-        .unwrap();
+    store::set_chat_thread_title(
+        &state.db,
+        id,
+        "Quarterly planning",
+        store::TitleSource::User,
+        None,
+    )
+    .await
+    .unwrap();
     let resp = gw
         .client()
         .get(format!("{gw}/chat/api/search?q=Quarterly"))

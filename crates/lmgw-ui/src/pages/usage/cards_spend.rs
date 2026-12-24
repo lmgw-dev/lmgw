@@ -4,8 +4,8 @@ use leptos::prelude::*;
 use lmgw_api_types::{KeysResponse, UsageSeriesResponse};
 
 use crate::charts::{
-    area_path, chart_height, crosshair, hit_bands, legend, line_path, path_len, rect_path,
-    top_round, x_labels, y_grid, LegendItem, Plot, Tip, TipRow, Tips,
+    apart, area_path, chart_height, crosshair, hit_bands, legend, line_path, path_len, rect_path,
+    top_round, x_labels, y_grid, LabelSpan, LegendItem, Plot, Tip, TipRow, Tips,
 };
 use crate::fmt::{grouped, pct};
 
@@ -39,9 +39,15 @@ pub(super) fn SpendCard(
     });
     view! {
         <div class="card chart-card u-spend">
-            <ChartHead title="Spend over time" note=move || note.get() explain="Local models are free and never appear here." tv=tv/>
-            <CardErr err=series.err/>
-            <div class="chart-box" node_ref=node class:stale=move || series.stale()>
+            <ChartHead level=2 title="Spend over time" note=move || note.get() explain="Local models are free and never appear here." tv=tv/>
+            <CardErr err=series.err retry=series.retry what="the usage series"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || series.stale()
+                style:min-height=pending_room(series, "u-spend", Some(width), move || chart_height(width.get()) + LEGEND_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=series what="the usage series"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = series.data.get() else { return ().into_any() };
@@ -319,9 +325,15 @@ pub(super) fn BudgetCard(
     let draw_anyway = RwSignal::new(false);
     view! {
         <div class="card chart-card u-budget">
-            <ChartHead title="This period vs budget" note="Projected: dashed" explain="The dashed line is a linear projection to the end of the period." tv=tv/>
-            <CardErr err=series.err/>
-            <div class="chart-box" node_ref=node class:stale=move || series.stale()>
+            <ChartHead level=2 title="This period vs budget" note="Projected: dashed" explain="The dashed line is a linear projection to the end of the period." tv=tv/>
+            <CardErr err=series.err retry=series.retry what="the usage series"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || series.stale()
+                style:min-height=pending_room(series, "u-budget", Some(width), move || chart_height(width.get()) + LEGEND_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=series what="the usage series"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = series.data.get() else { return ().into_any() };
@@ -391,6 +403,26 @@ pub(super) fn BudgetCard(
                             }
                                 .into_any()
                         });
+                    let (lx, ly) = *pts.last().unwrap_or(&(p.l, p.y(0.0, max)));
+                    // The end value and the projection's label are set apart
+                    // where they would be drawn over each other.
+                    let last_text = money(last, &cur);
+                    let proj_text = format!("proj. {}", money(proj, &cur));
+                    let (last_y, proj_y) = {
+                        let last_y = ly - 9.0;
+                        let proj_y = (p.y(proj as f64, max) - 8.0).max(p.t + 10.0);
+                        if proj > last {
+                            apart(
+                                LabelSpan::of(&last_text, lx - 6.0, last_y, true, 11.0),
+                                LabelSpan::of(&proj_text, p.right(), proj_y, true, 10.5),
+                                15.0,
+                                p.t + 10.0,
+                                p.bottom() - 4.0,
+                            )
+                        } else {
+                            (last_y, proj_y)
+                        }
+                    };
                     let proj_view = (proj > last)
                         .then(|| {
                             let x0 = lp.lin_x(n.saturating_sub(1), n);
@@ -410,18 +442,12 @@ pub(super) fn BudgetCard(
                                     stroke-opacity="0.55"
                                     stroke-linecap="round"
                                 ></path>
-                                <text
-                                    x=p.right()
-                                    y=(p.y(proj as f64, max) - 8.0).max(p.t + 10.0)
-                                    class="ax"
-                                    text-anchor="end"
-                                >
-                                    {format!("proj. {}", money(proj, &cur))}
+                                <text x=p.right() y=proj_y class="ax" text-anchor="end">
+                                    {proj_text}
                                 </text>
                             }
                                 .into_any()
                         });
-                    let (lx, ly) = *pts.last().unwrap_or(&(p.l, p.y(0.0, max)));
                     let tip_data: Vec<Tip> = (0..n)
                         .map(|i| {
                             let mut rows = vec![
@@ -475,8 +501,8 @@ pub(super) fn BudgetCard(
                                 stroke="var(--surface)"
                                 stroke-width="2"
                             ></circle>
-                            <text x=lx - 6.0 y=ly - 9.0 class="mark-label" text-anchor="end">
-                                {money(last, &cur)}
+                            <text x=lx - 6.0 y=last_y class="mark-label" text-anchor="end">
+                                {last_text}
                             </text>
                             {x_labels(&p, &g.labels(), (n / 3).max(1))}
                             {crosshair(&p, hover, n)}

@@ -101,9 +101,9 @@ fn no_delimiters(label: &str, raw: &str) -> Result<(), String> {
     for marker in [EXTRA_OPEN, EXTRA_CLOSE] {
         if raw.contains(marker) {
             return Err(format!(
-                "{label} contains '{marker}', which is how sd.cpp delimits its own extension \
-                 block — the format has no escape for it, so a request carrying one cannot be \
-                 sent as written. Remove it."
+                "{label} contains '{marker}', which is how sd.cpp marks its own extension \
+                 block. That format has no escape for it, so a request carrying one cannot be \
+                 sent as written: remove it."
             ));
         }
     }
@@ -115,12 +115,12 @@ impl ImageGenForm {
     /// nothing. Both halves or neither: sd-server falls back to *its* `-W/-H`
     /// pair, and lmgw has no third number to fill a missing half with.
     pub fn size(&self) -> Result<Option<String>, String> {
-        let w: Option<i64> = num("width", &self.width)?;
-        let h: Option<i64> = num("height", &self.height)?;
+        let w: Option<i64> = num("Width", &self.width)?;
+        let h: Option<i64> = num("Height", &self.height)?;
         match (w, h) {
             (Some(w), Some(h)) => Ok(Some(format!("{w}x{h}"))),
             (None, None) => Ok(None),
-            _ => Err("width and height are one field (`size`) — set both or neither".into()),
+            _ => Err("Width and height go together: set both or neither".into()),
         }
     }
 
@@ -135,26 +135,26 @@ impl ImageGenForm {
     pub fn extra_args(&self) -> Result<Option<Value>, String> {
         let mut extra = Map::new();
         if let Some(np) = text(&self.negative_prompt) {
-            no_delimiters("the negative prompt", np)?;
+            no_delimiters("The negative prompt", np)?;
             extra.insert("negative_prompt".into(), json!(np));
         }
-        if let Some(seed) = num::<i64>("seed", &self.seed)? {
+        if let Some(seed) = num::<i64>("Seed", &self.seed)? {
             extra.insert("seed".into(), json!(seed));
         }
 
         let mut sample = Map::new();
-        if let Some(steps) = num::<i64>("steps", &self.steps)? {
+        if let Some(steps) = num::<i64>("Steps", &self.steps)? {
             sample.insert("sample_steps".into(), json!(steps));
         }
         if let Some(m) = text(&self.sampler) {
-            no_delimiters("the sampler", m)?;
+            no_delimiters("The sampler", m)?;
             sample.insert("sample_method".into(), json!(m));
         }
         if let Some(s) = text(&self.scheduler) {
-            no_delimiters("the scheduler", s)?;
+            no_delimiters("The scheduler", s)?;
             sample.insert("scheduler".into(), json!(s));
         }
-        if let Some(cfg) = num::<f64>("cfg scale", &self.cfg_scale)? {
+        if let Some(cfg) = num::<f64>("CFG scale", &self.cfg_scale)? {
             sample.insert("guidance".into(), json!({ "txt_cfg": cfg }));
         }
         if !sample.is_empty() {
@@ -166,10 +166,10 @@ impl ImageGenForm {
             let Some(path) = text(&row.path) else {
                 continue;
             };
-            no_delimiters("a LoRA path", path)?;
+            no_delimiters("A LoRA path", path)?;
             let mut l = Map::new();
             l.insert("path".into(), json!(path));
-            if let Some(mult) = num::<f64>("LoRA multiplier", &row.multiplier)? {
+            if let Some(mult) = num::<f64>("A LoRA's multiplier", &row.multiplier)? {
                 l.insert("multiplier".into(), json!(mult));
             }
             loras.push(Value::Object(l));
@@ -187,9 +187,9 @@ impl ImageGenForm {
     pub fn full_prompt(&self) -> Result<String, String> {
         let prompt = self.prompt.trim();
         if prompt.is_empty() {
-            return Err("a prompt is required".into());
+            return Err("A prompt is needed".into());
         }
-        no_delimiters("the prompt", prompt)?;
+        no_delimiters("The prompt", prompt)?;
         match self.extra_args()? {
             None => Ok(prompt.to_string()),
             Some(extra) => {
@@ -202,12 +202,12 @@ impl ImageGenForm {
     /// The exact `POST /v1/images/generations` document.
     pub fn generation_body(&self) -> Result<Value, String> {
         if self.model.trim().is_empty() {
-            return Err("pick a model first".into());
+            return Err("A model is needed".into());
         }
         let mut body = Map::new();
         body.insert("model".into(), json!(self.model.trim()));
         body.insert("prompt".into(), json!(self.full_prompt()?));
-        if let Some(n) = num::<i64>("n", &self.n)? {
+        if let Some(n) = num::<i64>("Images", &self.n)? {
             body.insert("n".into(), json!(n));
         }
         if let Some(size) = self.size()? {
@@ -216,7 +216,7 @@ impl ImageGenForm {
         if let Some(f) = text(&self.output_format) {
             body.insert("output_format".into(), json!(f));
         }
-        if let Some(c) = num::<i64>("output compression", &self.output_compression)? {
+        if let Some(c) = num::<i64>("Compression", &self.output_compression)? {
             body.insert("output_compression".into(), json!(c));
         }
         Ok(Value::Object(body))
@@ -407,7 +407,7 @@ mod tests {
             steps: "eight".into(),
             ..base()
         };
-        assert!(f.generation_body().unwrap_err().contains("steps"));
+        assert!(f.generation_body().unwrap_err().contains("Steps"));
         let f = ImageGenForm {
             prompt: "   ".into(),
             ..base()
@@ -428,7 +428,7 @@ mod tests {
                 ..base()
             };
             let e = f.generation_body().unwrap_err();
-            assert!(e.contains("the prompt"), "{e}");
+            assert!(e.contains("The prompt"), "{e}");
             assert!(e.contains(marker), "{e}");
 
             let f = ImageGenForm {
@@ -436,7 +436,7 @@ mod tests {
                 ..base()
             };
             let e = f.generation_body().unwrap_err();
-            assert!(e.contains("the negative prompt"), "{e}");
+            assert!(e.contains("The negative prompt"), "{e}");
             assert!(e.contains(marker), "{e}");
 
             let f = ImageGenForm {
@@ -447,7 +447,7 @@ mod tests {
                 ..base()
             };
             assert!(
-                f.generation_body().unwrap_err().contains("a LoRA path"),
+                f.generation_body().unwrap_err().contains("A LoRA path"),
                 "a LoRA path is written into the block too"
             );
         }

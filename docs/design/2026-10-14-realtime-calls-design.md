@@ -261,10 +261,11 @@ on a non-loopback plain listener keeps it.
 WebSocket: loopback or LAN, no jitter problem, and their client-side truncate is already built.
 (§12)
 
-**C20. Dependencies: str0m at a revision with the receiver-report fix, `opusic-c` on the system
-libopus, `quinn-udp` from the tree.** str0m's released 0.24.1 lacks #1065 (the loss-fraction
-wraparound in receiver reports, which C9's FEC tuning reads), so it is pinned to a main revision
-until a release ships it. The `opus` crate cannot link the system library (§11), so the RPM build
+**C20. Dependencies: str0m with the receiver-report fix, `opusic-c` on the system libopus,
+`quinn-udp` from the tree.** str0m's released 0.24.1 lacked #1065 (the loss-fraction wraparound in
+receiver reports, which C9's FEC tuning reads), so it was pinned to a main revision until a release
+shipped it; since 2026-11-26 it is the 0.26.0 release from crates.io (#1065 is in since 0.25). The
+`opus` crate cannot link the system library (§11), so the RPM build
 gains `opus-devel` and the RPM a dependency on `opus`, rather than cmake and a vendored copy.
 (§11)
 
@@ -1449,12 +1450,19 @@ as long as the core is busy, and nothing is dropped. What bounds it is the liven
 - RED when negotiated, one level (the previous frame): it doubles a 32 kbps stream, which a
   WireGuard link carries easily, and recovers a single loss at full quality.
 - *Changed 2026-10-15 (WP3 slice A, `realtime/calls/audio/encode.rs`):* **RED is str0m's**, read
-  at `634e76bb`: `enable_opus(true, red)` folds a RED payload type onto Opus, and its send side
-  (`RedSender`) wraps every written frame with the previous one (`set_red_distances`, one level by
-  default), so the frame clock writes plain Opus either way. The comfort-noise update every 400 ms
+  at `634e76bb` and again in 0.26: `enable_opus(true, red)` folds a RED payload type onto Opus,
+  and its send side (`RedSender`) wraps every written frame with the previous one
+  (`set_red_distances`, one level by default), so the frame clock writes plain Opus either way. The comfort-noise update every 400 ms
   is libopus's own (it ends a run of DTX frames after 20). **Measured with libopus 1.6:** a 20 ms
   frame of digital silence is 32 bytes at 32 kbps without DTX (about 13 kbps), not "a few
   bytes"; the cost of a stream without `usedtx` between answers.
+- *Changed 2026-11-26 (str0m 0.26):* **RED goes both ways.** Since str0m 0.25 (#1117) the answer
+  lists a negotiated RED ahead of Opus, and libwebrtc sends with the answer's first codec, so a
+  browser or phone sends RED-wrapped Opus to lmgw too (about double its uplink, some 64 kbps),
+  where on `634e76bb` it sent plain Opus. str0m unwraps it before lmgw reads a frame, and a single
+  packet the client lost is recovered from the next one's redundancy at full quality, before lmgw
+  sees a gap (§4.2). `offer.rs`'s answer test pins the order, and
+  `realtime_calls_net::red` pins the recovery against a RED-sending str0m client.
 
 ### 5.3 The playing window, drained, the barge-in margin
 
@@ -2523,6 +2531,8 @@ them.
   routing), and moves to the first release that ships #1065. `aws-lc-rs` is in the tree already
   (1.17, through rustls and quinn); WP2 checks with `cargo tree -d` that `str0m-aws-lc-rs` unifies
   with it. str0m's own crates come along: `is` (ICE), `dimpl` (DTLS), `sctp-proto`, `str0m-proto`.
+  *Changed 2026-11-26:* the 0.26.0 release from crates.io, with dimpl 0.9 and sctp-proto 0.10.9
+  under it; it carries #1065 (since 0.25) and lists RED ahead of Opus (#1117, §5.2).
   *As built, WP2 part A (2026-10-15):* pinned at `634e76bb` (main, 2026-10-11), which carries
   #1065, #1064, #1066, #1070 (NACK retries by RTT, and the DLRR RTT routing) and #1071 (TWCC
   receive timing). `cargo tree -d` shows one `aws-lc-rs` (1.18.2, raised from 1.17 by the device

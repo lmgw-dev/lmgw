@@ -45,6 +45,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     error=error
                     warn=warn
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     {number_field(form, d, move || page.unit_of(d), locked)}
@@ -67,6 +68,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     error=error
                     warn=warn
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     {entry_field(form, d, mono, locked)}
@@ -88,6 +90,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     inline=true
                     dirty=dirty
                     id=id
+                    field=k
                     hidden=hidden
                     on_click=flip
                 >
@@ -112,6 +115,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     dirty=dirty
                     error=error
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     {choice_field(form, d, options, None, locked)}
@@ -128,6 +132,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                 class="combo"
                 dirty=dirty
                 id=id
+                field=k
                 hidden=hidden
             >
                 {choice_field(form, d, chat_profile::options(), Some("Default"), locked)}
@@ -161,6 +166,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     error=error
                     warn=warn
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     <fieldset class="set-lock" disabled=locked>
@@ -192,6 +198,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     error=error
                     warn=warn
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     <input
@@ -202,6 +209,9 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                         disabled=locked
                         prop:value=move || form.text(k)
                         on:input=move |ev| form.set_text(k, event_target_value(&ev))
+                        on:keydown=move |ev| {
+                            crate::widgets::enter_saves(&ev);
+                        }
                     />
                     {move || {
                         server("builds_dir_warning")
@@ -213,7 +223,8 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
         }
         Ctl::Model(tasks, no_local, empty) => {
             let value = bridge(form, k);
-            let picker = match no_local {
+            // Built inside the row, so the picker is named by the row's title.
+            let picker = move || match no_local {
                 Some(reason) => view! {
                     <ModelPicker
                         value=value
@@ -238,10 +249,11 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     dirty=dirty
                     error=Signal::derive(move || form.error(k))
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     <fieldset class="set-lock" disabled=locked>
-                        {picker}
+                        {picker()}
                     </fieldset>
                 </SetField>
             }
@@ -260,6 +272,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     dirty=either
                     error=Signal::derive(move || form.error(k))
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     <input
@@ -271,6 +284,9 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                         placeholder=move || if stored() { "Type to replace" } else { "" }
                         prop:value=move || form.text(k)
                         on:input=move |ev| form.set_text(k, event_target_value(&ev))
+                        on:keydown=move |ev| {
+                            crate::widgets::enter_saves(&ev);
+                        }
                     />
                     <Show when=stored>
                         <label class="check set-clear" title="Erased on Save">
@@ -302,6 +318,7 @@ pub(super) fn def_view(d: &'static Def, page: Page) -> AnyView {
                     error=error
                     warn=warn
                     id=id
+                    field=k
                     hidden=hidden
                 >
                     {lines_field(form, d, true, locked)}
@@ -625,6 +642,7 @@ fn prompt_row(
             hint=hint
             dirty=dirty
             id=id
+            field=k
             hidden=hidden
         >
             <textarea
@@ -641,7 +659,7 @@ fn prompt_row(
                     view! {
                         <span class="field-hint">
                             <code>"{{model}}"</code>
-                            " becomes the thread's model alias and "
+                            " becomes the conversation's model alias and "
                             <code>"{{date}}"</code>
                             " today's date, each time a message is sent."
                         </span>

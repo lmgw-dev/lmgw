@@ -2,8 +2,7 @@
 //! `scrollDown` (chat-app.js:742-747), which the Leptos rewrite dropped along
 //! with its `.messages` pane.
 //!
-//! The reader is **pinned** to the end while they are within [`AT_END_PX`] of
-//! it, and stays pinned until they scroll up past that: whatever then makes
+//! The reader is **pinned** to the end while they stay at it: whatever makes
 //! the transcript taller or its pane shorter re-pins them, through one
 //! `ResizeObserver` on the pane and its column ([`install`]). That covers the
 //! growth no stream event announces: a picture that lands as a card hundreds
@@ -13,14 +12,26 @@
 //! Pinned is kept as state, not measured after the growth: measured
 //! afterwards, a picture taller than [`AT_END_PX`] reads as the reader having
 //! scrolled up and the tail stops following (the gap left under a generated
-//! picture). And a scroll up away from the end unpins only when the reader
-//! made it: one they asked for (the wheel, a touch drag, a press on the pane's
-//! scrollbar, a scrolling key) since they were last at the very end, or one
-//! with no change of size beside it. A scroll the page made while the
-//! transcript or its pane changed size is not one, and goes back to the end:
-//! WebKitGTK was seen to drop the pane to the top while a picture's live pane
-//! mounted (`scrollTop` 211 → 0 as the transcript went 531 → 698 px), which
-//! read as the reader leaving the end.
+//! picture).
+//!
+//! **The reader's own scroll up releases the pin at once, however small**: the
+//! wheel turned up over the pane, a touch drag down, a scrolling key pressed in
+//! the pane let go of it as the input arrives, before the scroll it makes (a
+//! smooth scroll moves the pane 15 to 30 px a frame, and a line landing in
+//! between was pulling it back to the end: the wheel could not leave the end
+//! of a streaming reply). A drag on the pane's scrollbar, or another key the
+//! reader pressed since they were last at the very end (Tab to a control
+//! above), lets go with the first scroll up it makes. Following starts again
+//! when the reader is back at the end (at its very end, or a scroll down that
+//! stops within [`AT_END_PX`] of it, as lines land meanwhile), or presses the
+//! jump to the end.
+//!
+//! A scroll up the reader did not ask for is the page's: one with no change
+//! of size beside it farther than [`AT_END_PX`] from the end unpins, and one
+//! the page made while the transcript or its pane changed size goes back to
+//! the end: WebKitGTK was seen to drop the pane to the top while a picture's
+//! live pane mounted (`scrollTop` 211 → 0 as the transcript went 531 → 698
+//! px), which read as the reader leaving the end.
 
 use std::cell::Cell;
 
@@ -37,6 +48,10 @@ thread_local! {
     static PINNED: Cell<bool> = const { Cell::new(true) };
     /// The reader asked for a scroll since they were last at the very end.
     static ASKED: Cell<bool> = const { Cell::new(false) };
+    /// A press on the pane's own box (its scrollbar) is held down.
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    /// Where a touch on the pane was last: which way it drags.
+    static TOUCH_Y: Cell<Option<i32>> = const { Cell::new(None) };
     /// The pane's `scrollTop` at its last scroll event: which way a scroll
     /// went.
     static LAST_TOP: Cell<i32> = const { Cell::new(0) };
@@ -45,9 +60,15 @@ thread_local! {
     static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
-/// How close to the bottom of the transcript a reader counts as at its end,
-/// in CSS pixels: the tail follows them.
+/// How close to the bottom of the transcript a scroll the page made may
+/// leave a pinned reader and still count as at its end, and a scroll down
+/// may stop and follow again, in CSS pixels; also how far off the end the
+/// jump to the end shows for a pinned reader. A reader's own scroll up is
+/// not measured against it.
 const AT_END_PX: i32 = 120;
+
+/// At the very end: the pane's own rounding leaves up to a pixel.
+const AT_VERY_END_PX: i32 = 1;
 
 /// The keys that scroll a page up (and Shift+Space), or move the focus to
 /// what may be above.
@@ -103,7 +124,7 @@ pub(crate) fn scroll_down(force: bool) {
         if force {
             ASKED.set(false);
         }
-        if force || PINNED.get() || gap(&pane) < AT_END_PX {
+        if force || PINNED.get() {
             to_end(&pane);
             PINNED.set(true);
         }
@@ -112,9 +133,25 @@ pub(crate) fn scroll_down(force: bool) {
 
 /// Whether the reader is at the end of the transcript now, read before a
 /// change lands: what another writer appends follows such a reader with
-/// `scroll_down(true)`.
+/// `scroll_down(true)`. One who let go of the end is not followed.
 pub(crate) fn at_end() -> bool {
-    PINNED.get() || pane().is_some_and(|p| gap(&p) < AT_END_PX)
+    PINNED.get()
+}
+
+/// Whether the jump to the end shows, `gap` from the end: farther than
+/// [`AT_END_PX`], or anywhere off the very end once the reader let go of it
+/// (nothing follows them until they are back).
+fn is_away(gap: i32) -> bool {
+    gap > AT_END_PX || (!PINNED.get() && gap > AT_VERY_END_PX)
+}
+
+/// The reader's own scroll up, as its input arrives: they let go of the end
+/// (when the pane has room above to go to).
+fn reader_goes_up(pane: &web_sys::Element) {
+    ASKED.set(true);
+    if pane.scroll_top() > 0 {
+        PINNED.set(false);
+    }
 }
 
 /// The reader was taken somewhere in the transcript (a search hit): growth
@@ -125,14 +162,22 @@ pub(crate) fn unpin() {
 
 /// Watch the pane (`scroller`) and its column (`content`) while the page is
 /// mounted: the reader's scrolls set pinned, and any change of either's size
-/// re-pins a pinned reader in the same frame, before it is painted.
-pub(super) fn install(scroller: NodeRef<leptos::html::Div>, content: NodeRef<leptos::html::Div>) {
+/// re-pins a pinned reader in the same frame, before it is painted. What
+/// it gives back says whether the reader is away from the end ([`is_away`]:
+/// `jump`'s button shows then).
+pub(super) fn install(
+    scroller: NodeRef<leptos::html::Div>,
+    content: NodeRef<leptos::html::Div>,
+) -> Signal<bool> {
+    let away = RwSignal::new(false);
     Effect::new(move |_| {
         let (Some(pane), Some(col)) = (scroller.get(), content.get()) else {
             return;
         };
         PINNED.set(true);
         ASKED.set(false);
+        DRAGGING.set(false);
+        TOUCH_Y.set(None);
         LAST_TOP.set(pane.scroll_top());
         LAST_SIZE.set(size(&pane));
         let pane: web_sys::Element = pane.into();
@@ -151,55 +196,108 @@ pub(super) fn install(scroller: NodeRef<leptos::html::Div>, content: NodeRef<lep
             held.push((target, name, f));
         };
 
-        // What the reader asks for: the wheel or a touch drag up, a press on
-        // the pane's own box (its scrollbar, not a button in a card), a key
-        // that scrolls up outside a text field.
+        // What the reader asks for: the wheel turned up or a touch dragged
+        // down over the pane, a press on the pane's own box (its scrollbar,
+        // not a button in a card), a key that scrolls up outside a text field.
+        {
+            let p = pane.clone();
+            listen(
+                pane.clone().into(),
+                "wheel",
+                Box::new(move |ev| {
+                    // Ctrl+wheel zooms; it does not scroll.
+                    if ev
+                        .dyn_ref::<web_sys::WheelEvent>()
+                        .is_some_and(|w| w.delta_y() < 0.0 && !w.ctrl_key())
+                    {
+                        reader_goes_up(&p);
+                    }
+                }),
+            );
+        }
+        // The first touch's `clientY`, read as a plain object's (the crate
+        // binds no Touch types).
+        let touch_y = |ev: &web_sys::Event| {
+            let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &JsValue::from_str(k)).ok();
+            get(ev.as_ref(), "touches")
+                .and_then(|t| js_sys::Reflect::get_u32(&t, 0).ok())
+                .filter(|t| t.is_object())
+                .and_then(|t| get(&t, "clientY"))
+                .and_then(|y| y.as_f64())
+                .map(|y| y as i32)
+        };
         listen(
             pane.clone().into(),
-            "wheel",
-            Box::new(|ev| {
-                if ev
-                    .dyn_ref::<web_sys::WheelEvent>()
-                    .is_some_and(|w| w.delta_y() < 0.0)
-                {
-                    ASKED.set(true);
-                }
-            }),
+            "touchstart",
+            Box::new(move |ev| TOUCH_Y.set(touch_y(&ev))),
         );
-        listen(
-            pane.clone().into(),
-            "touchmove",
-            Box::new(|_| ASKED.set(true)),
-        );
+        {
+            let p = pane.clone();
+            listen(
+                pane.clone().into(),
+                "touchmove",
+                Box::new(move |ev| {
+                    let y = touch_y(&ev);
+                    match (TOUCH_Y.replace(y), y) {
+                        // The finger moves down: the transcript goes up.
+                        (Some(was), Some(now)) if now > was => reader_goes_up(&p),
+                        _ => ASKED.set(true),
+                    }
+                }),
+            );
+        }
         listen(
             pane.clone().into(),
             "mousedown",
             Box::new(|ev| {
                 if ev.target().map(JsValue::from) == ev.current_target().map(JsValue::from) {
                     ASKED.set(true);
+                    DRAGGING.set(true);
                 }
             }),
         );
         listen(
             window().into(),
-            "keydown",
-            Box::new(|ev| {
-                let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else {
-                    return;
-                };
-                let editing = ev
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-                    .is_some_and(|el| {
+            "mouseup",
+            Box::new(|_| DRAGGING.set(false)),
+        );
+        {
+            let p = pane.clone();
+            listen(
+                window().into(),
+                "keydown",
+                Box::new(move |ev| {
+                    let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else {
+                        return;
+                    };
+                    // A key a widget in the transcript took (a menu's or a
+                    // list's ArrowUp) scrolls nothing.
+                    if k.default_prevented() {
+                        return;
+                    }
+                    let target = ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok());
+                    let editing = target.as_ref().is_some_and(|el| {
                         el.is_content_editable()
                             || matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
                     });
-                let key = k.key();
-                if !editing && (UP_KEYS.contains(&key.as_str()) || key == " " && k.shift_key()) {
-                    ASKED.set(true);
-                }
-            }),
-        );
+                    let key = k.key();
+                    if editing || !(UP_KEYS.contains(&key.as_str()) || key == " " && k.shift_key())
+                    {
+                        return;
+                    }
+                    // Pressed in the pane, a key that scrolls it; anywhere
+                    // else (Tab to a control above), whatever scroll follows.
+                    let in_pane = target.is_some_and(|el| p.contains(Some(&el))) && key != "Tab";
+                    if in_pane {
+                        reader_goes_up(&p);
+                    } else {
+                        ASKED.set(true);
+                    }
+                }),
+            );
+        }
 
         {
             let p = pane.clone();
@@ -208,24 +306,31 @@ pub(super) fn install(scroller: NodeRef<leptos::html::Div>, content: NodeRef<lep
                 "scroll",
                 Box::new(move |_| {
                     let top = p.scroll_top();
-                    let up = top < LAST_TOP.replace(top);
+                    let was = LAST_TOP.replace(top);
+                    let (up, down) = (top < was, top > was);
                     let now = size(&p);
                     let resized = LAST_SIZE.replace(now) != now;
                     let gap = gap(&p);
-                    if gap < AT_END_PX {
+                    if up && (ASKED.get() || DRAGGING.get()) {
+                        // The reader went up to read something.
+                        PINNED.set(false);
+                    } else if gap <= AT_VERY_END_PX || down && gap < AT_END_PX {
+                        // Back at the end: followed again. A scroll down that
+                        // stops near it counts, as lines land meanwhile (the
+                        // end has moved on by the time the scroll is seen).
                         PINNED.set(true);
-                        if gap <= 1 {
+                        if gap <= AT_VERY_END_PX {
                             ASKED.set(false);
                         }
-                    } else if up && PINNED.get() {
-                        if ASKED.get() || !resized {
-                            // The reader went up to read something.
-                            PINNED.set(false);
-                        } else {
+                    } else if up && PINNED.get() && gap >= AT_END_PX {
+                        if resized {
                             // The page moved it while resizing.
                             to_end(&p);
+                        } else {
+                            PINNED.set(false);
                         }
                     }
+                    away.try_set(is_away(gap));
                 }),
             );
         }
@@ -236,6 +341,7 @@ pub(super) fn install(scroller: NodeRef<leptos::html::Div>, content: NodeRef<lep
                 if PINNED.get() && gap(&pane) > 0 {
                     to_end(&pane);
                 }
+                away.try_set(is_away(gap(&pane)));
                 LAST_SIZE.set(size(&pane));
             })
         };
@@ -256,4 +362,5 @@ pub(super) fn install(scroller: NodeRef<leptos::html::Div>, content: NodeRef<lep
             }
         });
     });
+    away.into()
 }

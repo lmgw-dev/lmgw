@@ -19,11 +19,11 @@
 //! why (`lmgw_core::update::cannot_install`, which the dashboard's check
 //! shows too), and that gates the whole install path: the background poll
 //! stops at a log line rather than opening a modal every six hours it cannot
-//! act on, and an explicit "Check for Updates…" still reports the new
+//! act on, and an explicit "Check for updates…" still reports the new
 //! version — it just says why there is nothing to install instead of
 //! offering a button that would end in an error.
 //!
-//! **One update at a time.** The poll's dialog and "Check for Updates…" can
+//! **One update at a time.** The poll's dialog and "Check for updates…" can
 //! both be open, and both download to the one fixed path. A confirmed
 //! install takes [`UpdateRun`] from the download through the install (on
 //! Windows until lmgw exits for the installer); a second confirmation while
@@ -35,8 +35,11 @@ use std::time::Duration;
 
 use lmgw_core::state::SharedState;
 use lmgw_core::update::{self, UpdateInfo};
-use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::menu::MenuItem;
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+
+use crate::dialogs;
 
 #[cfg(windows)]
 mod nsis;
@@ -95,27 +98,46 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// One-off check from the tray "Check for Updates…" item. Unlike the background
-/// loop this always reports back — including "up to date" and errors — since the
-/// user asked explicitly.
-pub fn check_now(app: AppHandle) {
+/// The tray item's words, and whether it can be chosen: "Checking…" and
+/// greyed out while a check it started runs.
+pub(crate) fn check_item(checking: bool) -> (&'static str, bool) {
+    if checking {
+        ("Checking…", false)
+    } else {
+        ("Check for updates…", true)
+    }
+}
+
+/// Set the tray item `item` for a check that runs or not ([`check_item`]).
+fn show_checking(item: &MenuItem<Wry>, checking: bool) {
+    let (text, enabled) = check_item(checking);
+    let _ = item.set_text(text);
+    let _ = item.set_enabled(enabled);
+}
+
+/// One-off check from the tray "Check for updates…" item (`item`), which says
+/// "Checking…" until the answer comes. Unlike the background loop this always
+/// reports back — including "up to date" and errors — since the user asked
+/// explicitly.
+pub fn check_now(app: AppHandle, item: MenuItem<Wry>) {
+    show_checking(&item, true);
     tauri::async_runtime::spawn(async move {
         let state = match app.try_state::<SharedState>() {
             Some(s) => s.inner().clone(),
-            None => return,
+            None => return show_checking(&item, false),
         };
-        match update::check(&state, APP_VERSION).await {
+        let answer = update::check(&state, APP_VERSION).await;
+        show_checking(&item, false);
+        match answer {
             Ok(Some(info)) => prompt_and_install(app.clone(), info),
             Ok(None) => {
-                app.dialog()
-                    .message(format!("lmgw {APP_VERSION} is the latest version."))
+                dialogs::message(&app, format!("lmgw {APP_VERSION} is the latest version."))
                     .title("No updates")
                     .kind(MessageDialogKind::Info)
                     .show(|_| {});
             }
             Err(e) => {
-                app.dialog()
-                    .message(format!("Couldn't check for updates:\n{e}"))
+                dialogs::message(&app, format!("Couldn't check for updates:\n{e}"))
                     .title("Update check failed")
                     .kind(MessageDialogKind::Error)
                     .show(|_| {});
@@ -192,11 +214,50 @@ fn already_running(running: &str) -> String {
     )
 }
 
+/// The version whose installer is being downloaded, while the download
+/// runs: the tray's status line says so ([`download_line`]).
+static DOWNLOADING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The version being downloaded now, if one is.
+pub(crate) fn downloading() -> Option<String> {
+    DOWNLOADING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The tray's status line while the installer of `version` downloads,
+/// after `head` (who the tray is). The download reports no progress yet, so
+/// the line has no percentage.
+pub(crate) fn download_line(head: &str, version: &str) -> String {
+    format!("{head} · downloading lmgw {version}…")
+}
+
+/// [`DOWNLOADING`] set from the download's start until this drops; the
+/// status line says it at once, and the tray's next tick puts its usual
+/// line back after.
+struct Downloading;
+
+impl Downloading {
+    fn begin(app: &AppHandle, version: &str) -> Self {
+        *DOWNLOADING.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.to_string());
+        if let Some(status) = app.try_state::<crate::StatusLine>() {
+            let _ = status.item.set_text(download_line(&status.head, version));
+        }
+        Self
+    }
+}
+
+impl Drop for Downloading {
+    fn drop(&mut self) {
+        *DOWNLOADING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 /// An error dialog titled "Update failed", and the same in the log.
 fn failed(app: &AppHandle, message: String) {
     tracing::error!("update: {}", message.replace('\n', " "));
-    app.dialog()
-        .message(message)
+    dialogs::message(app, message)
         .title("Update failed")
         .kind(MessageDialogKind::Error)
         .show(|_| {});
@@ -209,8 +270,7 @@ fn prompt_and_install(app: AppHandle, info: UpdateInfo) {
     // Nothing to offer where this host can't install it: report the version
     // and why, rather than a button whose only outcome is an error dialog.
     if let Some(why) = cannot_install(&info) {
-        app.dialog()
-            .message(why)
+        dialogs::message(&app, why)
             .title("Update available")
             .kind(MessageDialogKind::Info)
             .show(|_| {});
@@ -224,12 +284,13 @@ fn prompt_and_install(app: AppHandle, info: UpdateInfo) {
         platform::WHAT_INSTALL_DOES
     );
     let app2 = app.clone();
-    app.dialog()
-        .message(body)
+    // "Install…": the restart is asked once the package is in (rpm), or
+    // said in the text above (nsis).
+    dialogs::message(&app, body)
         .title("Update available")
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install & Restart".into(),
+            "Install…".into(),
             "Later".into(),
         ))
         .show(move |install| {
@@ -248,8 +309,7 @@ fn do_install(app: AppHandle, info: UpdateInfo) {
             tracing::info!(
                 "update: the update to {running} already runs; this Install starts nothing"
             );
-            app.dialog()
-                .message(already_running(&running))
+            dialogs::message(&app, already_running(&running))
                 .title("Update already running")
                 .kind(MessageDialogKind::Info)
                 .show(|_| {});
@@ -274,7 +334,11 @@ fn do_install(app: AppHandle, info: UpdateInfo) {
             Ok(dir) => dir.join(platform::DOWNLOAD_NAME),
             Err(e) => return failed(&app, format!("No private place for the download:\n{e}")),
         };
-        if let Err(e) = update::download(&state, &artifact, &dest).await {
+        let downloaded = {
+            let _shown = Downloading::begin(&app, &info.manifest.version);
+            update::download(&state, &artifact, &dest).await
+        };
+        if let Err(e) = downloaded {
             return failed(&app, format!("Download failed:\n{e}"));
         }
         platform::install(app, info, dest, run).await;
@@ -314,6 +378,20 @@ mod tests {
         drop(first);
         let again = UpdateRun::begin_in(&SLOT, "0.6.0+3");
         assert!(again.is_ok(), "a failed download gives it back");
+    }
+
+    #[test]
+    fn the_check_item_says_checking_and_is_greyed_out_while_it_runs() {
+        assert_eq!(check_item(true), ("Checking…", false));
+        assert_eq!(check_item(false), ("Check for updates…", true));
+    }
+
+    #[test]
+    fn the_status_line_says_which_version_downloads() {
+        assert_eq!(
+            download_line("lmgw", "0.9.0+3"),
+            "lmgw · downloading lmgw 0.9.0+3…"
+        );
     }
 
     #[test]

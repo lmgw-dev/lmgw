@@ -61,7 +61,7 @@ pub(crate) fn check_default_voice_preset(
         serde_json::Value::String(name) => {
             if !presets.is_empty() && !presets.contains_key(name) {
                 return Err(format!(
-                    "default voice preset: `{name}` is not one of the presets ({})",
+                    "The default voice preset `{name}` is not one of the presets ({})",
                     presets.keys().cloned().collect::<Vec<_>>().join(", ")
                 ));
             }
@@ -70,7 +70,7 @@ pub(crate) fn check_default_voice_preset(
         serde_json::Value::Object(obj) => {
             check_voice_preset("default voice preset", obj).map(|_| ())
         }
-        _ => Err("default voice preset: must be a preset name or an object".into()),
+        _ => Err("The default voice preset must be a preset name or an object".into()),
     }
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn check_voice_refs(state: &SharedState, m: &NewAudioModel) -> Result
         };
         if root.is_empty() {
             return Err(format!(
-                "voice_ref `{r}`: the audio models directory is not set ({}), so nothing is \
+                "The voice reference `{r}` cannot be found: the audio models directory is not set ({}), so nothing is \
                  mounted at /models",
                 crate::hf::models_dir_location("audio")
             ));
@@ -107,7 +107,7 @@ pub(crate) fn check_voice_refs(state: &SharedState, m: &NewAudioModel) -> Result
         let host = std::path::Path::new(root.trim_end_matches('/')).join(rel);
         if !host.is_file() {
             return Err(format!(
-                "voice_ref `{r}`: no such file ({}) — audiocpp_server refuses to start without it",
+                "The voice reference `{r}` is no file ({}) — audiocpp_server refuses to start without it",
                 host.display()
             ));
         }
@@ -152,7 +152,7 @@ pub(crate) async fn catalog_refresh(state: &SharedState) -> Result<CatalogSnapsh
     // The snapshot this replaces: a spec file that fails now keeps its
     // family from it, and a repo that cannot be listed keeps its listing.
     let previous = catalog_cached(state).await;
-    let mut snapshot = audio::fetch_catalog(&state.http, previous.as_ref()).await?;
+    let mut snapshot = audio::fetch_catalog(&state.fetch_http, previous.as_ref()).await?;
     let previous = previous.map(|s| s.listings).unwrap_or_default();
     let token = state.snapshot().settings.hf_token.clone();
     let (listings, warnings) =
@@ -466,20 +466,20 @@ pub(crate) async fn catalog_download(
 ) -> Result<dto::AudioCatalogInstall, String> {
     let snapshot = catalog_cached(state)
         .await
-        .ok_or("catalog unavailable — refresh the catalog first")?;
+        .ok_or("Catalog unavailable — refresh the catalog first")?;
     let spec = snapshot
         .specs
         .iter()
         .find(|s| s.family == family)
-        .ok_or_else(|| format!("unknown model family '{family}'"))?;
+        .ok_or_else(|| format!("Unknown model family '{family}'"))?;
     let pkg = spec
         .packages
         .iter()
         .find(|p| p.id == package)
-        .ok_or_else(|| format!("unknown package '{package}' in family '{family}'"))?;
+        .ok_or_else(|| format!("Unknown package '{package}' in family '{family}'"))?;
     let repo = spec
         .package_repo(pkg)
-        .ok_or_else(|| format!("package '{package}' names no download source"))?
+        .ok_or_else(|| format!("The package '{package}' names no download source"))?
         .to_string();
     // The spec's pin, unless the setting says latest (audio/pins.rs).
     let mode = state.snapshot().settings.audio.catalog_revision;

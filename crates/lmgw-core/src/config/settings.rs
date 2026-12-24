@@ -450,6 +450,11 @@ pub struct Settings {
     /// knowledge base and then never let it say anything.
     #[serde(default = "default_chat_kb_budget_tokens")]
     pub chat_kb_budget_tokens: u32,
+    /// A conversation answered by a cloud model gets a title from that
+    /// model after its first reply too (`web/chat/model_title.rs`). Off: only
+    /// a conversation on a local model does.
+    #[serde(default)]
+    pub chat_titles_from_cloud: bool,
     /// The image and audio tools' default models (chat-media-tools design
     /// §3.8): what `image__generate`, `image__edit`, `audio__speak` and
     /// `audio__transcribe` use when a call leaves out `model`, and the
@@ -507,7 +512,7 @@ pub struct Settings {
     /// owner changes what "default" means.
     #[serde(default)]
     pub docs_search: DocsSearchSettings,
-    /// Settings › Documents (document-conversion design §4.4): the tool
+    /// Settings › Document conversion (document-conversion design §4.4): the tool
     /// pool's size so far.
     #[serde(default)]
     pub documents: DocumentsSettings,
@@ -658,6 +663,7 @@ impl Default for Settings {
             chat_turn_detection: default_chat_turn_detection(),
             chat_voice_audio_input: default_chat_voice_audio_input(),
             chat_kb_budget_tokens: default_chat_kb_budget_tokens(),
+            chat_titles_from_cloud: false,
             chat_media_defaults: Default::default(),
             docs_ingest_reply_tokens: default_docs_ingest_reply_tokens(),
             docs_embed_batch: default_docs_embed_batch(),

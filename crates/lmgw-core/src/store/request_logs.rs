@@ -100,6 +100,10 @@ pub struct RequestLogRow {
     /// no price on file, an answer that ended before its usage was reported
     /// — migration 0092.
     pub price_note: Option<String>,
+    /// The stored Chat thread the request was a turn of; `NULL` for every
+    /// other row — migration 0119.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_thread_id: Option<i64>,
 }
 
 fn log_from_row(row: &sqlx::sqlite::SqliteRow) -> RequestLogRow {
@@ -155,6 +159,7 @@ fn log_from_row(row: &sqlx::sqlite::SqliteRow) -> RequestLogRow {
         via: row.get("via"),
         service_tier: row.get("service_tier"),
         price_note: row.get("price_note"),
+        chat_thread_id: row.get("chat_thread_id"),
     }
 }
 
@@ -233,6 +238,9 @@ pub struct NewRequestLog {
     /// `requested_alias`: the fallback alias that answered
     /// ([`crate::config::Route::priced_alias`]). `None` = the requested one.
     pub priced_alias: Option<String>,
+    /// The stored Chat thread the request was a turn of
+    /// ([`crate::proxy::KeyRef::chat_thread`]).
+    pub chat_thread_id: Option<i64>,
 }
 
 impl Default for NewRequestLog {
@@ -273,6 +281,7 @@ impl Default for NewRequestLog {
             service_tier: None,
             price_note: None,
             priced_alias: None,
+            chat_thread_id: None,
         }
     }
 }
@@ -355,10 +364,11 @@ pub async fn insert_request_log(pool: &SqlitePool, l: &NewRequestLog) -> DbResul
             predicted_n, fallback_reason, rung, degraded,
             audio_in_ms, chars_in, images_out, cost_units_micro,
             price_per_audio_minute, price_per_mchar, price_per_image, price_per_request,
-            approved_by, via, service_tier, price_note, priced_alias, budget_floor_micro)
+            approved_by, via, service_tier, price_note, priced_alias, budget_floor_micro,
+            chat_thread_id)
          VALUES (?39,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
                  ?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,
-                 ?38,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56)",
+                 ?38,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56,?57)",
     )
     .bind(&l.client_key)
     .bind(&l.ingress_proto)
@@ -424,6 +434,7 @@ pub async fn insert_request_log(pool: &SqlitePool, l: &NewRequestLog) -> DbResul
     // What budgets count for an unpriced row with a lower bound (migration
     // 0094; openai egress design §6.1, §13).
     .bind(l.cost.budget_floor_micro)
+    .bind(l.chat_thread_id)
     .execute(&mut *tx)
     .await?;
     let id = res.last_insert_rowid();

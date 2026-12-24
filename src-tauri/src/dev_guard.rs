@@ -42,9 +42,10 @@
 //!   file at every icon change and the current one when it is dropped; the id
 //!   and the counter are the installed app's too, so a dev quit or hold
 //!   toggle deleted the installed tray's icon file (WP11 review m2). A debug
-//!   build writes into `<data dir>/tray-icon`, and its tooltip names it
+//!   build writes into `<data dir>/tray-icon`, and the tray names it
 //!   `lmgw (dev)` with its data dir, so "Stop all models" is not clicked on the
-//!   wrong tray.
+//!   wrong tray: in the menu's status line on Linux, whose tray exports no
+//!   tooltip, and in the tooltip elsewhere.
 
 use std::path::{Path, PathBuf};
 
@@ -140,6 +141,18 @@ pub(crate) fn tray_label(debug_build: bool) -> &'static str {
         "lmgw (dev)"
     } else {
         "lmgw"
+    }
+}
+
+/// Who the tray is, as its menu's status line begins: on Linux a debug
+/// build adds its data dir there, since the tray (libayatana-appindicator)
+/// exports no tooltip to say it in ([`tray_tooltip`] elsewhere).
+pub(crate) fn tray_head(data_dir: &Path, debug_build: bool) -> String {
+    let label = tray_label(debug_build);
+    if debug_build && cfg!(target_os = "linux") {
+        format!("{label} · {}", data_dir.display())
+    } else {
+        label.to_string()
     }
 }
 
@@ -262,6 +275,18 @@ mod tests {
             tray_tooltip(dir, false, false, Some("Restart the computer.")),
             "lmgw — Restart the computer."
         );
+    }
+
+    #[test]
+    fn the_status_line_names_a_debug_builds_data_dir_on_linux() {
+        let dir = Path::new("/srv/dev-copy");
+        assert_eq!(tray_head(dir, false), "lmgw");
+        let want = if cfg!(target_os = "linux") {
+            "lmgw (dev) · /srv/dev-copy"
+        } else {
+            "lmgw (dev)"
+        };
+        assert_eq!(tray_head(dir, true), want);
     }
 
     #[test]

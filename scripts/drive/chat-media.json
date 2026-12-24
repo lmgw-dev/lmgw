@@ -734,7 +734,7 @@
   "label": "the folder is listed"
  },
  {
-  "js": "(() => { const f = [...document.querySelectorAll('.thread-folder')].find(f => f.textContent.includes('Lighthouses __THREAD__')); f.querySelector('.row-menu-btn').click(); return 'menu'; })()"
+  "js": "(() => { const f = [...document.querySelectorAll('.thread-folder')].find(f => f.textContent.includes('Lighthouses __THREAD__')); f.nextElementSibling.querySelector('.row-menu-btn').click(); return 'menu'; })()"
  },
  {
   "wait": 0.4
@@ -848,7 +848,7 @@
   "shot": "22-thread-media-defaults"
  },
  {
-  "js": "(() => { const b = document.querySelector(\".chat-settings-save .btn.primary\"); if (!b) return 'missing .chat-settings-save .btn.primary'; b.click(); return 'clicked'; })()"
+  "js": "(() => { const b = document.querySelector(\".chat-settings .save-toast .btn.suggested\"); if (!b) return 'missing .chat-settings .save-toast .btn.suggested'; b.click(); return 'clicked'; })()"
  },
  {
   "until": "__cm.poll('v2', '/chat/api/media/defaults?thread=__THREAD__', v => v.resolved?.generate === 'image/mock-turbo' && v.thread?.generate === 'image/mock-turbo' && v.inherited?.generate === 'cloud-image')",
@@ -897,7 +897,7 @@
   "label": "the model's default voice is picked, with no name box"
  },
  {
-  "js": "(() => { const b = document.querySelector(\".chat-settings-save .btn.primary\"); if (!b) return 'missing .chat-settings-save .btn.primary'; b.click(); return 'clicked'; })()"
+  "js": "(() => { const b = document.querySelector(\".chat-settings .save-toast .btn.suggested\"); if (!b) return 'missing .chat-settings .save-toast .btn.suggested'; b.click(); return 'clicked'; })()"
  },
  {
   "until": "__cm.poll('v3', '/chat/api/media/defaults?thread=__THREAD__', v => v.thread?.speak === 'tts-mock' && v.thread?.voice === '')",
@@ -946,7 +946,7 @@
   "shot": "22b-thread-cloud-voice"
  },
  {
-  "js": "(() => { const b = document.querySelector(\".chat-settings-save .btn.primary\"); if (!b) return 'missing .chat-settings-save .btn.primary'; b.click(); return 'clicked'; })()"
+  "js": "(() => { const b = document.querySelector(\".chat-settings .save-toast .btn.suggested\"); if (!b) return 'missing .chat-settings .save-toast .btn.suggested'; b.click(); return 'clicked'; })()"
  },
  {
   "until": "__cm.poll('v4', '/chat/api/media/defaults?thread=__THREAD__', v => v.thread?.voice === 'alloy' && v.resolved?.speak === 'tts-mock' && v.resolved?.voice === 'alloy')",

@@ -13,10 +13,11 @@
 /* The page: search first, one centred column (modern design WP8). */
 .find-page .page-body { padding-top: 28px; }
 .find-page .mf { margin: 0 auto; }
-/* From 1600px of pane, the two lists sit in a second column beside the card. */
+/* From 1600px of pane, the two lists sit in a second column beside the card;
+   with no list to show yet the search stays one centred column. */
 @container pane (width >= 1600px) {
-  .find-page .mf { max-width: 1480px; display: grid; align-items: start; column-gap: 32px;
-    grid-template-columns: minmax(0, 760px) minmax(0, 1fr); }
+  .find-page .mf:has(> .mf-side > *) { max-width: 1480px; display: grid; align-items: start;
+    column-gap: 32px; grid-template-columns: minmax(0, 760px) minmax(0, 1fr); }
 }
 
 /* the box: a rounded search field with its glyph, Find the suggested pill */
@@ -50,8 +51,8 @@
 .mf-mark { flex: none; margin-top: 1px; }
 .mf-can { margin: 0; color: var(--text); }
 .mf-line { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
-.mf-line.mf-warn { color: var(--amber); }
-.mf-other .link-btn, .mf-uploads .link-btn { color: var(--accent); padding: 0; font-size: inherit; }
+.mf-line.mf-warn { color: var(--amber-text); }
+.mf-other .link-btn, .mf-uploads .link-btn { color: var(--accent-text); padding: 0; font-size: inherit; }
 .mf-other .link-btn:hover:not(:disabled), .mf-uploads .link-btn:hover { text-decoration: underline; }
 .mf-other .link-btn:disabled { color: var(--text-3); cursor: default; }
 .mf-metered { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
@@ -63,7 +64,7 @@
 .fs-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .fs-signals.compact { flex: none; flex-wrap: nowrap; gap: 4px; }
 .fs-badge { gap: 5px; white-space: nowrap; max-width: 100%; }
-.fs-signals.compact .fs-badge { height: 20px; padding: 0 7px; font-size: 11px; max-width: 220px; }
+.fs-signals.compact .fs-badge { height: 20px; padding: 0 7px; font-size: var(--fs-2xs); max-width: 220px; }
 .fs-badge .fs-key { color: var(--text-2); font-weight: 500; }
 .fs-badge .fs-val { overflow: hidden; text-overflow: ellipsis; }
 .fs-ico { flex: none; }
@@ -72,7 +73,7 @@
 .wiz-file:has(.fs-signals) .wiz-name { flex: 1 1 24ch; min-width: 0; overflow-wrap: anywhere; }
 svg.i.fs-ico { width: 12px; height: 12px; stroke-width: 2.6; }
 .fs-glyph { display: inline-flex; align-items: center; justify-content: center; width: 12px;
-  font-weight: 700; font-size: 11px; line-height: 1; }
+  font-weight: 700; font-size: var(--fs-2xs); line-height: 1; }
 .fs-ctx { font-size: var(--fs-sm); white-space: nowrap; }
 .fs-fold { margin-top: 0; }
 .fs-fold > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-sm); }

@@ -7,7 +7,7 @@
 //! |---|---|
 //! | TIFF | `II*\0` or `MM\0*` |
 //! | legacy Excel (`xls`) | an OLE2 file with a `Workbook` (BIFF8) or `Book` (BIFF5) stream |
-//! | Outlook `.msg` | an OLE2 file with `__properties_version1.0` (refused by name, not read yet) |
+//! | Outlook message (`msg`) | an OLE2 file with a `__properties_version1.0` stream ([MS-OXMSG]: a message's properties) |
 //! | EPUB | a ZIP whose `mimetype` entry is `application/epub+zip` |
 //! | e-mail (`eml`) | a header block of RFC 5322 fields with `From` and two more known ones |
 //! | HTML | `<!doctype html`, `<html`, `<head` or `<body` first (after a BOM, an XML declaration, comments and white space) |
@@ -86,7 +86,7 @@ fn ole2(bytes: &[u8]) -> Result<Sniffed, SniffError> {
         return ok(Kind::Office, "application/vnd.ms-excel", "xls");
     }
     if file.is_stream("/__properties_version1.0") {
-        return Err(SniffError::OutlookMessage);
+        return ok(Kind::Office, "application/vnd.ms-outlook", "msg");
     }
     Err(SniffError::LegacyOffice)
 }
@@ -305,5 +305,36 @@ mod tests {
         let mut b = OLE_MAGIC.to_vec();
         b.extend_from_slice(&[0; 600]);
         assert_eq!(sub(&b), Err(SniffError::LegacyOffice));
+    }
+
+    /// A compound file with the streams `names`.
+    fn ole2_with(names: &[&str]) -> Vec<u8> {
+        use std::io::Write;
+        let mut f = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        for n in names {
+            f.create_stream(n).unwrap().write_all(&[0; 40]).unwrap();
+        }
+        f.flush().unwrap();
+        f.into_inner().into_inner()
+    }
+
+    #[test]
+    fn an_outlook_message_is_an_ole2_file_with_message_properties() {
+        let msg = ole2_with(&["/__properties_version1.0", "/__substg1.0_0037001F"]);
+        assert_eq!(sub(&msg), Ok((Kind::Office, "msg")));
+        assert_eq!(
+            sniff_convert(&msg).map(|s| s.mime),
+            Ok("application/vnd.ms-outlook")
+        );
+        // Chat's sniffer still knows no OLE2 file apart.
+        assert_eq!(super::super::sniff(&msg), Err(SniffError::LegacyOffice));
+        // A workbook that happens to hold such a stream is a workbook, and
+        // an OLE2 file of no known kind stays what it was.
+        let book = ole2_with(&["/Workbook", "/__properties_version1.0"]);
+        assert_eq!(sub(&book), Ok((Kind::Office, "xls")));
+        assert_eq!(
+            sub(&ole2_with(&["/Contents"])),
+            Err(SniffError::LegacyOffice)
+        );
     }
 }

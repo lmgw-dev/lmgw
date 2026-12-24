@@ -49,6 +49,10 @@ impl ThreadMcp {
     }
 }
 
+/// The title of a conversation that has none yet: what a new one is stored
+/// with, and what every "is it still untitled" check compares against.
+pub const UNTITLED: &str = "New conversation";
+
 /// A persisted chat conversation with its own model + sampling settings.
 ///
 /// `Default` so a thread built in memory (a temporary chat, design §7) names
@@ -98,6 +102,10 @@ pub struct ChatThread {
     /// it lists under that agent's Runs tab. `None` for every thread opened
     /// from the Chat page, which is every thread that predates the catalog.
     pub agent_id: Option<String>,
+    /// Where the title came from: `derived`, `model` or `user` (migration
+    /// 0120, [`TitleSource`]). Not on the wire.
+    #[serde(skip)]
+    pub title_source: String,
     /// Sits above the date groups in the sidebar and never auto-archives or
     /// auto-purges (chat-archive-pin-attachments design §1).
     pub pinned: bool,
@@ -167,6 +175,14 @@ pub fn carries_self_admin(tools: &[ThreadMcp]) -> bool {
 pub struct ChatMessageRow {
     pub id: i64,
     pub thread_id: i64,
+    /// The message before this one in its line (migration 0122): `None` for
+    /// a thread's first message. A message's children are the answers given
+    /// to it, more than one when it was answered again ([`super::chat_tree`]).
+    pub parent_id: Option<i64>,
+    /// Whether the conversation follows this message among its parent's
+    /// children: exactly one of them is chosen, the others are kept aside
+    /// as the earlier (or later) answers.
+    pub chosen: bool,
     pub role: String,
     pub content: String,
     /// Reasoning / "thinking" trace for reasoning models (empty otherwise).
@@ -225,10 +241,31 @@ pub struct ChatMessageRow {
     /// the JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<lmgw_api_types::chat::MessageTask>,
+    /// How a reply ended when it was not the model's whole answer
+    /// (migration 0117); `None` for a whole answer and every other role,
+    /// and then left out of the JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<lmgw_api_types::chat_threads::TurnEnd>,
+    /// What went wrong, in a sentence, for a `failed` or `cut` reply; left
+    /// out of the JSON otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A `failed` reply's code and facts, as its turn's `error` frame said
+    /// them (migration 0118); left out of the JSON otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_facts: Option<lmgw_api_types::chat_frames::TurnErrorFacts>,
     pub created_at: String,
 }
 
 impl ChatMessageRow {
+    /// A reply refused or failed before any answer came: kept so the
+    /// thread says what happened, left out of what later turns send.
+    pub fn is_failed(&self) -> bool {
+        self.end == Some(lmgw_api_types::chat_threads::TurnEnd::Failed)
+    }
+
     /// A late MCP task result (MCP Tasks design §2.2): a row of role `tool`,
     /// the only rows that role names. Its task's facts are not asked for: a
     /// row whose `task` does not read is still placed as a result
@@ -271,6 +308,7 @@ fn chat_thread_from_row(row: &sqlx::sqlite::SqliteRow) -> ChatThread {
         reasoning_effort: row.get("reasoning_effort"),
         reasoning_budget: row.get("reasoning_budget"),
         agent_id: row.get("agent_id"),
+        title_source: row.get("title_source"),
         pinned: row.get::<i64, _>("pinned") != 0,
         archived_at: row.get("archived_at"),
         folder_id: row.get("folder_id"),
@@ -295,6 +333,8 @@ pub(super) fn chat_message_from_row(row: &sqlx::sqlite::SqliteRow) -> ChatMessag
     ChatMessageRow {
         id: row.get("id"),
         thread_id: row.get("thread_id"),
+        parent_id: row.get("parent_id"),
+        chosen: row.get::<i64, _>("chosen") != 0,
         role: row.get("role"),
         content: row.get("content"),
         reasoning: row.get("reasoning"),
@@ -318,6 +358,16 @@ pub(super) fn chat_message_from_row(row: &sqlx::sqlite::SqliteRow) -> ChatMessag
         task: row
             .get::<Option<String>, _>("task")
             .and_then(|t| serde_json::from_str(&t).ok()),
+        end: row
+            .get::<Option<String>, _>("turn_end")
+            .as_deref()
+            .and_then(lmgw_api_types::chat_threads::TurnEnd::parse),
+        error: row.get("turn_error"),
+        error_code: row.get("turn_error_code"),
+        // Written by this process: facts that do not parse read as none.
+        error_facts: row
+            .get::<Option<String>, _>("turn_error_facts")
+            .and_then(|f| serde_json::from_str(&f).ok()),
         created_at: row.get("created_at"),
     }
 }
@@ -340,11 +390,13 @@ pub async fn create_chat_thread_with_prompt(
 ) -> DbResult<i64> {
     let mut tx = super::begin_write(pool).await?;
     let res = sqlx::query(
-        "INSERT INTO chat_threads (model_alias, kind, system_prompt) VALUES (?1, ?2, ?3)",
+        "INSERT INTO chat_threads (model_alias, kind, system_prompt, title_source, title)
+         VALUES (?1, ?2, ?3, 'derived', ?4)",
     )
     .bind(model_alias)
     .bind(kind)
     .bind(system_prompt)
+    .bind(UNTITLED)
     .execute(&mut *tx)
     .await?;
     let id = res.last_insert_rowid();
@@ -374,14 +426,16 @@ pub async fn create_agent_chat_thread(
     let res = sqlx::query(
         // The catalog is the owner's: its tools' rules are the floor.
         "INSERT INTO chat_threads
-           (model_alias, system_prompt, temperature, kind, mcp_tools, agent_id, approval_floor)
-         VALUES (?1, ?2, ?3, 'chat', ?4, ?5, ?4)",
+           (model_alias, system_prompt, temperature, kind, mcp_tools, agent_id, approval_floor,
+            title)
+         VALUES (?1, ?2, ?3, 'chat', ?4, ?5, ?4, ?6)",
     )
     .bind(model_alias)
     .bind(system_prompt)
     .bind(temperature)
     .bind(mcp)
     .bind(agent_id)
+    .bind(UNTITLED)
     .execute(&mut *tx)
     .await?;
     let id = res.last_insert_rowid();
@@ -912,18 +966,41 @@ pub(super) fn media_defaults_column(m: &lmgw_api_types::chat_media::MediaDefault
     serde_json::to_string(m).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Set just the title (used to auto-name a thread from its first user
-/// message), recorded in the feed as `by`'s.
+/// Where a thread's title came from (`chat_threads.title_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleSource {
+    /// Its first message's first line.
+    Derived,
+    /// Its own model's, after the first reply.
+    Model,
+    /// Renamed by hand.
+    User,
+}
+
+impl TitleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Derived => "derived",
+            Self::Model => "model",
+            Self::User => "user",
+        }
+    }
+}
+
+/// Set just the title and where it came from (a rename, the first user
+/// message's line), recorded in the feed as `by`'s.
 pub async fn set_chat_thread_title(
     pool: &SqlitePool,
     id: i64,
     title: &str,
+    source: TitleSource,
     by: feed::By<'_>,
 ) -> DbResult<()> {
     let mut tx = super::begin_write(pool).await?;
-    sqlx::query("UPDATE chat_threads SET title=?2 WHERE id=?1")
+    sqlx::query("UPDATE chat_threads SET title=?2, title_source=?3 WHERE id=?1")
         .bind(id)
         .bind(title)
+        .bind(source.as_str())
         .execute(&mut *tx)
         .await?;
     feed::record_thread(&mut tx, feed::kind::THREAD_UPDATED, id, by).await?;
@@ -931,8 +1008,33 @@ pub async fn set_chat_thread_title(
     Ok(())
 }
 
-/// Append a message and bump the thread's `updated_at` so it floats to the top
-/// of the sidebar, in one transaction with its `message.added` record (the
+/// The title thread `id`'s model wrote, kept only while its title is still
+/// the derived one (a rename meanwhile wins); whether it was.
+pub async fn set_model_title(
+    pool: &SqlitePool,
+    id: i64,
+    title: &str,
+    by: feed::By<'_>,
+) -> DbResult<bool> {
+    let mut tx = super::begin_write(pool).await?;
+    let n = sqlx::query(
+        "UPDATE chat_threads SET title=?2, title_source='model'
+         WHERE id=?1 AND title_source='derived'",
+    )
+    .bind(id)
+    .bind(title)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n > 0 {
+        feed::record_thread(&mut tx, feed::kind::THREAD_UPDATED, id, by).await?;
+    }
+    tx.commit().await?;
+    Ok(n > 0)
+}
+
+/// Append a message at the end of the thread's chosen line and bump the
+/// thread's `updated_at` so it floats to the top of the sidebar, in one transaction with its `message.added` record (the
 /// gateway's own: no author). Token counts are `None` for user/system turns.
 #[allow(clippy::too_many_arguments)]
 pub async fn append_chat_message(
@@ -946,10 +1048,12 @@ pub async fn append_chat_message(
     ir_messages: Option<&str>,
 ) -> DbResult<i64> {
     let mut tx = super::begin_write(pool).await?;
+    let parent = super::chat_tree::line_end_in(&mut tx, thread_id).await?;
     let res = sqlx::query(
         "INSERT INTO chat_messages
-           (thread_id, role, content, reasoning, prompt_tokens, completion_tokens, ir_messages)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+           (thread_id, role, content, reasoning, prompt_tokens, completion_tokens, ir_messages,
+            parent_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )
     .bind(thread_id)
     .bind(role)
@@ -958,6 +1062,7 @@ pub async fn append_chat_message(
     .bind(prompt_tokens)
     .bind(completion_tokens)
     .bind(ir_messages)
+    .bind(parent)
     .execute(&mut *tx)
     .await?;
     let id = res.last_insert_rowid();
@@ -970,10 +1075,22 @@ pub async fn append_chat_message(
     Ok(id)
 }
 
+/// Thread `thread_id`'s conversation as it is followed: its chosen line
+/// (`chat_tree`), first to last. What a turn sends, an export writes as its
+/// transcript and the thread's read lists.
 pub async fn list_chat_messages(
     pool: &SqlitePool,
     thread_id: i64,
 ) -> DbResult<Vec<ChatMessageRow>> {
+    Ok(super::chat_tree::line(
+        thread_id,
+        list_chat_tree(pool, thread_id).await?,
+    ))
+}
+
+/// Every message of thread `thread_id`, the answers kept aside and what
+/// follows them included, in the order they were written.
+pub async fn list_chat_tree(pool: &SqlitePool, thread_id: i64) -> DbResult<Vec<ChatMessageRow>> {
     let rows = sqlx::query("SELECT * FROM chat_messages WHERE thread_id = ?1 ORDER BY id")
         .bind(thread_id)
         .fetch_all(pool)

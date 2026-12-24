@@ -8,11 +8,11 @@ use leptos::task::spawn_local;
 use lmgw_api_types::{RowSaved, UpstreamQuota};
 use serde_json::json;
 
-use crate::fmt::local_datetime;
+use crate::fmt::{local_clock_hm, local_day};
 use crate::widgets::{ActionRow, PrefGroup};
 
 /// When `unix_s` is, in the reader's local time: the clock time ("14:02")
-/// on the day it is read, with the date on any other ("2026-10-26 14:07"),
+/// on the day it is read, with the day on any other ("Thu 26 Nov, 14:07"),
 /// so a check due tomorrow does not read as one due today. `None` past what
 /// a date can say (a `Retry-After` of millennia).
 fn when(unix_s: i64, now_s: i64) -> Option<String> {
@@ -20,10 +20,13 @@ fn when(unix_s: i64, now_s: i64) -> Option<String> {
     if unix_s.unsigned_abs() > 8_640_000_000_000 {
         return None;
     }
-    let t = local_datetime(unix_s as f64);
-    let same_day = t.get(..10) == local_datetime(now_s as f64).get(..10);
-    t.get(if same_day { 11..16 } else { 0..16 })
-        .map(String::from)
+    let (t, now) = (unix_s as f64, now_s as f64);
+    let day = local_day(t);
+    Some(if day == local_day(now) {
+        local_clock_hm(t)
+    } else {
+        format!("{day}, {}", local_clock_hm(t))
+    })
 }
 
 /// The line under the row: since when, what happens meanwhile, and when the
@@ -72,10 +75,10 @@ pub(super) fn QuotaGroup(
             let _ = busy.try_set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Checking the quota", v.message);
                     cleared.run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Checking the quota", e),
             }
         });
     };

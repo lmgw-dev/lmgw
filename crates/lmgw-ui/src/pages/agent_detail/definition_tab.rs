@@ -4,9 +4,10 @@ use lmgw_api_types::{AgentDetail, AgentField, AgentImportReport};
 use serde_json::json;
 
 use super::*;
-use crate::pages::agents::short_ts;
+use crate::fmt::stored_time;
 use crate::widgets::nav_split::SaveKey;
 use crate::widgets::schema_form::{access_of, label_of, RELABEL_NOTE, RELABEL_SUMMARY};
+use crate::widgets::Busy;
 use crate::widgets::{use_toasts, Explain, SaveToast, WireName};
 
 // ---------------------------------------------------------------------------
@@ -46,9 +47,9 @@ pub(super) fn DefinitionTab(
         mount_rows.with(|m| unbound_line(&m.iter().map(|f| f.name.clone()).collect::<Vec<_>>()))
     };
     let scope_models = Memo::new(move |_| d.with(|d| d.token.scope_models.clone()));
-    let updated = Memo::new(move |_| d.with(|d| short_ts(&d.updated_at)));
+    let updated = Memo::new(move |_| d.with(|d| stored_time(&d.updated_at)));
     // The one warning that is about the token rather than about the manifest
-    // (principals §3.10): while *require gateway API keys* is off, an anonymous
+    // (principals §3.10): while *Require a client key on /v1* is off, an anonymous
     // caller holds `Inference`, so this token's scope, allow-list and budget
     // bind only a container that bothers to present it. Non-blocking, and it
     // belongs with the token rather than in the Run tab's list.
@@ -84,7 +85,7 @@ pub(super) fn DefinitionTab(
                 Ok(r) => {
                     lines.set(report_lines(&r));
                     if !r.validate_only {
-                        toasts.ok("manifest saved");
+                        toasts.ok_for("Saving the manifest", "Manifest saved");
                         // What was sent is stored: the re-read may replace
                         // it with the canonical form. Typing since stays.
                         base.set(body["manifest"].as_str().unwrap_or_default().to_string());
@@ -115,14 +116,14 @@ pub(super) fn DefinitionTab(
             // Which models this agent's bearer can reach (par:PAR-7): it
             // changes with every saved model field, and the token advisory
             // below talks about it.
-            <span class="dim def-scope" title="the model scope of this agent's own token">
+            <span class="dim def-scope" title="the model scope of this agent's own key">
                 {move || {
                     let models = scope_models.get();
                     if models.is_empty() {
-                        "Its token reaches any model".into_any()
+                        "Its key reaches any model".into_any()
                     } else {
                         view! {
-                            <span>"Its token reaches"</span>
+                            <span>"Its key reaches"</span>
                             {models.into_iter().map(|m| view! { <span class="chip mono-sm">{m}</span> }).collect_view()}
                         }
                             .into_any()
@@ -143,9 +144,9 @@ pub(super) fn DefinitionTab(
             <span class="spacer"></span>
             <button
                 class="btn flat"
-                disabled=move || busy.get()
+                aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
                 title="Check the editor's manifest without writing it"
-                on:click=move |_| send(true)
+                on:click=Busy::new(busy).press(move |_| send(true))
             >
                 {move || if busy.get() { "Checking…" } else { "Validate" }}
             </button>
@@ -168,7 +169,7 @@ pub(super) fn DefinitionTab(
                             <b>{m}</b>
                             <span class="detail">
                                 "The checkbox is "
-                                <i>"require gateway API keys on /v1"</i>
+                                <i>"Require a client key on /v1"</i>
                                 ", under "
                                 <a href=crate::pages::settings_href("auth_enabled")>
                                     "Settings → Network & access"
@@ -200,8 +201,8 @@ pub(super) fn DefinitionTab(
                 .then(|| {
                     view! {
                         <p class="dim mini-note">
-                            "Export: the manifest only — never the token, the provenance or the "
-                            "dev_url. Nothing about this agent is local to this machine."
+                            "Export: the manifest only — never the key, the provenance or the "
+                            "dev server. Nothing about this agent is local to this machine."
                         </p>
                     }
                 })}

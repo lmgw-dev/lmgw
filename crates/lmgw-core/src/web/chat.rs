@@ -41,9 +41,16 @@ use crate::proxy::{self, drive_upstream};
 use crate::state::SharedState;
 use crate::store::{self, ChatThread};
 
+pub(super) mod model_title;
 mod rows;
 mod settings;
 mod stopped;
+/// A new thread's title from its first message.
+mod title;
+/// The answers to one message kept side by side: choosing among them, and
+/// what a regenerate answers.
+pub(super) mod variants;
+pub(super) use title::derive_title;
 
 pub use rows::{thread_rows, RowsQuery};
 pub use settings::update_thread;
@@ -224,8 +231,9 @@ fn temporary_refusal(what: &str) -> Response {
     )
 }
 
-/// `GET /chat/api/threads/{id}` — thread settings + full message history,
-/// each message carrying its own `attachments`, plus the thread's
+/// `GET /chat/api/threads/{id}` — thread settings + the conversation as it
+/// is followed (its chosen line: `store::chat_tree`), each message carrying
+/// its own `attachments` and a reply given more than once its `variants`, plus the thread's
 /// `draft_attachments` (chat-archive-pin-attachments design §2). The thread
 /// carries `continue: {ok, reason}` — whether its last reply can be continued
 /// (chat-complete design §3).
@@ -243,18 +251,35 @@ pub async fn get_thread(
     let repo = ChatRepo::of(id);
     let thread = match repo.thread_as(&state, &caller, id).await {
         Ok(Some(t)) => t,
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => return read_failed("the thread", e),
     };
-    let messages = match repo.messages(&state, id).await {
+    match detail(&state, repo, &thread).await {
+        Ok(d) => Json(chat_wire::wire(&d)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// `thread` as `GET /chat/api/threads/{id}` answers it: its chosen line,
+/// each reply given more than once naming the other answers (`variants`).
+/// `Err` is the answer to give when a read failed.
+pub(super) async fn detail(
+    state: &SharedState,
+    repo: ChatRepo,
+    thread: &ChatThread,
+) -> Result<ThreadDetail, Response> {
+    let id = thread.id;
+    let tree = match repo.tree(state, id).await {
         Ok(m) => m,
-        Err(e) => return read_failed("the thread's messages", e),
+        Err(e) => return Err(read_failed("the thread's messages", e)),
     };
-    let mut atts = match repo.attachments_meta(&state, id).await {
+    let nodes = store::chat_tree::nodes(&tree);
+    let messages = store::chat_tree::line(id, tree);
+    let mut atts = match repo.attachments_meta(state, id).await {
         Ok(a) => a,
-        Err(e) => return read_failed("the thread's attachments", e),
+        Err(e) => return Err(read_failed("the thread's attachments", e)),
     };
-    chat_attach_gate::annotate_drafts(&state, &thread, &mut atts).await;
+    chat_attach_gate::annotate_drafts(state, thread, &mut atts).await;
     let mut by_message: HashMap<i64, Vec<&store::ChatAttachmentMeta>> = HashMap::new();
     let mut drafts: Vec<&store::ChatAttachmentMeta> = Vec::new();
     for a in &atts {
@@ -271,19 +296,19 @@ pub async fn get_thread(
             chat_wire::message(m, own)
         })
         .collect();
+    let wire_messages = chat_wire::with_variants(wire_messages, &nodes);
     let snap = state.snapshot();
-    let mut thread_v = chat_wire::thread(&state, &thread).await;
-    thread_v.continue_state = Some(chat_turn::continue_state(&snap, &thread, last));
+    let mut thread_v = chat_wire::thread(state, thread).await;
+    thread_v.continue_state = Some(chat_turn::continue_state(&snap, thread, last));
     // Its MCP tasks still running or waiting to enter it (MCP Tasks design
     // §5.1).
-    let tasks = super::chat_tasks::thread_tasks(&state, id).await;
-    Json(chat_wire::wire(&ThreadDetail {
+    let tasks = super::chat_tasks::thread_tasks(state, id).await;
+    Ok(ThreadDetail {
         thread: thread_v,
         messages: wire_messages,
         draft_attachments: drafts.iter().map(|a| chat_wire::attachment(a)).collect(),
         tasks,
-    }))
-    .into_response()
+    })
 }
 
 /// `POST /chat/api/threads/{id}/pin` — pinning an archived thread also
@@ -311,7 +336,8 @@ pub async fn pin_thread(
 
 /// `POST /chat/api/threads/{id}/title` — rename by hand. Cosmetic like pin:
 /// no steer or toolset check. The first send names only a thread still
-/// called "New chat", so a title set here is never replaced.
+/// called "New conversation" ([`store::UNTITLED`]), so a title set here is
+/// never replaced.
 pub async fn rename_thread(
     State(state): State<SharedState>,
     caller: Caller,
@@ -334,7 +360,10 @@ pub async fn rename_thread(
             "the title is empty after trimming",
         );
     }
-    if let Err(e) = repo.set_title(&state, id, title, &caller).await {
+    if let Err(e) = repo
+        .set_title(&state, id, title, store::TitleSource::User, &caller)
+        .await
+    {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
     }
     drop(held);
@@ -355,7 +384,7 @@ pub(super) async fn reach_held(
     id: i64,
 ) -> Result<crate::web::chat_live::HistoryWrite, Response> {
     let repo = ChatRepo::of(id);
-    let missing = || err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+    let missing = || err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     if !matches!(repo.thread_as(state, caller, id).await, Ok(Some(_))) {
         return Err(missing());
     }
@@ -403,7 +432,7 @@ pub async fn archive_thread(
 pub(super) async fn respond_with_thread(state: &SharedState, caller: &Caller, id: i64) -> Response {
     match ChatRepo::of(id).thread_as(state, caller, id).await {
         Ok(Some(t)) => Json(thread_json(state, &t).await).into_response(),
-        Ok(None) => err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }
 }
@@ -541,7 +570,7 @@ pub async fn upload_attachment(
 ) -> Response {
     let repo = ChatRepo::of(id);
     let Some(thread) = repo.thread_as(&state, &caller, id).await.ok().flatten() else {
-        return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+        return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     };
     let max_mb = state.snapshot().settings.max_body_mb;
     let body = match read_upload_body(body, &headers, max_mb).await {
@@ -694,7 +723,7 @@ pub async fn send(
     };
     let repo = ChatRepo::of(id);
     let Ok(Some(thread)) = repo.thread_as(&state, &caller, id).await else {
-        return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+        return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     };
     // The device's reach first, then whether the bases exist: a device out
     // of the knowledge tools learns neither (review W3-5).
@@ -811,20 +840,26 @@ pub async fn send(
         // Out of a device's reach since the route resolved it (review
         // W4-3): the 404 of any thread that is not there.
         Err(GatewayError::NotFound(_)) => {
-            return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+            return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
         }
         Err(e) => {
             return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
         }
     };
-    if thread.title == "New chat" || thread.title.trim().is_empty() {
+    if thread.title == store::UNTITLED || thread.title.trim().is_empty() {
         let title_source = if !content.is_empty() {
             content.clone()
         } else {
             new_atts.first().map(|a| a.name.clone()).unwrap_or_default()
         };
         let _ = repo
-            .set_title(&state, id, &derive_title(&title_source), &caller)
+            .set_title(
+                &state,
+                id,
+                &derive_title(&title_source),
+                store::TitleSource::Derived,
+                &caller,
+            )
             .await;
     }
 
@@ -832,6 +867,7 @@ pub async fn send(
     // restoring it included (design §1) — is the turn.
     let mode = TurnMode::Fresh {
         user_message_id: Some(user_message_id),
+        under: None,
     };
     let speak = req.speak.then(super::chat_voice::ReadAloud::default);
     let turn = chat_turn::TurnAs {
@@ -954,7 +990,7 @@ pub(super) async fn run_send(
         )
         .await
     {
-        return chat_turn::refuse(&tx, &e).await;
+        return turn.fail(&state, &tx, &e, None).await;
     }
 
     // Resolve the alias exactly like an API client would — including the GPU
@@ -982,7 +1018,7 @@ pub(super) async fn run_send(
             // The GPU hold or a benchmark refuses a local model with no
             // usable fallback here, before admission: `held` all the same.
             super::chat_voice::held_at_resolve(&tx, &ir.model_alias, &f.error).await;
-            return chat_turn::refuse(&tx, &f.error).await;
+            return turn.fail(&state, &tx, &f.error, None).await;
         }
         Err(why) => return turn.report_stop(why, &tx).await,
     };
@@ -1039,7 +1075,7 @@ pub(super) async fn run_send(
             }
             let sent =
                 chat_turn::SentAs::of(chat_turn::answered_by(&state.snapshot(), &f.headers), &ir);
-            return chat_turn::refuse_sent(&tx, &e, sent).await;
+            return turn.fail(&state, &tx, &e, Some(sent)).await;
         }
         Err(why) => {
             // Stopped while waiting for the GPU or a cold start: the
@@ -1171,7 +1207,7 @@ where
                 Default::default(),
             )
             .await;
-            chat_turn::refuse_sent(tx, &e, sent_as).await;
+            turn.fail(state, tx, &e, Some(sent_as)).await;
             return None;
         }
     };
@@ -1267,7 +1303,7 @@ where
                 Default::default(),
             )
             .await;
-            chat_turn::refuse_sent(tx, &f.error, sent_as).await;
+            turn.fail(state, tx, &f.error, Some(sent_as)).await;
             return None;
         }
         Err(why) => {
@@ -1275,7 +1311,7 @@ where
                 // Stopped while the upstream had the request: the prompt
                 // it may be working on counts, as on the stock path (on
                 // the platform, counted locally as a lower bound).
-                let c = proxy::unanswered_cost(&route, ir).await;
+                let c = proxy::unanswered_cost(&route, ir).await.by(why.row_words());
                 record_chat_counted(
                     state,
                     turn.key(),
@@ -1346,7 +1382,7 @@ where
                 Default::default(),
             )
             .await;
-            chat_turn::refuse_sent(tx, &e, sent_as).await;
+            turn.fail(state, tx, &e, Some(sent_as)).await;
             return None;
         }
         Err((status, e)) => {
@@ -1369,7 +1405,7 @@ where
                 Default::default(),
             )
             .await;
-            chat_turn::refuse_sent(tx, &e, sent_as).await;
+            turn.fail(state, tx, &e, Some(sent_as)).await;
             return None;
         }
     };
@@ -1391,6 +1427,8 @@ where
     // counted by (openai egress design §13.4).
     let mut read =
         stopped::Read::counting(route.upstream.protocol == crate::config::Protocol::Openai);
+    // The model's finish reason, when its stream said one (`chat_turn::ends`).
+    let mut finish: Option<crate::ir::FinishReason> = None;
     let drained = drive_upstream(
         resp,
         decoder,
@@ -1452,12 +1490,15 @@ where
                         completion_tokens: u.completion_tokens,
                     },
                 ),
-                StreamDelta::Stop(r) => chat_turn::TurnFrame::of(
-                    "stop",
-                    &frames::StopFrame {
-                        reason: r.to_openai().to_string(),
-                    },
-                ),
+                StreamDelta::Stop(r) => {
+                    finish = Some(r.clone());
+                    chat_turn::TurnFrame::of(
+                        "stop",
+                        &frames::StopFrame {
+                            reason: r.to_openai().to_string(),
+                        },
+                    )
+                }
                 // Server-measured prefill/decode timings (llama.cpp). Live per token
                 // when `timings_per_token` is on, so the panel updates as it streams.
                 StreamDelta::Timings(t) => {
@@ -1530,6 +1571,19 @@ where
     // its claim at the same point).
     drop(admission);
 
+    // How the reply ended, when it was not the whole answer: kept with it
+    // and said in `done`.
+    // A reader gone after the model's finish leaves the whole answer.
+    let (end, end_error) = chat_turn::ends::of(
+        (outcome.aborted || stopped.is_some()) && finish.is_none(),
+        outcome
+            .error
+            .as_ref()
+            .map(|(kind, m)| chat_turn::ends::stream_error(kind, m))
+            .as_deref(),
+        !assistant.is_empty() || !reasoning.is_empty(),
+        finish.as_ref(),
+    );
     // Persist the assistant reply (even if partial / the client went away):
     // a new row, or the continued one grown by it — unless the thread moved
     // on meanwhile.
@@ -1550,9 +1604,23 @@ where
                 // a file.
                 pending: None,
                 tool_files: Vec::new(),
+                end,
+                error: end_error.clone(),
+                error_code: None,
+                error_facts: None,
             },
         )
         .await;
+    model_title::after_reply(
+        state,
+        turn,
+        model_title::Answered {
+            reply_id: saved.id,
+            end,
+            route: Some(route.clone()),
+            fallback: headers.fallback_reason(),
+        },
+    );
 
     let status = if outcome.error.is_some() { 502 } else { 200 };
     // A stop (the turn's, or a reader gone) is the stock path's `canceled`
@@ -1570,6 +1638,10 @@ where
             relayed,
         )
         .await;
+        let c = match stopped {
+            Some(why) => c.by(why.row_words()),
+            None => c,
+        };
         (c.usage, Some(("canceled", c.message)), c.count)
     } else {
         let count = match outcome.usage.reported() {
@@ -1611,14 +1683,24 @@ where
         turn.report_stop(why, tx).await;
         return None;
     }
-    // A stream that broke before it said anything saved nothing: `done
-    // {aborted}`, as for an upstream that refused outright.
+    // A stream that broke before it said anything saved a reply row marked
+    // failed (`chat_turn::ends`), which `done` names; when even that was not
+    // saved, `done {aborted}` alone, as for an upstream that refused
+    // outright.
     if outcome.error.is_some() && assistant.is_empty() && reasoning.is_empty() {
-        let _ = emit(chat_turn::TurnFrame::of(
-            "done",
-            &frames::DoneFrame::aborted(),
-        ))
-        .await;
+        let mut done = frames::DoneFrame::aborted();
+        if saved.saved() {
+            done.saved = Some(frames::DoneSaved {
+                message_id: saved.id,
+                saved: true,
+                model: turn.model().to_string(),
+                answered_by,
+                end,
+                error: end_error,
+                ..Default::default()
+            });
+        }
+        let _ = emit(chat_turn::TurnFrame::of("done", &done)).await;
         return None;
     }
     // A model that reasoned although off was asked — a local template that
@@ -1663,6 +1745,8 @@ where
             // Only when it did, so every other turn's frame is what it was.
             images_note: turn.blind().note(),
             pending_approvals: None,
+            end: end.filter(|_| saved.saved()),
+            error: end_error.filter(|_| saved.saved()),
         }),
     };
     let _ = emit(chat_turn::TurnFrame::of("done", &done)).await;
@@ -1672,23 +1756,6 @@ where
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// First line of the first user message, clipped to a sidebar-friendly length.
-pub(super) fn derive_title(s: &str) -> String {
-    let first = s
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let clipped: String = first.chars().take(48).collect();
-    if clipped.is_empty() {
-        "New chat".to_string()
-    } else if first.chars().count() > 48 {
-        format!("{clipped}…")
-    } else {
-        clipped
-    }
-}
 
 /// Log a chat turn so it shows up in the Logs tab alongside API traffic.
 /// Mirrors the proxy's request log with ingress proto `chat`, charged to

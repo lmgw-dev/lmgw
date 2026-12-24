@@ -14,7 +14,8 @@
 //!
 //! **The routes a task answers on** ([`endpoints`]) are one table, for a
 //! cloud entry and for an override that changes a task: the chat routes by
-//! protocol, the embedding, rerank and image routes, the speech and
+//! protocol, the embedding, rerank and image routes, none for a video model
+//! (no lmgw route serves video; video-generation design §3), the speech and
 //! transcription routes on the OpenAI protocol only (lmgw's `/v1/audio/*`
 //! refuses every other), `/v1/systemone` for a decision model on the OpenAI
 //! protocol only, none for an OpenAI Realtime model, and audio.cpp's
@@ -78,7 +79,11 @@ pub fn endpoints(task: &str, protocol: Protocol) -> Vec<String> {
         // platform has no such route (openai egress design §1.1).
         "decision" if openai && protocol != Protocol::Openai => strings(&["/v1/systemone"]),
         "decision" => Vec::new(),
-        "image_generation" | "video_generation" => strings(&[IMAGE_GENERATIONS_ENDPOINT]),
+        "image_generation" => strings(&[IMAGE_GENERATIONS_ENDPOINT]),
+        // No lmgw route serves video (video-generation design §3): a local
+        // row's is made in the Video lab, in process, and a cloud provider's
+        // video API is not relayed.
+        "video_generation" => Vec::new(),
         "image_edit" => strings(&[IMAGE_GENERATIONS_ENDPOINT, IMAGE_EDITS_ENDPOINT]),
         // `/v1/audio/*` requires an OpenAI-protocol upstream.
         "tts" | "vdes" if openai => strings(&["/v1/audio/speech"]),
@@ -189,6 +194,12 @@ mod tests {
             endpoints("sep", Protocol::OpenaiCompatible),
             ["/v1/tasks/run", "/v1/tasks/stream"]
         );
+        assert_eq!(
+            endpoints("image_generation", Protocol::OpenaiCompatible),
+            ["/v1/images/generations"]
+        );
+        // No route serves video, on any protocol.
+        assert!(endpoints("video_generation", Protocol::OpenaiCompatible).is_empty());
     }
 
     /// `/v1/systemone` is a compatible provider's or llama.cpp's; the OpenAI

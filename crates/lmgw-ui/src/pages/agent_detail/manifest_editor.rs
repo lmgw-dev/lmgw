@@ -71,6 +71,7 @@ pub(super) fn ManifestEditor(text: RwSignal<String>, pane: NodeRef<html::Div>) -
     view! {
         <textarea
             class="input ta mono manifest-editor"
+            aria-label="Agent definition (JSON)"
             spellcheck="false"
             // The height until the first fit a frame later: a row per line,
             // which wrapping only adds to.

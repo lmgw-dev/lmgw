@@ -7,6 +7,8 @@
 # --shots keeps the drive's PNGs (default target/approvals-ui-shots); --dsf renders at that
 # interface scale in a 1440x900 window (default 1.25, the scale the app runs at).
 # Everything started is stopped on exit and the scratch dir (data, Chrome profiles) removed.
+# LMGW_CONTAINER_PREFIX (default lmgw-dev, shared by every dev instance started without it) is the
+# instance's container prefix and the one the drive's --podman-guard watches; give a run its own.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -57,11 +59,12 @@ wait_http "$BASE/api/session"
 TOKEN="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/gateway.log" | grep -o 'lmgw-owner-[0-9a-f]*' | head -1)"
 [ -n "$TOKEN" ] || { echo "no owner token in the gateway log:"; tail -20 "$WORK/gateway.log"; exit 1; }
 
-scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" >/dev/null
+scripts/chat-actions-setup.sh "$TOKEN" "$BASE" "$MOCK_PORT" "$WORK/data" >/dev/null
 curl -fsS -X POST "$BASE/api/op/mcp_server_set" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' \
     -d "{\"action\":\"create\",\"name\":\"notes\",\"transport\":\"stdio\",\"command\":\"python3\",\"args\":\"$PWD/scripts/mock-mcp.py\",\"tool_prefix\":\"notes\"}" >/dev/null
 
 mkdir -p "$SHOTS"
 SIZE="$(python3 -c 'import sys;s=float(sys.argv[1]);print(f"{round(1440/s)}x{round(900/s)}")' "$DSF")"
-python3 scripts/ui-drive.py "$DRIVE" --token "$TOKEN" --base "$BASE" --shots "$SHOTS" --dsf "$DSF" --size "$SIZE"
+python3 scripts/ui-drive.py "$DRIVE" --token "$TOKEN" --base "$BASE" --shots "$SHOTS" --dsf "$DSF" --size "$SIZE" \
+    --podman-guard "${LMGW_CONTAINER_PREFIX:-lmgw-dev}"

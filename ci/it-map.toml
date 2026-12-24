@@ -418,6 +418,16 @@ modules = ["vram_admission", "background_admission", "gpu_contention", "runtime_
 why = "admission and the container lifecycle"
 
 [[map]]
+paths = ["crates/lmgw-core/src/proxy/image_call/video.rs",
+         "crates/lmgw-core/src/proxy/image_call/job.rs",
+         "crates/lmgw-core/src/proxy/image_call/job/*",
+         "crates/lmgw-core/src/labs/progress.rs",
+         "crates/lmgw-core/src/openapi/planes/video_lab.rs",
+         "crates/lmgw-api-types/src/video_lab.rs"]
+modules = ["video_lab", "image_backend", "media_tools", "openapi_"]
+why = "the in-process video call (video-generation design §4): the Video lab's clips and the load test of a vid_gen row go through it, and it shares the job loop with the image tools"
+
+[[map]]
 paths = ["crates/lmgw-core/src/proxy.rs", "crates/lmgw-core/src/proxy/*",
          "crates/lmgw-core/src/sse.rs"]
 modules = ["e2e_proxy", "count_compat", "key_policy", "body_limit", "responses_api",
@@ -439,7 +449,8 @@ why = "the protocol adapters"
 
 [[map]]
 paths = ["crates/lmgw-core/src/extract/*"]
-modules = ["chat_attach_", "chat_attachments", "knowledge", "knowledge_", "documents_media", "documents_media_"]
+modules = ["chat_attach_", "chat_attachments", "knowledge", "knowledge_", "documents_media", "documents_media_",
+           "documents_msg"]
 why = "attachments and knowledge bases read files through it"
 
 [[map]]
@@ -450,9 +461,14 @@ modules = ["documents_convert", "documents_layout_model", "documents_model_", "d
 why = "POST /v1/documents/convert converts through it"
 
 [[map]]
+paths = ["crates/lmgw-core/src/modelinfo/test_admit.rs"]
+modules = ["vram_admission"]
+why = "how a model's load test is admitted: refused at once, with the numbers, where other programs hold the card (vram_admission::model_test_refused)"
+
+[[map]]
 paths = ["crates/lmgw-doc-reader/*"]
-modules = ["documents_convert", "docling_serve", "documents_media", "documents_media_"]
-why = "the reader executable the conversion starts for HTML, EPUB, e-mail, .xls and pictures"
+modules = ["documents_convert", "docling_serve", "documents_media", "documents_media_", "documents_msg"]
+why = "the reader executable the conversion starts for HTML, EPUB, e-mail, Outlook messages, .xls and pictures"
 
 [[map]]
 paths = ["crates/lmgw-core/src/gguf.rs", "crates/lmgw-core/src/gguf/*",
@@ -762,3 +778,20 @@ why = "a device hello's dashboard_url (headless server design §4.3, D42): the p
 paths = ["crates/lmgw-core/src/server/models_page.rs", "crates/lmgw-core/src/server/models_page/*"]
 modules = ["models_paging"]
 why = "Anthropic's paging of GET /v1/models"
+
+[[map]]
+paths = ["crates/lmgw-core/src/modelinfo.rs", "crates/lmgw-core/src/modelinfo/lazy_table.rs",
+         "crates/lmgw-core/src/config/llama_params.rs", "crates/lmgw-core/src/runtime/argv.rs",
+         "crates/lmgw-core/src/ops/local_model.rs", "crates/lmgw-core/src/ops/local_model_checks.rs",
+         "crates/lmgw-core/src/vram/fit_vocab.rs", "crates/lmgw-core/src/llama_caps.rs"]
+modules = ["plan_lazy_table", "plan_pin", "config_hoisting", "runtime_argv", "web_pages",
+           "models_full_wire", "mcp_selfadmin", "vram_chat_footprint", "ops_lazy_mode"]
+why = "a chat row's lazy_mode (--lazy-mode): the plan's value for a per-layer table above 4 GiB, its hoist, argv, save, wire and the footprint it leaves alone"
+
+[[map]]
+paths = ["crates/lmgw-core/src/vram/compute/*", "crates/lmgw-core/src/vram/compute.rs",
+         "crates/lmgw-core/src/vram/plan/chat.rs", "crates/lmgw-core/src/vram/plan/chat/*",
+         "crates/lmgw-core/src/gguf.rs", "crates/lmgw-core/src/gguf/indexer.rs",
+         "crates/lmgw-core/src/vram/qsa_engine.rs"]
+modules = ["vram_qwen4exp_footprint", "vram_chat_footprint"]
+why = "a chat row's KV cache and compute buffers, a sparse-attention indexer's (qwen4exp) among them, and which selection graph its image builds"

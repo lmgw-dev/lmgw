@@ -1,11 +1,11 @@
 //! The docling adapter's `http` sources (document-conversion design ruling
-//! 9, D28, §7.4.1): refused by name while Settings › Documents' "Let callers
+//! 9, D28, §7.4.1): refused by name while Settings › Document conversion' "Let callers
 //! send web addresses" (`documents.fetch_sources`) is off; with it on,
 //! checked against the allowed sites (`documents.source_hosts`) and fetched
 //! through `convert::source_fetch`, whose module doc has the rules.
 //!
 //! - A request without a credential (the anonymous caller, possible while
-//!   "Require gateway API keys on /v1" is off) is refused with a named 401,
+//!   "Require a client key on /v1" is off) is refused with a named 401,
 //!   whatever that setting says: `/v1` answers cross-origin, so a web page
 //!   open on this machine could otherwise read the allowed sites through
 //!   the gateway. Keyless uploads keep working as before.
@@ -149,7 +149,7 @@ fn off(p: &Parsed) -> Refused {
             "lmgw does not fetch web addresses ({} source(s), host(s): {}) unless the owner \
              allows it; send the file itself instead, as a source of kind \"file\" with \
              base64_string, or to /v1/convert/file. The setting that allows web addresses is \
-             Settings › Documents › \"Let callers send web addresses\" \
+             Settings › Document conversion › \"Let callers send web addresses\" \
              (documents.fetch_sources), with the sites it may fetch from listed under \
              \"Allowed sites\" (documents.source_hosts)",
             hosts.len(),

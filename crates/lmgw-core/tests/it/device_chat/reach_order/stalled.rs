@@ -1,7 +1,8 @@
-//! A level's publish while the MCP reconcile that follows it hangs (the
-//! branch review's N-1). An autostart MCP server that takes a connection
-//! and never answers holds the reconcile for as long as its connect waits.
-//! What a level's move does — a device's feed hears its threads go, its
+//! A level's publish beside an MCP server whose connect hangs (the branch
+//! review's N-1). An autostart MCP server that takes a connection and never
+//! answers held the reconcile for as long as its connect waited; the
+//! reconcile now begins that connect and does not wait for it, so the
+//! level's request answers too. What a level's move does — a device's feed hears its threads go, its
 //! session on such a thread closes, a feed opened in between opens at the
 //! new level — follows the publish, not the reconcile. And a feed opened
 //! while the snapshot is behind sends its first bytes at once.
@@ -63,8 +64,8 @@ async fn silent_mcp(w: &World, timeout_ms: u64) -> i64 {
     .unwrap()
 }
 
-/// A `timeout_ms` longer than any test here runs: the reconcile still
-/// waits on the silent server when the test ends.
+/// A `timeout_ms` longer than any test here runs: the silent server's
+/// connect still waits when the test ends.
 const HANGS: u64 = 120_000;
 
 fn says_gone(frames: &[Frame], tid: i64) -> bool {
@@ -73,10 +74,10 @@ fn says_gone(frames: &[Frame], tid: i64) -> bool {
         .any(|f| f.event == "thread.deleted" && f.data["thread_id"] == tid)
 }
 
-/// The owner lowers a device's level while the reconcile after the publish
-/// hangs: the device's feed hears the toolset's thread go, and its session
-/// there closes with the 4004, while the level's request still waits on the
-/// reconcile. They used to wait for it.
+/// The owner lowers a device's level beside a server whose connect hangs:
+/// the device's feed hears the toolset's thread go, its session there
+/// closes with the 4004, and the level's request answers, none of them
+/// waiting for that connect.
 #[tokio::test]
 async fn a_level_drop_plays_at_its_publish_while_the_mcp_reconcile_hangs() {
     let w = world().await;
@@ -96,12 +97,10 @@ async fn a_level_drop_plays_at_its_publish_while_the_mcp_reconcile_hangs() {
         .await
         .expect("the session closes at the publish");
     assert_eq!((end.code, end.reason.clone()), out_of_reach(tools.id));
-    assert!(
-        !level.is_finished(),
-        "the reconcile still hangs: what was heard followed the publish"
-    );
-    level.abort();
-    let _ = level.await;
+    let answered = tokio::time::timeout(Duration::from_secs(10), level)
+        .await
+        .expect("the level's request does not wait for the silent server's connect");
+    assert_eq!(answered.unwrap().unwrap(), 200);
 }
 
 /// A device's feed opened between its level's commit and the publish of
@@ -155,12 +154,11 @@ async fn a_feed_opened_before_the_publish_starts_at_once_and_opens_at_the_new_le
     feed.until(|f| f.iter().any(|f| f.event == "hello")).await;
     let hello = feed.named("hello")[0].data.clone();
     assert_eq!(hello["self_admin"], "off", "{hello}");
-    assert!(
-        !reload.is_finished(),
-        "the reconcile still hangs: hello followed the publish"
-    );
-    reload.abort();
-    let _ = reload.await;
+    tokio::time::timeout(Duration::from_secs(10), reload)
+        .await
+        .expect("the reload does not wait for the silent server's connect")
+        .unwrap()
+        .unwrap();
 }
 
 /// The last review's follow-up: the request whose reload reconciles MCP is

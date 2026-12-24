@@ -168,6 +168,21 @@ pub(super) fn tools() -> Vec<Builtin> {
                     ),
                 ),
                 (
+                    "lazy_mode",
+                    enum_p(
+                        "Where llama.cpp keeps a model's per-layer lookup tables \
+                         (per_layer_token_embd: Qwen4's and DeepSeek 4.1's n-gram table, \
+                         Gemma 4 E-models' per-layer embeddings), which never go on the GPU \
+                         (--lazy-mode). 'off' keeps them in host memory, the fastest, at their \
+                         size in RAM; 'on' reads their rows from disk as each batch needs them, \
+                         for a machine whose RAM is short, at the cost of disk reads per batch \
+                         (needs mmap); 'auto' does that only for a table larger than 4 GiB. \
+                         Omit for llama.cpp's own default (auto). lmgw__local_model_plan sets \
+                         'off' for a table above 4 GiB. Changes nothing on the GPU.",
+                        &["off", "on", "auto"],
+                    ),
+                ),
+                (
                     "fit",
                     enum_p(
                         "Let llama-server shrink UNSET arguments to fit device memory \
@@ -509,7 +524,10 @@ pub(super) fn tools() -> Vec<Builtin> {
                 ),
                 (
                     "warm_start",
-                    bool_p("Start this model's container when lmgw launches."),
+                    bool_p(
+                        "Start with lmgw: loads the model when lmgw starts, so the first \
+                         request does not wait.",
+                    ),
                 ),
                 (
                     "fallback",
@@ -537,7 +555,8 @@ pub(super) fn tools() -> Vec<Builtin> {
                 "Create, update, delete, enable or disable an IMAGE model: a \
                  stable-diffusion.cpp pipeline served by sd-server on \
                  /v1/images/generations (and /v1/images/edits when the row is an edit \
-                 pipeline). This is the class for diffusion models — they have no chat \
+                 pipeline); a video pipeline (modes 'vid_gen') is a row of this class too, \
+                 with no /v1 route: its clips are made in the dashboard's Video lab. This is the class for diffusion models — they have no chat \
                  template and no embeddings, so they are neither a chat nor an aux row. \
                  The whole chain, and the short way round it: lmgw__image_recipes -> \
                  lmgw__image_recipe_add key=<key> (it queues every component and hands back \
@@ -608,7 +627,10 @@ pub(super) fn tools() -> Vec<Builtin> {
                     "modes",
                     str_p(
                         "What this pipeline does, comma-separated: 'img_gen' (the default \
-                         when empty), or 'img_gen,vid_gen' for one that also makes video. \
+                         when empty), 'vid_gen' for one that makes video and no still (Wan, \
+                         LTX, HunyuanVideo: no /v1 route serves it, its clips are made in \
+                         the dashboard's Video lab), or 'img_gen,vid_gen' for one that makes \
+                         both. \
                          This drives task and endpoints on /v1/models before the container \
                          has ever run; it is compared against what the running server \
                          reports and a mismatch becomes a warning, never a silent \
@@ -649,7 +671,10 @@ pub(super) fn tools() -> Vec<Builtin> {
                 ),
                 (
                     "warm_start",
-                    bool_p("Start this model's container when lmgw launches."),
+                    bool_p(
+                        "Start with lmgw: loads the model when lmgw starts, so the first \
+                         request does not wait.",
+                    ),
                 ),
                 (
                     "idle_seconds",
@@ -714,21 +739,29 @@ pub(super) fn tools() -> Vec<Builtin> {
                  reranker scores two documents, a decision model answers one System One \
                  choice question on /v1/systemone (its input tokens and answer come back), an \
                  image model draws one 256x256 four-step \
-                 image and reports how many bytes came back. Works for chat, aux and image \
+                 image and reports how many bytes came back, and an image row whose modes \
+                 name vid_gen and not img_gen makes one 256x256 five-frame four-step clip as \
+                 a job on the image server's own /sdcpp/v1/vid_gen and reports its frames, \
+                 rate and bytes. Works for chat, aux and image \
                  models alike; the probe is chosen by class and kind, so an encoder is never \
                  judged by token generation and a diffusion pipeline is never asked to chat. \
                  The image probe goes out on /v1/images/generations and never on \
                  /v1/images/edits — an edit sends a reference image, which a pipeline that \
                  cannot read one dies on rather than refusing. Starts the model's own container itself (through the same \
-                 admission path a real request takes), so there is no separate 'apply first' \
-                 step — reports the verbatim llama-server error and the relevant container \
+                 admission path a real request takes, except that it is refused at once, with the numbers \
+                 and code vram_outside_shortfall, where other programs hold so much of the card \
+                 that no model of lmgw's left would leave room, instead of queuing for \
+                 memory it cannot free), so there is no separate 'apply first' step — reports the verbatim llama-server error and the relevant container \
                  log lines when it fails, plus a hint for the known failure modes. Loading a \
                  large model off disk can take minutes and occupies VRAM, which is why this \
                  counts as a mutating tool. For a chat model that loaded successfully, also \
                  compares the running build's /props chat_template_caps and modalities with \
                  what /v1/models derives statically for this row and lists disagreements — an \
                  empty list means the static derivation agrees with the running build; a null \
-                 props means /props could not be read, which never fails the test. A chat row \
+                 props means /props could not be read, which never fails the test. What /props \
+                 says about the chat template is remembered first, and /v1/models publishes \
+                 tool calls and effort levels by it from then on (capabilities.source \
+                 gguf+props+config), so those two no longer disagree after a test. A chat row \
                  with a ladder tests every rung in turn instead of one: whatever is running is \
                  stopped first (refused, touching nothing, while it is still serving real \
                  requests), the base is loaded and probed, then each higher rung is climbed to \

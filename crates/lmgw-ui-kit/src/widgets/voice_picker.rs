@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 use serde_json::Value;
 
-use crate::catalog::use_model_catalog;
+use crate::catalog::{use_model_catalog_unread, FRESH_SECS};
 use crate::scope::{Latest, Scope};
 
 /// audio.cpp reports voices as bare ids; a family that answers with objects is
@@ -70,7 +70,7 @@ impl Voices {
             Voices::NoModel => "Pick a text-to-speech model first".to_string(),
             Voices::Remote => "A provider's model: type one of its voice names".to_string(),
             Voices::NotRead => "The model's voices are listed when you open this box".to_string(),
-            Voices::Loading => "Reading the model's voices…".to_string(),
+            Voices::Loading => "Loading the voice list…".to_string(),
             Voices::Loaded {
                 names,
                 default,
@@ -186,10 +186,11 @@ impl VoiceList {
 /// it ([`VoiceList::want`]) and again whenever `tts` names another model.
 /// A list read before for that alias is shown at once, asking nothing.
 /// Each read takes a ticket, so a list still in flight for the model
-/// picked before never lands over this one.
+/// picked before never lands over this one. Whether the model is local is
+/// the model catalog's word, read with the voices (not on mount).
 pub fn use_voices(tts: Signal<String>) -> VoiceList {
     let http = crate::http::use_http();
-    let catalog = use_model_catalog();
+    let catalog = use_model_catalog_unread();
     let voices = RwSignal::new(Voices::NoModel);
     let wanted = RwSignal::new(false);
     let latest = Latest::new();
@@ -204,9 +205,14 @@ pub fn use_voices(tts: Signal<String>) -> VoiceList {
     Effect::new(move |_| {
         let t = tts.get();
         let want = wanted.get();
+        if want {
+            catalog.refresh_if_older(FRESH_SECS);
+        }
         let Some(ticket) = latest.next() else { return };
         match local.get() {
             _ if t.is_empty() => voices.set(Voices::NoModel),
+            // Whether it is local is not known before the catalog is read.
+            None if !catalog.read_yet() => voices.set(Voices::NotRead),
             Some(false) => voices.set(Voices::Remote),
             // Not in the model list (yet): nothing is asked of a name the
             // gateway may route to a provider.
@@ -279,9 +285,25 @@ pub fn VoiceInput(
         Some(p) => p.get(),
         None => voices.get().default_voice().unwrap_or_default(),
     };
+    // Inside a row or a Field, its title names the box and its hint and
+    // error describe it.
+    let field = super::use_field();
+    let (id, labelled_by, described) = match &field {
+        Some(f) => (
+            Some(f.id.clone()),
+            Some(f.title_id.clone()),
+            Some(f.described_by()),
+        ),
+        None => (None, None, None),
+    };
+    let invalid = field.as_ref().map(super::FieldCtx::aria_invalid);
     view! {
         <input
             class="input"
+            id=id
+            aria-labelledby=labelled_by
+            aria-describedby=described
+            aria-invalid=move || invalid.as_ref().and_then(|i| i())
             list=list_id.clone()
             spellcheck="false"
             autocomplete="off"
@@ -291,7 +313,12 @@ pub fn VoiceInput(
             on:input=move |ev| on_input.run(event_target_value(&ev))
         />
         <datalist id=list_id>{options}</datalist>
-        <div class="field-hint">{move || voices.get().status()}</div>
+        <div class="field-hint">
+            {move || match voices.get() {
+                Voices::Loading => view! { <super::Loading what="the voice list"/> }.into_any(),
+                v => v.status().into_any(),
+            }}
+        </div>
     }
 }
 

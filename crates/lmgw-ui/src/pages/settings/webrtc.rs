@@ -96,7 +96,7 @@ pub(super) const WEBRTC: &[Def] = &[
     )
     .s()
     .unit("ms")
-    .hint("how long a frame waits for a missing earlier one; 0 = no wait. The next call")
+    .hint("how long a frame waits for a missing earlier one; 0 = no wait. The next call.")
     .terms("webrtc jitter reorder loss fec"),
     f(
         "realtime",
@@ -109,7 +109,7 @@ pub(super) const WEBRTC: &[Def] = &[
     .unit("ms")
     .hint(
         "how far past its stamp a push-to-talk commit takes frames, and how long it waits for \
-         them: the phone's capture-to-send offset. The next call",
+         them: the phone's capture-to-send offset. The next call.",
     )
     .terms("webrtc push to talk commit window capture offset"),
     f(
@@ -121,7 +121,7 @@ pub(super) const WEBRTC: &[Def] = &[
     )
     .s()
     .unit("kbps")
-    .hint("the Opus answer, capped by the phone's maxaveragebitrate. The next call")
+    .hint("the Opus answer, capped by the phone's maxaveragebitrate. The next call.")
     .terms("webrtc opus bitrate quality"),
 ];
 
@@ -238,7 +238,7 @@ fn call_cells(c: &WebRtcCallStatus) -> [String; 8] {
         state.push_str(&format!(" (held by {h})"));
     }
     if let Some(t) = c.thread {
-        state.push_str(&format!(" · thread {t}"));
+        state.push_str(&format!(" · conversation {t}"));
     }
     let by = match c.group {
         WebRtcGroup::Devices => format!("{} · device link", c.key.as_deref().unwrap_or("?")),
@@ -360,7 +360,10 @@ pub(super) fn WebRtcPanel(page: Page, id: String, hidden: Signal<bool>) -> impl 
                             .then(|| {
                                 view! {
                                     <div class="field-hint">
-                                        {format!("{dropped} datagram(s) no call accepted, dropped unanswered since the start")}
+                                        {format!(
+                                            "{} no call accepted, dropped unanswered since the start",
+                                            crate::fmt::count_of(dropped as usize, "datagrams"),
+                                        )}
                                     </div>
                                 }
                             })}
@@ -497,7 +500,7 @@ mod tests {
         };
         let cells = call_cells(&c);
         assert_eq!(cells[0], "rtc_01234567");
-        assert_eq!(cells[1], "running · thread 12");
+        assert_eq!(cells[1], "running · conversation 12");
         assert_eq!(cells[2], "device:phone · device link");
         assert_eq!(cells[4], "34 ms · 2.6 s ago");
         assert_eq!(cells[5], "1.2 % / —");

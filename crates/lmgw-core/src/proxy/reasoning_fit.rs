@@ -89,7 +89,7 @@ mod tests;
 pub(crate) use off_retry::{OffRetry, Retried};
 pub(crate) use quota::{open_deferred, Deferred, Handover};
 pub(crate) use refusal::Carried;
-pub(crate) use send::{send_chat, RowAs};
+pub(crate) use send::{record_refused, send_chat, RowAs};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;

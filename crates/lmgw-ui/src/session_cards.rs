@@ -4,6 +4,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use lmgw_ui_kit::widgets::Busy;
 
 /// The shortest password the gateway takes (its `PASSWORD_MIN_CHARS`, said
 /// on the form as the refusal says it).
@@ -82,6 +83,7 @@ where
                     class="input"
                     type="text"
                     style="width:100%"
+                    data-autofocus
                     autocomplete="username"
                     autocapitalize="none"
                     spellcheck="false"
@@ -105,7 +107,12 @@ where
                         .map(|e| view! { <div class="notice err" style="margin-top:10px">{e}</div> })
                 }}
                 <div class="row" style="justify-content:flex-end; margin-top:12px">
-                    <button class="btn primary" disabled=move || busy.get() on:click=move |_| submit()>
+                    <button
+                        class="btn primary"
+                        aria-disabled=Busy::new(busy).aria_disabled()
+                        aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| submit())
+                    >
                         {move || if busy.get() { "Signing in…" } else { "Sign in" }}
                     </button>
                 </div>
@@ -233,7 +240,12 @@ pub fn SetPasswordCard(token: String) -> impl IntoView {
                         .map(|e| view! { <div class="notice err" style="margin-top:10px">{e}</div> })
                 }}
                 <div class="row" style="justify-content:flex-end; margin-top:12px">
-                    <button class="btn primary" disabled=move || busy.get() on:click=move |_| submit()>
+                    <button
+                        class="btn primary"
+                        aria-disabled=Busy::new(busy).aria_disabled()
+                        aria-busy=Busy::new(busy).aria_busy()
+                        on:click=Busy::new(busy).press(move |_| submit())
+                    >
                         {move || if busy.get() { "Saving…" } else { "Set password and sign in" }}
                     </button>
                 </div>

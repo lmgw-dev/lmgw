@@ -1,0 +1,72 @@
+[
+ {
+  "js": "'MCP servers: the tool filter says “—” while the inventory is read (not “All 0”), a new HTTP server added from the keyboard (Ctrl+S in its URL) moves to its row without a panic, its menu is named for it, its delete question starts on Keep it (Enter keeps), and Delete MCP server removes it and selects a neighbour. It CREATES and DELETES a server named mcp-keys-demo whose URL is a closed loopback port: a dev copy only, never production. Run: scripts/ui-drive.py scripts/drive/mcp-create-delete.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+ },
+ {"nav": "/usage/prices"},
+ {
+  "js": "window.__hold = []; const f = window.fetch; window.fetch = (u, o) => String(u).includes('/api/tools') ? new Promise(r => window.__hold.push(() => r(f(u, o)))) : f(u, o); 'tools held'"
+ },
+ {"go": "/mcp-servers"},
+ {
+  "until": "document.querySelector('.inv-filter') && document.querySelector('.mdetail-pane .loading')",
+  "timeout": 8,
+  "label": "while the inventory is read: the filter bar and the loading line"
+ },
+ {
+  "expect": "!document.querySelector('.inv-filter').textContent.includes('All 0') && document.querySelector('.inv-filter').textContent.includes('—')",
+  "label": "the filter's counts say “—” before the read, never 0"
+ },
+ {"js": "window.__hold.forEach(g => g()); window.__hold = []; 'released'"},
+ {
+  "until": "document.querySelector('.mcp-overview .tool-band') && !document.querySelector('.inv-filter').textContent.includes('—')",
+  "timeout": 20,
+  "label": "read: the counts are figures"
+ },
+ {"nav": "/mcp-servers/new"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {
+  "js": "window.__f = k => document.querySelector(`.mdetail-pane [data-field=\"${k}\"] input`); window.__setv = (i, v) => { i.value = v; i.dispatchEvent(new Event('input', {bubbles: true})); i.dispatchEvent(new Event('change', {bubbles: true})); }; 'helpers'"
+ },
+ {"until": "__f('name')", "timeout": 8},
+ {"js": "__setv(__f('name'), 'mcp-keys-demo'); const t = document.querySelector('.mdetail-pane [data-field=\"transport\"] select'); t ? (t.value = 'http', t.dispatchEvent(new Event('change', {bubbles: true})), 'select') : 'no select'"},
+ {
+  "js": "(() => { const b = document.querySelector('.mdetail-pane [data-field=\"transport\"] button'); if (b) { b.click(); return 'opened'; } return 'none'; })()"
+ },
+ {"wait": 0.3},
+ {
+  "js": "(() => { const o = [...document.querySelectorAll('[role=option]')].find(o => o.textContent.includes('Streamable HTTP')); if (o) { o.click(); return 'http'; } return 'no option'; })()"
+ },
+ {"until": "__f('url')", "timeout": 5, "label": "HTTP asks for a URL"},
+ {"focus": ".mdetail-pane [data-field=\"url\"] input"},
+ {"type": "http://127.0.0.1:9/mcp"},
+ {"keydown": "ControlLeft"}, {"key": "s"}, {"keyup": "ControlLeft"},
+ {
+  "until": "/^\\/mcp-servers\\/\\d+$/.test(location.pathname) && document.querySelector('.mdetail-pane .detail-hero h2')?.textContent === 'mcp-keys-demo'",
+  "timeout": 15,
+  "label": "Ctrl+S in its URL adds it and moves to its row (no panic)"
+ },
+ {
+  "expect": "document.querySelector('.mdetail-head .actions [aria-label=\"More actions for mcp-keys-demo\"]') !== null",
+  "label": "its menu is named for it"
+ },
+ {"js": "window.__id = location.pathname; [...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => r.textContent.startsWith('Delete server')).click(); 'delete'"},
+ {
+  "until": "document.querySelector('dialog[open]')?.innerText.includes(\"Delete 'mcp-keys-demo'?\") && document.activeElement?.textContent === 'Keep it'",
+  "timeout": 5,
+  "label": "the delete question names it and starts on Keep it"
+ },
+ {"key": "Enter"},
+ {
+  "until": "!document.querySelector('dialog[open]') && location.pathname === __id",
+  "timeout": 5,
+  "label": "Enter keeps it"
+ },
+ {"js": "[...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => r.textContent.startsWith('Delete server')).click(); 'delete again'"},
+ {"until": "document.querySelector('dialog[open] .btn.danger')", "timeout": 5},
+ {"click": "dialog[open] .btn.danger"},
+ {
+  "until": "!document.querySelector('dialog[open]') && location.pathname !== __id && ![...document.querySelectorAll('.mlist .lrow-name')].some(e => e.textContent === 'mcp-keys-demo') && document.activeElement === (document.querySelector('.mlist').getClientRects().length ? document.querySelector('.mlist') : document.querySelector('.mdetail-scroll'))",
+  "timeout": 10,
+  "label": "Delete MCP server removes it, a neighbour is selected and the list has the focus (a narrow window, which shows the neighbour's detail and no list: its detail's scroller)"
+ }
+]

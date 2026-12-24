@@ -79,7 +79,7 @@ impl Lab {
             Ok(f) => f,
             Err(e) => {
                 self.toasts
-                    .err(format!("this ask's form does not read: {e}"));
+                    .err(format!("This ask's form does not read: {e}"));
                 return;
             }
         };
@@ -116,7 +116,7 @@ pub(super) fn build_upload(
         mask: mask.1.filter(|_| mask.0.is_none()),
     };
     if image.0.is_none() && lab_form.image.is_none() {
-        return Err("pick an image to edit".into());
+        return Err("An image to edit is needed".into());
     }
     let json = serde_json::to_string(&lab_form).map_err(|e| e.to_string())?;
     let _ = form.append_with_str("form", &json);
@@ -196,7 +196,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
             Ok(resp) => Some(resp),
             Err(e) => {
                 let why = refusal_text(&e);
-                lab.toasts.err(why.clone());
+                lab.toasts.err_for("Generating", &why);
                 lab.history.note(id, format!("refused: {why}"));
                 None
             }
@@ -206,7 +206,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
         // Stopped, refused or cut off: whatever the gateway kept, once it
         // is no longer in flight.
         if let Err(e) = lab.history.settle(id).await {
-            lab.toasts.err(format!("the kept ask did not load: {e}"));
+            lab.toasts.err_for("Loading the kept ask", e);
         }
         return;
     };
@@ -214,7 +214,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
     match serde_json::from_str::<ImageLabAnswer>(&text) {
         Ok(a) => {
             if let Some(e) = &a.store_error {
-                lab.toasts.err(format!("not kept: {e}"));
+                lab.toasts.err(format!("Not kept: {e}"));
                 lab.history.note(id, format!("not kept: {e}"));
             }
             let group = a.group;
@@ -235,7 +235,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
             }
         }
         Err(e) => {
-            lab.toasts.err(format!("bad response body: {e}"));
+            lab.toasts.err_for("Reading the answer", e);
             let _ = lab.history.settle(id).await;
         }
     }

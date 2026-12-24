@@ -82,6 +82,8 @@ fn a_named_failure_travels_in_the_frame_with_status_zero() {
     assert!(matches!(a, Answer::Failed(Failure::Unreadable(_))), "{a:?}");
     let (a, _) = answer(Op::Email, b"");
     assert!(matches!(a, Answer::Failed(_)), "{a:?}");
+    let (a, _) = answer(Op::Msg { budget: 1 << 20 }, b"not a compound file");
+    assert!(matches!(a, Answer::Failed(Failure::Unreadable(_))), "{a:?}");
 }
 
 #[test]
@@ -103,6 +105,58 @@ fn a_message_s_attachments_follow_the_header_as_bytes() {
     let ranges = wire::blobs(&out, at, &lens).unwrap();
     assert_eq!(&out[ranges[0].clone()], [0, 1, 2, 255]);
     assert_eq!(ranges[0].end, out.len(), "nothing after the last blob");
+}
+
+/// An Outlook message with one file attached: a compound file with the
+/// message's properties stream, its subject and body, and the attachment's
+/// name and bytes ([MS-OXMSG]).
+fn outlook_msg(attached: &[u8]) -> Vec<u8> {
+    let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+    file.create_storage("/__attach_version1.0_#00000000")
+        .unwrap();
+    for (path, data) in [
+        ("/__properties_version1.0", vec![0; 32]),
+        ("/__substg1.0_0037001F", wide("Subject")),
+        ("/__substg1.0_1000001F", wide("Body.")),
+        (
+            "/__attach_version1.0_#00000000/__substg1.0_3707001F",
+            wide("a.bin"),
+        ),
+        (
+            "/__attach_version1.0_#00000000/__substg1.0_37010102",
+            attached.to_vec(),
+        ),
+    ] {
+        file.create_stream(path).unwrap().write_all(&data).unwrap();
+    }
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+#[test]
+fn an_outlook_message_answers_as_a_message_with_its_attachments_as_bytes() {
+    let msg = outlook_msg(&[0, 1, 2, 255]);
+    let (out, err, status) = run(&Op::Msg { budget: 1 << 20 }.args(), &msg);
+    assert_eq!(status, Some(0), "{err}");
+    let (a, at) = wire::read(&out).unwrap();
+    let Answer::Mail(m) = a else {
+        panic!("{a:?}");
+    };
+    assert_eq!(m.subject.as_deref(), Some("Subject"));
+    assert_eq!(m.body, "Body.");
+    assert_eq!(m.attachments.len(), 1);
+    assert_eq!(m.attachments[0].name, "a.bin");
+    let lens: Vec<u64> = m.attachments.iter().map(|a| a.len).collect();
+    let ranges = wire::blobs(&out, at, &lens).unwrap();
+    assert_eq!(&out[ranges[0].clone()], [0, 1, 2, 255]);
+    assert_eq!(ranges[0].end, out.len(), "nothing after the last blob");
+    // A budget the message's own text passes is its named failure.
+    let (a, _) = answer(Op::Msg { budget: 40 }, &msg);
+    assert!(
+        matches!(a, Answer::Failed(Failure::OverBudget { .. })),
+        "{a:?}"
+    );
 }
 
 /// What the reader says about a page it does not write (too deep) is in

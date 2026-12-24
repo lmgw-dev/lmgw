@@ -21,6 +21,7 @@ fn media_noun(lab: LabKind) -> Option<&'static str> {
     match lab {
         LabKind::Audio => Some("audio"),
         LabKind::Image => Some("pictures"),
+        LabKind::Video => Some("clips"),
         LabKind::Documents => Some("texts"),
         LabKind::Decision => None,
     }

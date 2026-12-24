@@ -1571,7 +1571,10 @@ async fn disabling_a_model_removes_its_container_and_updating_a_busy_one_does_no
     )
     .await
     .unwrap();
-    assert!(out.message.contains("stopped"), "{}", out.message);
+    assert_eq!(
+        out.message,
+        "Saved edited. It restarts with the new settings on its next request."
+    );
     assert!(!f
         .state
         .runtime()
@@ -1833,7 +1836,7 @@ async fn updating_a_busy_model_says_so_instead_of_cutting_the_request_short() {
     .await
     .unwrap();
     let message = out.message.as_str();
-    assert!(message.contains("still serving 1 request"), "{message}");
+    assert!(message.contains("still answering 1 request"), "{message}");
     assert!(
         f.state
             .runtime()

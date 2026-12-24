@@ -22,7 +22,7 @@ use super::qr_card::QrSession;
 use super::scope_editor::{AliasScopeEditor, ScopeState, ToolScopeEditor};
 use super::*;
 use crate::widgets::{
-    use_toasts, ComboRow, EntryRow, Modal, ModalFooter, PrefGroup, Select, TextRow,
+    err_line, use_toasts, Busy, ComboRow, EntryRow, Modal, ModalFooter, PrefGroup, Select, TextRow,
 };
 
 #[component]
@@ -44,6 +44,9 @@ pub(super) fn PairDevice(
     let budget = RwSignal::new(String::new());
     let period = RwSignal::new("month".to_string());
     let busy = RwSignal::new(false);
+    // What stops the review or the pairing, said inside the dialog (a toast
+    // would sit under its backdrop).
+    let pair_err = RwSignal::new(None::<String>);
     let scope = ScopeState::new();
     // The paired devices' tools it may use — Kai desktop's, say (client-apps
     // design L16 as changed 2026-10-15): none unless ticked.
@@ -150,7 +153,7 @@ pub(super) fn PairDevice(
             .filter(|v| *v >= 0.0)
             .map(|v| (v * 1e6).round() as i64)
     });
-    let aliases = move || reach(&scope.scope_mode.get(), &scope.alias_patterns(), "alias");
+    let aliases = move || reach(&scope.scope_mode.get(), &scope.alias_patterns(), "model");
     let tools = move || reach(&scope.tool_mode.get(), &scope.tool_patterns(), "tool");
     // The grant as the review says it, a label no device hosts named so.
     let device_tools_words = move || {
@@ -182,7 +185,7 @@ pub(super) fn PairDevice(
         every_alias(&scope.scope_mode.get(), &scope.alias_patterns())
             && budget_micro.get() == Some(0)
     };
-    // Require API key off and a device beyond this computer (review W2-9):
+    // Require a client key on /v1 off and a device beyond this computer (review W2-9):
     // anyone who reaches this address is served without a key, and a Delete
     // or New token of a stolen device leaves its key working as no key at all.
     let open_door = move || {
@@ -203,21 +206,23 @@ pub(super) fn PairDevice(
         device_tools.load(&[], &[]);
     };
     let review = move |_| {
+        let stop = |why: String| pair_err.set(Some(why));
         if name.get_untracked().trim().is_empty() {
-            toasts
-                .err("name the device first — it is how its card and its voice takeovers name it");
+            stop(
+                "Name the device first: it is how its card and its voice takeovers name it".into(),
+            );
             return;
         }
         let list = match urls.get_untracked() {
             Ok(l) => l,
             Err(e) => {
-                toasts.err(e);
+                stop(e);
                 return;
             }
         };
         if w.get_untracked().local_only() {
             if let Some(far) = list.iter().find(|u| !logic::url_is_loopback(u)) {
-                toasts.err(format!(
+                stop(format!(
                     "'{far}' reaches beyond this computer: choose the LAN or WireGuard, or keep \
                      only loopback addresses"
                 ));
@@ -225,18 +230,23 @@ pub(super) fn PairDevice(
             }
         }
         if budget_micro.get_untracked().is_none() {
-            toasts.err("budget must be an amount like 10 or 10.50 — empty means none");
+            stop("The budget must be an amount like 10 or 10.50; empty means none".into());
             return;
         }
         if scope.tool_mode.get_untracked() != "all" && scope.groups.get_untracked().is_none() {
-            toasts.err("the tool list is still loading — try again in a moment");
+            stop("The tool list is still loading: try again in a moment".into());
             return;
         }
         if dev_settings.get_untracked().is_none() {
-            toasts.err("the device listener's settings are still loading — try again in a moment");
+            stop("The device listener's settings are still loading: try again in a moment".into());
             return;
         }
         reviewing.set(true);
+        // The step's controls went with the form: the dialog hands the
+        // focus to the foot's button marked to start on. Its primary when
+        // it pairs and nothing else, so Enter pairs as the review says;
+        // Back where it would also turn on or widen the device listener,
+        // since that change is a press of its own.
     };
     // `apply`: do what the review says the listener needs (turn on, widen)
     // first. Without it the pairing is written as it is, which a listener
@@ -253,7 +263,7 @@ pub(super) fn PairDevice(
             match logic::need_patch(&s, &need) {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    toasts.err(e);
+                    pair_err.set(Some(e));
                     return;
                 }
             }
@@ -289,10 +299,10 @@ pub(super) fn PairDevice(
                 let res =
                     crate::api::post::<MessageAck, _>("/api/op/settings_set_full", &patch).await;
                 match res {
-                    Ok(a) => toasts.ok(a.message),
+                    Ok(a) => toasts.ok_for("Changing the device listener", a.message),
                     Err(e) => {
                         busy.set(false);
-                        toasts.err(e.to_string());
+                        pair_err.set(Some(err_line("Changing the device listener", e)));
                         return;
                     }
                 }
@@ -301,8 +311,8 @@ pub(super) fn PairDevice(
             if !page.alive() {
                 if res.is_ok() {
                     toasts.warn(
-                        "the device was paired, but this page was left before its link could be \
-                         shown — give it a New token… on its page in the list",
+                        "The device was paired, but this page was left before its link could be \
+                         shown: give it a New key… on its page in the list",
                     );
                 }
                 return;
@@ -318,7 +328,7 @@ pub(super) fn PairDevice(
                 }
                 Err(e) => {
                     reviewing.set(false);
-                    toasts.err(e.to_string());
+                    pair_err.set(Some(err_line("Pairing", e)));
                 }
             }
         });
@@ -357,7 +367,7 @@ pub(super) fn PairDevice(
     };
 
     view! {
-        <Modal open=open title="Pair a device" guard=true>
+        <Modal open=open title="Pair a device" guard=true error=pair_err>
             <div class="form pair-form">
                 <Show
                     when=move || reviewing.get()
@@ -428,7 +438,7 @@ pub(super) fn PairDevice(
                                 />
                                 <EntryRow
                                     title="Budget"
-                                    sub="Set a budget where a cloud alias is in reach: a device key that leaks spends until something stops it."
+                                    sub="Set a budget where a cloud model is in reach: a device key that leaks spends until something stops it"
                                     placeholder="none"
                                     mono=true
                                     value=budget
@@ -458,7 +468,7 @@ pub(super) fn PairDevice(
                     </p>
                     <table class="pair-review">
                         <tbody>
-                            <tr><th>"Aliases"</th><td>{aliases}</td></tr>
+                            <tr><th>"Models"</th><td>{aliases}</td></tr>
                             <tr><th>"Tools"</th><td>{tools}</td></tr>
                             <tr><th>"Device tools"</th><td class="mono-sm">{device_tools_words}</td></tr>
                             <tr><th>"Budget"</th><td>{budget_words}</td></tr>
@@ -501,12 +511,12 @@ pub(super) fn PairDevice(
                     </Show>
                     <Show when=wide>
                         <p class="notice warn">
-                            "Every alias and no budget: a stolen key from this device spends on every alias without a ceiling. Go back and set a budget if a cloud alias is reachable."
+                            "Every model and no budget: a stolen key from this device spends on every model without a ceiling. Go back and set a budget if a cloud model is reachable."
                         </p>
                     </Show>
                     <Show when=open_door>
                         <p class="notice warn">
-                            "Require API key is off: anyone who reaches this address uses /v1 without a key, and a Delete or New token of this device would leave its key working as no key at all. Switch it on under Settings → Network & access."
+                            "Require a client key on /v1 is off: anyone who reaches this address uses /v1 without a key, and a Delete or New key of this device would leave its key working as no key at all. Switch it on under Settings → Network & access."
                         </p>
                     </Show>
                     <Show
@@ -523,7 +533,12 @@ pub(super) fn PairDevice(
                     </Show>
                 </Show>
                 <ModalFooter>
-                    <button class="btn ghost" on:click=move |_| {
+                    <button
+                        class="btn ghost"
+                        data-autofocus=move || {
+                            (reviewing.get() && need.get() != Some(Need::Nothing)).then_some("")
+                        }
+                        on:click=move |_| {
                         if reviewing.get_untracked() { reviewing.set(false) } else { open.set(false) }
                     }>
                         {move || if reviewing.get() { "Back" } else { "Cancel" }}
@@ -540,14 +555,20 @@ pub(super) fn PairDevice(
                         <Show when=move || need.get().is_some_and(|n| n == Need::Widen)>
                             <button
                                 class="btn"
-                                disabled=move || busy.get()
+                                aria-disabled=Busy::new(busy).aria_disabled()
                                 title=logic::DECLINED
-                                on:click=move |_| pair(false)
+                                on:click=Busy::new(busy).press(move |_| pair(false))
                             >
                                 "Pair without widening"
                             </button>
                         </Show>
-                        <button class="btn primary" disabled=move || busy.get() on:click=move |_| pair(true)>
+                        <button
+                            class="btn primary"
+                            data-autofocus=move || (need.get() == Some(Need::Nothing)).then_some("")
+                            aria-disabled=Busy::new(busy).aria_disabled()
+                            aria-busy=Busy::new(busy).aria_busy()
+                            on:click=Busy::new(busy).press(move |_| pair(true))
+                        >
                             {move || {
                                 if busy.get() {
                                     "Pairing…"

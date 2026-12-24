@@ -275,7 +275,7 @@ pub(crate) async fn check_referrers(
         return Ok(());
     }
     Err(format!(
-        "this save would break another model's fallback: {}. A fallback must be the same type \
+        "This save would break another model's fallback: {}. A fallback must be the same type \
          of model and must not close a loop: change or clear that fallback first",
         problems.join("; ")
     ))

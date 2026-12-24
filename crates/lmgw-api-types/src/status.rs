@@ -20,6 +20,31 @@ pub struct ApiError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub held_by: Option<String>,
+    /// The request body's key the refusal is about, as the request wrote it
+    /// (`name`, `base_url`, `model_id`; a setting by its key in the settings
+    /// patch, `bind_addr`, dotted into a nested object,
+    /// `audio.voice_transcribe_alias`): what a form marks and focuses the
+    /// row of.
+    /// Absent when the refusal is not about one field. `message` still reads
+    /// as a whole sentence without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
+
+impl ApiError {
+    /// A refusal about one input key ([`ApiError::field`]).
+    pub fn for_field(
+        code: impl Into<String>,
+        field: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            field: Some(field.into()),
+            ..Default::default()
+        }
+    }
 }
 
 /// The OpenAI-shaped error envelope `/v1` answers failures in (and the lab
@@ -233,6 +258,15 @@ pub struct LlamaProps {
     /// `chat_template_caps`, the template's own booleans; empty on
     /// ik_llama.cpp, which sends none of them.
     pub caps: Option<std::collections::BTreeMap<String, bool>>,
+    /// `chat_template_caps.reasoning_effort_levels`: the `reasoning_effort`
+    /// values the template took, two that render alike listed once.
+    /// Newer official builds only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_levels: Option<Vec<String>>,
+    /// `chat_template_caps.reasoning_effort_rejected`: the values the
+    /// template raised on. Newer official builds only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_rejected: Option<Vec<String>>,
     /// One slot's context in tokens (`default_generation_settings.n_ctx`).
     pub n_ctx_slot: Option<u64>,
     /// `b<number>-<commit>` on official builds; ik_llama.cpp sends none.
@@ -295,6 +329,40 @@ pub struct ImageCapabilities {
     /// The request defaults per mode, as the server serializes its own
     /// request struct (`img_gen` → `{width, height, sample_params, …}`).
     pub defaults_by_mode: serde_json::Map<String, serde_json::Value>,
+    /// The optional inputs and abilities per mode, as the server names them
+    /// (`vid_gen` → `{init_image, end_image, control_frames, …}`, each a
+    /// boolean). `features` mirrors the current mode's; a pipeline that
+    /// makes video states its video inputs here.
+    pub features_by_mode: serde_json::Map<String, serde_json::Value>,
+    /// The output formats per mode (`vid_gen` → `["webm", "webp", "avi"]`,
+    /// the first the server's default). `output_formats` mirrors the current
+    /// mode's.
+    pub output_formats_by_mode: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ImageCapabilities {
+    /// The output formats of `mode`, the server's default first; empty where
+    /// the build names none for it.
+    pub fn formats_of(&self, mode: &str) -> Vec<String> {
+        self.output_formats_by_mode
+            .get(mode)
+            .and_then(serde_json::Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|f| f.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the pipeline says it takes `feature` in `mode`
+    /// (`init_image` in `vid_gen`); `None` where it says nothing.
+    pub fn feature_of(&self, mode: &str, feature: &str) -> Option<bool> {
+        self.features_by_mode
+            .get(mode)
+            .and_then(|m| m.get(feature))
+            .and_then(serde_json::Value::as_bool)
+    }
 }
 
 /// Bounds the server enforces on a request — **the server's real numbers**;
@@ -808,6 +876,10 @@ pub struct McpStatus {
     pub tool_count: i64,
     #[serde(default)]
     pub detail: Option<String>,
+    /// An offline device row's last sighting (RFC 3339 UTC); absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -854,10 +926,15 @@ pub struct LogsResponse {
 pub struct RequestRow {
     pub log_id: i64,
     pub ts: String,
-    /// Name of the gateway API key that made the call (never the key itself);
+    /// Name of the client key that made the call (never the key itself);
     /// absent when auth is disabled or the call was made in-process.
     #[serde(default)]
     pub client_key: Option<String>,
+    /// What made the request: `openai` or `anthropic` for a `/v1` client,
+    /// and a label per caller inside lmgw — `chat` for a Chat turn,
+    /// `chat-title` for the title request the Chat makes after a stored
+    /// conversation's first reply, `chat-tool`, `admin`, `agent`,
+    /// `responses`, `mcp`, `mcp-sampling` and the rest.
     pub ingress_proto: String,
     pub requested_alias: String,
     #[serde(default)]
@@ -956,6 +1033,13 @@ pub struct RequestRow {
     /// frames, which carry the cost and the quantities alone.
     #[serde(default)]
     pub pricing: Option<RowPricing>,
+    /// The stored Chat thread (`/chat/api/threads/{id}`) the request was a
+    /// turn of: its own request, a tool round, a regenerate or a continue,
+    /// and the title request after its first reply (`ingress_proto`
+    /// `chat-title`). On `GET /api/logs` rows and on the `request` SSE frame.
+    /// Absent for a temporary thread's turn and for every other caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_thread_id: Option<i64>,
 }
 
 /// The rates a request row was priced with and its cost's parts, each as

@@ -19,7 +19,7 @@
 pub(crate) mod actions;
 pub(in crate::web) mod cancel_route;
 pub(crate) mod defaults_route;
-mod progress;
+pub(in crate::web) mod progress;
 mod rehydrate;
 mod store;
 

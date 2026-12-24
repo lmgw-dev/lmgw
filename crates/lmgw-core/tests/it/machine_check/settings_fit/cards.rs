@@ -255,9 +255,12 @@ async fn an_amd_card_without_its_compute_node_is_offered_vulkan() {
             .unwrap_or_else(|| panic!("{field}: {changes:#?}"))
             .clone()
     };
-    assert_eq!(chat("Settings → Runtimes → Chat → Image").to, t(VULKAN));
     assert_eq!(
-        chat("Settings → Runtimes → Chat → Extra podman run args").to,
+        chat("Settings → Model containers → Chat → Image").to,
+        t(VULKAN)
+    );
+    assert_eq!(
+        chat("Settings → Model containers → Chat → Extra podman run args").to,
         a(&[
             "--device",
             "/dev/dri",

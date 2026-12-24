@@ -1,0 +1,112 @@
+[
+ {
+  "js": "'A new upstream starts on its provider tiles: + focuses the first, a pick fills protocol, base URL, a free name and a free passthrough prefix with the whole catalog exposed and asks only for the key (Other OpenAI-compatible also for its name and base URL, its prefix following the name), another pick re-fills only what the last one filled and leaves what was typed, the rest is under a closed More options; then a keyboard create (Ctrl+S in Base URL) moves to the new row without a panic, the row is Ready with its catalog exposed, and its delete question starts on Keep it (Enter keeps) before Delete upstream removes it and selects a neighbour. It CREATES and DELETES an upstream named tiles-demo on the mock: a dev copy only, never production. SETUP: scripts/mock-openai.py <port + 100> on the copy. Run: scripts/ui-drive.py scripts/drive/upstreams-tiles.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --var MOCK=<port + 100> --podman-guard <prefix>'"
+ },
+ {"nav": "/upstreams/new"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {
+  "js": "window.__f = k => document.querySelector(`.mdetail-pane [data-field=\"${k}\"] input`); window.__tile = t => [...document.querySelectorAll('.up-tiles .up-tile')].find(b => b.querySelector('.up-tile-title').textContent === t); window.__has = n => [...document.querySelectorAll('.mlist .lrow-name')].some(e => e.textContent === n); window.__setv = (i, v) => { i.value = v; i.dispatchEvent(new Event('input', {bubbles: true})); }; window.__prefix = () => [...document.querySelectorAll('.mdetail-pane .prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Passthrough prefix').querySelector('input').value; 'helpers'"
+ },
+ {
+  "until": "document.querySelectorAll('.up-tiles .up-tile').length === 5 && document.activeElement === __tile('OpenAI') && document.querySelectorAll('.mlist .lrow').length > 0",
+  "timeout": 10,
+  "label": "the tiles, the first one focused"
+ },
+ {"shot": "tiles"},
+ {"click": ".up-tiles .up-tile"},
+ {
+  "until": "__f('name') && __f('name').value === (__has('OpenAI') ? 'OpenAI 2' : 'OpenAI') && document.activeElement === document.querySelector('.up-connection input.up-key')",
+  "timeout": 5,
+  "label": "OpenAI: a free name, the focus in the key"
+ },
+ {
+  "expect": "!document.querySelector('.up-connection [data-field=\"base_url\"]') && document.querySelector('.mdetail-pane .sec-toggle[aria-expanded=\"false\"]')?.textContent.includes('More options') && __tile('OpenAI').getAttribute('aria-pressed') === 'true'",
+  "label": "OpenAI asks for the name and the key; the rest is under a closed More options"
+ },
+ {
+  "expect": "getComputedStyle(__tile('OpenAI')).boxShadow.includes('0px 0px 0px 2px') && !getComputedStyle(__tile('Anthropic')).boxShadow.includes('0px 0px 0px 2px')",
+  "label": "the pressed tile has its 2 px ring, in either theme, and only it"
+ },
+ {"shot": "tile-openai"},
+ {"click": ".mdetail-pane .sec-toggle"},
+ {
+  "until": "__f('base_url') && __f('base_url').offsetParent !== null",
+  "timeout": 5
+ },
+ {
+  "expect": "__f('base_url').value === 'https://api.openai.com/v1' && [...document.querySelectorAll('.mdetail-pane .prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Expose the whole catalog').querySelector('[role=switch], input').matches('[aria-checked=\"true\"], :checked') && /^openai(-\\d+)?$/.test(__prefix())",
+  "label": "its address, the whole catalog exposed, a free prefix"
+ },
+ {"click": ".up-tiles .up-tile:nth-child(2)"},
+ {
+  "until": "__f('name').value.startsWith('Anthropic') && __f('base_url').value === 'https://api.anthropic.com' && /^anthropic(-\\d+)?$/.test(__prefix())",
+  "timeout": 5,
+  "label": "another pick re-fills what the last one filled"
+ },
+ {"js": "__setv(__f('name'), 'My provider'); 'typed'"},
+ {"click": ".up-tiles .up-tile:nth-child(4)"},
+ {
+  "until": "__f('name').value === 'My provider' && __f('base_url').value === 'https://openrouter.ai/api/v1' && /^openrouter(-\\d+)?$/.test(__prefix())",
+  "timeout": 5,
+  "label": "a typed name stays through a pick; OpenRouter's address and prefix come in"
+ },
+ {"click": ".up-tiles .up-tile:nth-child(5)"},
+ {
+  "until": "document.querySelector('.up-connection [data-field=\"base_url\"]') && __f('base_url').value === '' && __prefix() === 'my-provider'",
+  "timeout": 5,
+  "label": "Other: the base URL is asked with the name, the last pick's address goes, the prefix follows the name"
+ },
+ {"js": "__setv(__f('name'), 'tiles-demo'); 'named'"},
+ {
+  "until": "__prefix() === 'tiles-demo'",
+  "timeout": 5,
+  "label": "the prefix follows the name as typed"
+ },
+ {"focus": ".up-connection [data-field=\"base_url\"] input"},
+ {"type": "http://127.0.0.1:@MOCK@/v1"},
+ {"keydown": "ControlLeft"}, {"key": "s"}, {"keyup": "ControlLeft"},
+ {
+  "until": "/^\\/upstreams\\/\\d+$/.test(location.pathname) && document.querySelector('.mdetail-pane .detail-hero h2')?.textContent === 'tiles-demo'",
+  "timeout": 10,
+  "label": "Ctrl+S in Base URL adds it and moves to its row (no panic)"
+ },
+ {
+  "until": "document.activeElement === __f('name')",
+  "timeout": 3,
+  "label": "the focus in its name"
+ },
+ {
+  "until": "[...document.querySelectorAll('.mdetail-pane .detail-hero .chip')].some(c => c.textContent.includes('Ready')) && [...document.querySelectorAll('.mdetail-pane .detail-hero a.chip-link')].some(c => / models? · \\d+ hidden$/.test(c.textContent))",
+  "timeout": 15,
+  "label": "Ready, its whole catalog exposed"
+ },
+ {
+  "expect": "fetch('/v1/models').then(r => r.json()).then(j => (j.data || []).some(m => m.id.startsWith('tiles-demo/')))",
+  "label": "its models are offered as tiles-demo/<model>, no alias needed"
+ },
+ {"js": "window.__id = location.pathname; [...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => r.textContent.startsWith('Delete upstream')).click(); 'delete'"},
+ {
+  "until": "document.querySelector('dialog[open]')?.innerText.includes(\"Delete 'tiles-demo'?\") && document.activeElement?.textContent === 'Keep it'",
+  "timeout": 5,
+  "label": "the delete question names it and starts on Keep it"
+ },
+ {
+  "expect": "/The (\\d+ )?models? it offers as tiles-demo\\/… leaves? the model list\\./.test(document.querySelector('dialog[open]').innerText) && !document.querySelector('dialog[open]').innerText.includes('No alias uses it')",
+  "label": "its whole catalog goes with it, and the question says so (never \"No alias uses it\")"
+ },
+ {"shot": "delete-question"},
+ {"key": "Enter"},
+ {
+  "until": "!document.querySelector('dialog[open]') && location.pathname === __id",
+  "timeout": 5,
+  "label": "Enter keeps it"
+ },
+ {"js": "[...document.querySelectorAll('.mdetail-pane .prow.action')].find(r => r.textContent.startsWith('Delete upstream')).click(); 'delete again'"},
+ {"until": "document.querySelector('dialog[open] .btn.danger')", "timeout": 5},
+ {"click": "dialog[open] .btn.danger"},
+ {
+  "until": "!document.querySelector('dialog[open]') && location.pathname !== __id && !__has('tiles-demo') && document.activeElement === (document.querySelector('.mlist').getClientRects().length ? document.querySelector('.mlist') : document.querySelector('.mdetail-scroll'))",
+  "timeout": 10,
+  "label": "Delete upstream removes it, a neighbour is selected and the list has the focus (a narrow window, which shows the neighbour's detail and no list: its detail's scroller)"
+ }
+]

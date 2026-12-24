@@ -1,0 +1,166 @@
+[
+ {
+  "js": "'A refusal that names a field points the save pill at that field, on Upstreams, MCP servers and a key: each save is answered in the page with a made-up 400 {code, message, field} (nothing reaches lmgw), the pill message is a button, and its press focuses and marks the named row, also when that row is in another group than the edited one. Each draft is discarded at the end. Run: scripts/ui-drive.py scripts/drive/connect-refusal-field.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --var UP=<an upstream id> --var MCP=<an HTTP MCP server id (a stdio server has no URL row to point at)> --var KEY=<a client key id>'"
+ },
+ {
+  "nav": "/upstreams/@UP@"
+ },
+ {
+  "js": "document.documentElement.classList.add('tauri'), true"
+ },
+ {
+  "until": "document.querySelector('.mdetail-pane [data-field=\"name\"] input') && document.querySelector('.mdetail-pane [data-field=\"base_url\"] input')",
+  "timeout": 10,
+  "label": "the upstream's form is up"
+ },
+ {
+  "js": "(() => { const real = window.fetch.bind(window); window.__refused = 0; window.fetch = (u, o) => { const url = String(u && u.url || u); if (/\\/api\\/op\\/(upstream_set_full|mcp_server_set|key_set)$/.test(url) && o && o.method === 'POST') { window.__refused++; const f = window.__refuseField; return Promise.resolve(new Response(JSON.stringify({code: 'invalid_input', message: window.__refuseMessage, field: f}), {status: 400, headers: {'content-type': 'application/json'}})); } return real(u, o); }; window.__refuseField = 'base_url'; window.__refuseMessage = \"Base URL 'x' is not an http:// or https:// address (made up)\"; return 'faked'; })()"
+ },
+ {
+  "focus": ".mdetail-pane [data-field=\"name\"] input"
+ },
+ {
+  "key": "End"
+ },
+ {
+  "type": "-x"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show')",
+  "timeout": 5,
+  "label": "editing the name raises the save pill"
+ },
+ {
+  "click": ".save-toast.show .btn.suggested"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show .save-toast-err.save-link') && window.__refused === 1",
+  "timeout": 5,
+  "label": "upstream: the refusal shows in the pill as a button"
+ },
+ {
+  "expect": "document.activeElement?.closest('[data-field]')?.getAttribute('data-field') !== 'base_url'",
+  "label": "upstream: nothing moves before the press"
+ },
+ {
+  "shot": "upstream-refused"
+ },
+ {
+  "click": ".save-toast.show .save-toast-err.save-link"
+ },
+ {
+  "until": "document.activeElement?.closest('[data-field]')?.getAttribute('data-field') === 'base_url' && document.activeElement.getAttribute('aria-invalid') === 'true'",
+  "timeout": 5,
+  "label": "upstream: the press focuses Base URL and marks it"
+ },
+ {
+  "shot": "upstream-pointed"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.trim() === 'Discard').click(); 'discarded'"
+ },
+ {
+  "until": "!document.querySelector('.save-toast.show')",
+  "timeout": 5
+ },
+ {
+  "nav": "/mcp-servers/@MCP@"
+ },
+ {
+  "until": "document.querySelector('.mdetail-pane [data-field=\"name\"] input') && document.querySelector('.mdetail-pane [data-field=\"url\"] input')",
+  "timeout": 10,
+  "label": "the MCP server's form is up"
+ },
+ {
+  "js": "(() => { const real = window.fetch.bind(window); window.__refused = 0; window.fetch = (u, o) => { const url = String(u && u.url || u); if (/\\/api\\/op\\/(upstream_set_full|mcp_server_set|key_set)$/.test(url) && o && o.method === 'POST') { window.__refused++; return Promise.resolve(new Response(JSON.stringify({code: 'invalid_input', message: 'A URL is needed (made up)', field: 'url'}), {status: 400, headers: {'content-type': 'application/json'}})); } return real(u, o); }; return 'faked'; })()"
+ },
+ {
+  "focus": ".mdetail-pane [data-field=\"name\"] input"
+ },
+ {
+  "key": "End"
+ },
+ {
+  "type": "-x"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show')",
+  "timeout": 5
+ },
+ {
+  "click": ".save-toast.show .btn.suggested"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show .save-toast-err.save-link') && window.__refused === 1",
+  "timeout": 5,
+  "label": "MCP: the refusal shows in the pill as a button"
+ },
+ {
+  "click": ".save-toast.show .save-toast-err.save-link"
+ },
+ {
+  "until": "document.activeElement?.closest('[data-field]')?.getAttribute('data-field') === 'url' && document.activeElement.getAttribute('aria-invalid') === 'true'",
+  "timeout": 5,
+  "label": "MCP: the press focuses URL and marks it"
+ },
+ {
+  "shot": "mcp-pointed"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.trim() === 'Discard').click(); 'discarded'"
+ },
+ {
+  "until": "!document.querySelector('.save-toast.show')",
+  "timeout": 5
+ },
+ {
+  "nav": "/usage/keys/@KEY@"
+ },
+ {
+  "until": "document.querySelector('.kdetail [data-field=\"note\"] :is(input, textarea)') && document.querySelector('.kdetail [data-field=\"rpm_limit\"]')",
+  "timeout": 10,
+  "label": "the key's policy is up"
+ },
+ {
+  "js": "(() => { const real = window.fetch.bind(window); window.__refused = 0; window.fetch = (u, o) => { const url = String(u && u.url || u); if (/\\/api\\/op\\/(upstream_set_full|mcp_server_set|key_set)$/.test(url) && o && o.method === 'POST') { window.__refused++; return Promise.resolve(new Response(JSON.stringify({code: 'invalid_input', message: 'The request limit must be a whole number (made up)', field: 'rpm_limit'}), {status: 400, headers: {'content-type': 'application/json'}})); } return real(u, o); }; return 'faked'; })()"
+ },
+ {
+  "focus": ".kdetail [data-field=\"note\"] :is(input, textarea)"
+ },
+ {
+  "key": "End"
+ },
+ {
+  "type": " x"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show')",
+  "timeout": 5
+ },
+ {
+  "click": ".save-toast.show .btn.suggested"
+ },
+ {
+  "until": "document.querySelector('.save-toast.show .save-toast-err.save-link') && window.__refused === 1",
+  "timeout": 5,
+  "label": "key: the refusal shows in the pill as a button"
+ },
+ {
+  "click": ".save-toast.show .save-toast-err.save-link"
+ },
+ {
+  "until": "document.activeElement?.closest('[data-field]')?.getAttribute('data-field') === 'rpm_limit' && document.activeElement.getAttribute('aria-invalid') === 'true'",
+  "timeout": 5,
+  "label": "key: the press opens Limits if folded, focuses the request limit and marks it"
+ },
+ {
+  "shot": "key-pointed"
+ },
+ {
+  "js": "[...document.querySelectorAll('.save-toast button')].find(b => b.textContent.trim() === 'Discard').click(); 'discarded'"
+ },
+ {
+  "until": "!document.querySelector('.save-toast.show')",
+  "timeout": 5
+ }
+]

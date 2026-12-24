@@ -24,11 +24,11 @@ What happens when you confirm:
 
 - The browser that turned it on gets a session and stays signed in. Every
   other browser signed in with an owner key sees the sign-in card next time.
-- The lmgw window and the tray's **Open in Browser** keep working: they always
+- The lmgw window and the tray's **Open in browser** keep working: they always
   sign in account 1. So does the login link in the log.
 - Nothing moves. Account 1 already exists on every desktop (its sign-in name
   is `owner`) and already holds every owner key.
-- **Require gateway API keys on /v1** is not touched. Accounts are about the
+- **Require a client key on /v1** is not touched. Accounts are about the
   dashboard; `/v1` and `/mcp` clients keep using keys as before.
 - The audit log starts, with the switch as its first entry.
 

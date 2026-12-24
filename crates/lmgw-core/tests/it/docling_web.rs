@@ -183,7 +183,7 @@ async fn a_failed_source_fails_alone_beside_the_others() {
     );
     let bytes = r.bytes().await.unwrap();
     let z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
-    let mut names: Vec<String> = z.file_names().map(String::from).collect();
+    let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort();
     assert_eq!(names, ["example-notes.md", "example-upload.md"]);
 

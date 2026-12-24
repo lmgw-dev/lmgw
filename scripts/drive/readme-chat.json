@@ -1,6 +1,6 @@
 [
  {
-  "js": "'README demo threads (scripts/readme-demo.sh): four new chats with the demo chat model, one prompt each, every reply waited for and checked. @CHAT_MODEL@ is README_CHAT_MODEL (ui-drive.py --var CHAT_MODEL=...).'"
+  "js": "'NEEDS scripts/readme-demo.sh\\'s demo copy with its resident demo models (it runs this drive itself; alone, it needs that copy up and --var CHAT_MODEL). README demo threads (scripts/readme-demo.sh): four new chats with the demo chat model, one prompt each, every reply waited for and checked. @CHAT_MODEL@ is README_CHAT_MODEL (ui-drive.py --var CHAT_MODEL=...).'"
  },
  {
   "size": "1536x864"
@@ -12,7 +12,7 @@
   "wait": 1.0
  },
  {
-  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.primary')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
+  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.suggested')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
  },
  {
   "until": "(()=>{const t = new URLSearchParams(location.search).get('t'); return !!t && t !== window.__prevT && !!document.querySelector('textarea.composer-input') && document.querySelectorAll('.msg-user-text').length === 0})()",
@@ -69,7 +69,7 @@
   "wait": 1.5
  },
  {
-  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.primary')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
+  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.suggested')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
  },
  {
   "until": "(()=>{const t = new URLSearchParams(location.search).get('t'); return !!t && t !== window.__prevT && !!document.querySelector('textarea.composer-input') && document.querySelectorAll('.msg-user-text').length === 0})()",
@@ -126,7 +126,7 @@
   "wait": 1.5
  },
  {
-  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.primary')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
+  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.suggested')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
  },
  {
   "until": "(()=>{const t = new URLSearchParams(location.search).get('t'); return !!t && t !== window.__prevT && !!document.querySelector('textarea.composer-input') && document.querySelectorAll('.msg-user-text').length === 0})()",
@@ -183,7 +183,7 @@
   "wait": 1.5
  },
  {
-  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.primary')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
+  "js": "(()=>{window.__prevT = new URLSearchParams(location.search).get('t'); const b=[...document.querySelectorAll('.chat-list-new, .chat-empty .btn.suggested')].filter(b=>b.offsetParent); b[0].click(); return b.length})()"
  },
  {
   "until": "(()=>{const t = new URLSearchParams(location.search).get('t'); return !!t && t !== window.__prevT && !!document.querySelector('textarea.composer-input') && document.querySelectorAll('.msg-user-text').length === 0})()",
@@ -214,7 +214,7 @@
   "click": "textarea.composer-input"
  },
  {
-  "type": "How does merge sort work? Give a short table comparing it with quicksort, a simple mermaid `graph TD` diagram of splitting [5,2,8,1] and merging it back (node labels in double quotes, nothing else), and a compact Python implementation."
+  "type": "How does merge sort work? Begin your answer with a mermaid `graph TD` diagram, with no heading or text before it, that splits the numbers 5, 2, 8, 1 and merges them back. Write every node as an id followed by a quoted label, like `A[\"5 2 8 1\"] --> B[\"5 2\"]`, with the numbers in a label separated by spaces. Then give a short table comparing it with quicksort and a compact Python implementation."
  },
  {
   "key": "Enter"

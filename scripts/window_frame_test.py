@@ -102,11 +102,16 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(out.shape, (1250, 2090, 4))
         top, right, bottom, left = M.extents(M.layers(M.SHADOW))
         self.assertEqual((left, top), (85, 67))
-        # The content is opaque where the shot is, the canvas' corner fully clear, the hairline
-        # around the content's edge dark and nearly opaque.
+        # The content is opaque where the shot is, the canvas' corner fully clear, the outline
+        # just outside the content's edge Breeze Dark's solid line over the shadow, and the shadow
+        # beyond it fading outwards.
         self.assertEqual(out[67 + 540, 85 + 960, 3], 255)
         self.assertEqual(out[0, 0, 3], 0)
-        self.assertGreater(out[67 + 540, 84, 3], 180)
+        self.assertEqual(tuple(out[67 + 540, 84]), (83, 86, 89, 255))
+        self.assertEqual(tuple(out[66, 85 + 960]), (83, 86, 89, 255))
+        self.assertGreater(out[67 + 540, 83, 3], out[67 + 540, 77, 3])
+        self.assertGreater(out[67 + 540, 77, 3], 0)
+        self.assertLess(out[67 + 540, 83, 3], 180)
 
     def test_shots_that_are_not_the_framed_window_are_refused(self):
         cases = {

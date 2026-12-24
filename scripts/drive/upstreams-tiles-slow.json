@@ -1,0 +1,54 @@
+[
+ {
+  "js": "'A new upstream whose list is still being read (its answer held back 3 s by the fake): the tiles are busy and a press fills nothing, so no pick takes a name or a prefix another upstream has; once read, a pick of a provider that exists already gets the next free name and prefix. A draft that holds only its tile fill is left without a question; one character typed asks again. Nothing is saved. Run: scripts/ui-drive.py scripts/drive/upstreams-tiles-slow.json --dsf 1.25 --block-writes --init-script scripts/drive/states-fake.js --token-file <dir>.token --base http://<addr> (the copy needs an upstream named OpenAI with prefix openai)'"
+ },
+ {"nav": "/overview"},
+ {"js": "window.__sf({rules: [{m: '/api/upstreams$', method: 'GET', a: 'pass', ms: 3000}]}), true"},
+ {"js": "history.pushState({}, '', '/upstreams/new'); dispatchEvent(new PopStateEvent('popstate')); 'went'"},
+ {"until": "document.querySelectorAll('.up-tiles .up-tile').length === 5", "timeout": 5},
+ {
+  "js": "window.__f = k => document.querySelector(`.mdetail-pane [data-field=\"${k}\"] input`); window.__tile = t => [...document.querySelectorAll('.up-tiles .up-tile')].find(b => b.querySelector('.up-tile-title').textContent === t); window.__prefix = () => [...document.querySelectorAll('.mdetail-pane .prow')].find(r => r.querySelector('.prow-title')?.textContent === 'Passthrough prefix')?.querySelector('input')?.value; window.__free = (base, taken, sep) => { let n = base, i = 2; while (taken.includes(n)) n = base + sep + (i++); return n; }; true"
+ },
+ {
+  "expect": "document.querySelectorAll('.mlist .lrow').length === 0 && [...document.querySelectorAll('.up-tiles .up-tile')].every(t => t.getAttribute('aria-busy') === 'true' && t.getAttribute('aria-disabled') === 'true')",
+  "label": "while the list is read, every tile is busy"
+ },
+ {"click": ".up-tiles .up-tile"},
+ {"wait": 0.4},
+ {
+  "expect": "__tile('OpenAI').getAttribute('aria-pressed') === 'false' && !__f('name') && document.activeElement === __tile('OpenAI')",
+  "label": "a press on a busy tile fills nothing and keeps the focus on it"
+ },
+ {"until": "document.querySelectorAll('.mlist .lrow').length > 0 && !__tile('OpenAI').hasAttribute('aria-busy')", "timeout": 8, "label": "the list read, the tiles take presses"},
+ {"js": "window.__sf({}), fetch('/api/upstreams').then(r => r.json()).then(j => { window.__names = j.upstreams.map(u => u.name.trim()); window.__prefixes = j.upstreams.map(u => u.expose_prefix.trim()).filter(Boolean); return JSON.stringify([__names, __prefixes]); })"},
+ {"expect": "__names.includes('OpenAI') && __prefixes.includes('openai')", "label": "the copy has an OpenAI upstream with the prefix openai"},
+ {"click": ".up-tiles .up-tile"},
+ {
+  "until": "__f('name')?.value === __free('OpenAI', __names, ' ') && __prefix() === __free('openai', __prefixes, '-')",
+  "timeout": 5,
+  "label": "a provider that exists already: the next free name AND prefix"
+ },
+ {
+  "expect": "!document.querySelector('.mdetail-pane [data-field=\"name\"]').innerText.includes('exists already')",
+  "label": "no taken-name error"
+ },
+ {"shot": "tiles-after-slow-list"},
+ {"click": ".up-tiles .up-tile:nth-child(2)"},
+ {"until": "__f('name')?.value.startsWith('Anthropic')", "timeout": 5},
+ {"go": "/usage"},
+ {"until": "location.pathname === '/usage'", "timeout": 5, "label": "a draft holding only its tile fill is left without a question"},
+ {"expect": "!document.querySelector('dialog[open]')", "label": "no leave question"},
+ {"go": "/upstreams/new", "via": "history"},
+ {"until": "document.querySelectorAll('.up-tiles .up-tile').length === 5 && !__tile('OpenAI').hasAttribute('aria-busy')", "timeout": 8},
+ {"click": ".up-tiles .up-tile"},
+ {"until": "document.activeElement === document.querySelector('.up-connection input.up-key')", "timeout": 5},
+ {"type": "x"},
+ {"js": "[...document.querySelectorAll('a[href=\"/usage\"]')].find(a => a.offsetParent)?.click(); 'leave'"},
+ {"until": "document.querySelector('dialog[open]') && location.pathname === '/upstreams/new'", "timeout": 5, "label": "one typed character: leaving asks again"},
+ {"shot": "tiles-typed-leave-asks"},
+ {"key": "Escape"},
+ {"wait": 0.4},
+ {"expect": "location.pathname === '/upstreams/new' && document.querySelector('.up-connection input.up-key').value === 'x'", "label": "staying keeps the typed key"},
+ {"js": "[...document.querySelectorAll('.save-toast button, .save-bar button')].find(b => b.textContent.trim() === 'Discard')?.click(); 'discard'"},
+ {"until": "!__tile('OpenAI') || __tile('OpenAI').getAttribute('aria-pressed') === 'false'", "timeout": 5}
+]

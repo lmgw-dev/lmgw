@@ -38,7 +38,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
     )
     .hint(
         "dictation, voice mode, and the transcript of an audio attachment the chat model \
-         cannot hear; a thread can override it",
+         cannot hear; a conversation can override it",
     )
     .terms("chat audio stt speech transcription whisper asr attachment dictation voice"),
     f(
@@ -52,7 +52,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
             "the Realtime text-to-speech model",
         ),
     )
-    .hint("reads replies aloud and speaks in voice mode; a thread can override it")
+    .hint("reads replies aloud and speaks in voice mode; a conversation can override it")
     .terms("chat tts speech synthesis read aloud voice"),
     f(
         "chat",
@@ -74,7 +74,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
         Ctl::SpeechStyle(CHAT_TTS),
     )
     .ph("calm, warm, unhurried")
-    .hint("What the voice is told; empty = the Realtime speech style; a thread can say none")
+    .hint("What the voice is told; empty = the Realtime speech style; a conversation can say none")
     .terms("chat speech instructions style tone voice design description"),
     f(
         "chat",
@@ -87,7 +87,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
     .unit("ISO 639-1")
     .hint(
         "The language you speak: speech recognition hears it where the model takes a language; \
-         empty = it detects; replies are in it too unless Replies in says otherwise; a thread \
+         empty = it detects; replies are in it too unless Replies in says otherwise; a conversation \
          can override it",
     )
     .terms("chat voice language spoken speak input asr locale german english"),
@@ -102,7 +102,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
     .unit("ISO 639-1")
     .hint(
         "The language the model answers in and the voice speaks; empty = the language you speak \
-         (with neither, the reply follows you); a thread can override it",
+         (with neither, the reply follows you); a conversation can override it",
     )
     .terms("chat voice reply answer output language tts locale german english"),
     f(
@@ -112,7 +112,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
         "Read replies aloud",
         Ctl::Bool,
     )
-    .hint("as they stream; a thread can override it")
+    .hint("as they stream; a conversation can override it")
     .terms("chat read aloud speak tts autoplay"),
     f(
         "chat",
@@ -121,7 +121,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
         "Turn detection in voice mode",
         Ctl::Choice(TURN_DETECTIONS),
     )
-    .hint("when a spoken turn ends; a thread can override it")
+    .hint("when a spoken turn ends; a conversation can override it")
     .terms("chat voice realtime vad smart turn push to talk ptt"),
     f(
         "chat",
@@ -137,7 +137,7 @@ pub(super) const CHAT_VOICE: &[Def] = &[
          alias's capabilities override says task chat and input modalities text and audio (a \
          passthrough model needs an alias). Speech to text still transcribes every turn either \
          way, so a cloud speech-to-text model still receives the audio (the transcript is what \
-         is saved); a thread can override it",
+         is saved); a conversation can override it",
     )
     .terms("chat voice audio input hear omni multimodal gemma fallback cloud experimental"),
 ];
@@ -191,14 +191,26 @@ pub(super) fn LanguageField(
             warn=warn
             id=id
             hidden=hidden
+            field=d.key
         >
-            <input
-                class="input mono"
-                placeholder=placeholder
-                spellcheck="false"
-                prop:value=move || form.text(k)
-                on:input=move |ev| form.set_text(k, event_target_value(&ev))
-            />
+            {
+                let n = crate::pages::settings::prow::named();
+                view! {
+                    <input
+                        class="input mono"
+                        id=n.id
+                        aria-labelledby=n.by
+                        aria-describedby=n.desc
+                        placeholder=placeholder
+                        spellcheck="false"
+                        prop:value=move || form.text(k)
+                        on:input=move |ev| form.set_text(k, event_target_value(&ev))
+                        on:keydown=move |ev| {
+                            crate::widgets::enter_saves(&ev);
+                        }
+                    />
+                }
+            }
             {move || {
                 notes()
                     .into_iter()

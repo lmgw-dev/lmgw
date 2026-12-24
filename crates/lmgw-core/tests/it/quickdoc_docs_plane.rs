@@ -2737,7 +2737,7 @@ async fn admin_plane_create_refuses_what_it_cannot_run() {
     )
     .await;
     assert!(is_error);
-    assert!(msg.contains("no corpus"), "{msg}");
+    assert!(msg.contains("No corpus"), "{msg}");
 }
 
 /// The loop the two planes make: an agent files what it missed, the owner's

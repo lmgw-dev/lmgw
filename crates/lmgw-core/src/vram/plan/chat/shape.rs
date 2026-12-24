@@ -45,8 +45,16 @@ pub(crate) enum Second {
     /// A draft model (`--spec-draft-model`, `--model-draft`, `-md`).
     /// `block` for the types that decode a whole block of draft positions in
     /// one pass (`draft-dflash`, `draft-dspark`), whose context is reserved
-    /// for `n_max + 1` outputs per slot.
-    Draft { path: String, block: bool },
+    /// for `n_max + 1` outputs per slot. `mtp` where `draft-mtp` is among
+    /// the types, alone or beside others: the draft model's context is then
+    /// an MTP context (b12648, `common_speculative_init_result` in
+    /// `common/speculative.cpp`), and of a file with a trunk and MTP layers
+    /// it holds the MTP layers alone.
+    Draft {
+        path: String,
+        block: bool,
+        mtp: bool,
+    },
 }
 
 /// A chat row's shape (module doc).
@@ -96,6 +104,11 @@ pub(crate) struct Shape {
     /// Where its layers go and whether llama.cpp's `--fit` may move them or
     /// shrink the context ([`Fit`]).
     pub fit: Fit,
+    /// What lmgw knows of the llama-server its image runs: which selection
+    /// graph a sparse-attention indexer is charged by
+    /// ([`crate::vram::compute::qsa::engine`]). Not the row's: the caller
+    /// that knows the image sets it, and it starts as not read.
+    pub engine: crate::vram::compute::qsa::Engine,
 }
 
 /// What a row says about its layers' placement and llama.cpp's `--fit`
@@ -279,9 +292,10 @@ impl Shape {
                     .map(|p| p.trim().trim_start_matches("/models/").to_string())
             });
         let second = match (&draft_path, has("draft-mtp")) {
-            (Some(path), _) => Second::Draft {
+            (Some(path), mtp) => Second::Draft {
                 path: path.clone(),
                 block: has("draft-dflash") || has("draft-dspark"),
+                mtp,
             },
             (None, true) => Second::Mtp,
             (None, false) => Second::None,
@@ -313,6 +327,7 @@ impl Shape {
             draft_cache_k: text(&None, &["cache-type-k-draft", "ctkd", "spec-draft-type-k"]),
             draft_cache_v: text(&None, &["cache-type-v-draft", "ctvd", "spec-draft-type-v"]),
             fit: Fit::of(params, args),
+            engine: Default::default(),
         }
     }
 
@@ -451,7 +466,8 @@ mod tests {
             s.second,
             Second::Draft {
                 path: "org/m/dflash.gguf".into(),
-                block: true
+                block: true,
+                mtp: false
             }
         );
         assert_eq!(s.draft_cache_k.as_deref(), Some("q8_0"));
@@ -466,9 +482,34 @@ mod tests {
             s.second,
             Second::Draft {
                 path: "org/m/d.gguf".into(),
-                block: false
+                block: false,
+                mtp: false
             }
         );
+        // A draft model under draft-mtp runs in an MTP context.
+        let p = LlamaParams {
+            draft_gguf_path: Some("org/m/mtp.gguf".into()),
+            spec_type: Some("draft-mtp".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            Shape::of(&p, &[]).second,
+            Second::Draft {
+                path: "org/m/mtp.gguf".into(),
+                block: false,
+                mtp: true
+            }
+        );
+        // And so it does beside other types: llama.cpp makes the draft
+        // context an MTP one wherever draft-mtp is listed.
+        let p = LlamaParams {
+            spec_type: Some("draft-simple,draft-mtp".into()),
+            ..p
+        };
+        assert!(matches!(
+            Shape::of(&p, &[]).second,
+            Second::Draft { mtp: true, .. }
+        ));
     }
 
     /// Review should-fix 3: each speculative type reserves its own window

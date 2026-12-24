@@ -5,7 +5,9 @@
 //! **The configuration** (§3.5's table): ICE-lite, so the server answers
 //! checks and sends none; one host candidate, the address the client's POST
 //! already proved (§3.2); Opus as the only audio codec, with RED for it when
-//! the offer carries it (C7); str0m's reordering wait set to the reorder
+//! the offer carries it (C7), which str0m lists ahead of Opus in the answer
+//! (since 0.25, #1117), so a libwebrtc client sends RED-wrapped Opus and a
+//! single packet it loses is recovered from the next; str0m's reordering wait set to the reorder
 //! window and its packet count to the window over the shortest packet plus
 //! one, so the count never binds before the time does; the data channels'
 //! send buffer sized so one message of the largest a call sends fits on
@@ -42,9 +44,9 @@ use str0m::{Candidate, Rtc};
 use super::handle::Limit;
 use super::OfferError;
 
-/// The data channels' send buffer str0m keeps by default (128 KiB at
-/// `634e76bb`), read from str0m: what a call keeps in flight before it
-/// writes its next message.
+/// The data channels' send buffer str0m keeps by default (128 KiB in
+/// 0.26), read from str0m: what a call keeps in flight before it writes its
+/// next message.
 pub(super) fn sctp_window() -> usize {
     static WINDOW: OnceLock<usize> = OnceLock::new();
     *WINDOW.get_or_init(|| Rtc::builder().sctp_max_buffered_amount())
@@ -279,6 +281,31 @@ pub(super) mod tests {
         )
         .unwrap();
         assert!(sdp.contains("red/48000/2"), "{sdp}");
+        // RED ahead of Opus in the audio line's formats: libwebrtc sends with
+        // the answer's first codec, so a client sends RED-wrapped Opus to
+        // lmgw. A str0m that flips the order changes what browsers send, and
+        // fails here.
+        let pt = |codec: &str| {
+            sdp.lines()
+                .filter_map(|l| l.strip_prefix("a=rtpmap:"))
+                .find_map(|l| {
+                    let (pt, name) = l.split_once(' ')?;
+                    name.starts_with(codec).then(|| pt.to_string())
+                })
+                .unwrap_or_else(|| panic!("no {codec} payload type: {sdp}"))
+        };
+        let formats: Vec<&str> = sdp
+            .lines()
+            .find(|l| l.starts_with("m=audio "))
+            .expect("an audio line")
+            .split_whitespace()
+            .skip(3)
+            .collect();
+        let at = |pt: &str| formats.iter().position(|f| *f == pt).unwrap();
+        assert!(
+            at(&pt("red/48000/2")) < at(&pt("opus/48000/2")),
+            "RED is listed ahead of Opus: {formats:?}"
+        );
     }
 
     #[test]
@@ -330,6 +357,6 @@ pub(super) mod tests {
             check(&none, None).unwrap().max_message,
             ASSUMED_REMOTE_MAX_MESSAGE
         );
-        assert_eq!(sctp_window(), 128 * 1024, "str0m's default at 634e76bb");
+        assert_eq!(sctp_window(), 128 * 1024, "str0m 0.26's default");
     }
 }

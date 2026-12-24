@@ -5,6 +5,10 @@
 // POST /chat/api/threads ("Say hello"). Nothing reaches Hugging Face, nothing downloads, and no
 // model is created or started: every write the finder makes is answered here.
 //
+// The drive wants an empty instance with the GPU hold off: its Overview checks need an instance
+// without local models, and the card's "no hold, disk or memory line" check fails under the hold.
+// `scripts/dev-copy.sh fresh <dir> <addr>` (no LMGW_DEV_COPY_HOLD; it has no model to load) gives
+// one, a dev copy does not.
 // Loaded with `scripts/ui-drive.py --init-script scripts/drive/finder-fake.js --init-script
 // scripts/drive/machine-fake.js` (the drive's machine-check step needs the second one; the flag
 // repeats), before the

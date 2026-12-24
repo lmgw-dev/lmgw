@@ -1,4 +1,6 @@
 [
+ {"js": "'Settings \\u2192 Chat prompt: the box shows the built-in prompt tagged built-in with Reset off; an edit is your own and turns Reset on; Reset puts the built-in back and leaves nothing unsaved. It saves nothing. It needs an instance whose Chat prompt is the built-in one: a fresh instance (scripts/dev-copy.sh fresh); a copy of a database whose prompt is its own is refused by the next step. No fake, no variable. Sizes 1152x768 and 800x600. Chrome only: webkit-check.py has no trusted click, key or type steps yet. Run: scripts/ui-drive.py scripts/drive/settings-chat-prompt.json --dsf 1.25 --size 1152x768 --token-file <dir>.token --base http://<addr>'"},
+ {"expect": "fetch('/api/settings-full').then(r => r.json()).then(s => s.chat_system_prompt === s.chat_system_prompt_builtin)", "label": "setup: the instance's Chat prompt is the built-in one (a fresh instance; on a copy whose prompt is its own this drive cannot run)", "abort": true},
  {
   "nav": "/settings/chat"
  },

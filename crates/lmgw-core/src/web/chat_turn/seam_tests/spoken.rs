@@ -220,6 +220,7 @@ async fn heard_frames(state: &SharedState, thread: &ChatThread) -> Vec<(String, 
     let (tx, mut rx) = mpsc::channel(64);
     let mode = TurnMode::Fresh {
         user_message_id: None,
+        under: None,
     };
     start_turn_into(
         state,
@@ -456,6 +457,7 @@ async fn saved_after(answer: Option<UserRow>) -> (Vec<(String, Value)>, Vec<Stri
     let (tx, mut rx) = mpsc::channel(64);
     let mode = TurnMode::Fresh {
         user_message_id: None,
+        under: None,
     };
     start_turn_into(
         &state,

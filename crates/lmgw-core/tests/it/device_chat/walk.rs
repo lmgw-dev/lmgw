@@ -67,6 +67,9 @@ fn request(path: &str) -> (&'static str, Body) {
         | (true, "/messages/{mid}/regenerate")
         | (true, "/messages/{mid}/speak") => ("", Body::Json(json!({}))),
         (true, "/messages/{mid}/edit") => ("", Body::Json(json!({ "content": "changed" }))),
+        // The message's id goes into the body ([`drive`]): a user message, a
+        // 400 on a thread the caller reaches, never a 404.
+        (true, "/variant") => ("", Body::Json(json!({ "message_id": 0 }))),
         (false, "") | (false, "/delete") | (false, "/transcribe") | (false, "/text") => {
             ("", Body::Json(json!({})))
         }
@@ -90,7 +93,10 @@ async fn drive(
     (method, path): (&str, &str),
     (thread, message, attachment): (i64, i64, i64),
 ) -> (u16, String) {
-    let (query, body) = request(path);
+    let (query, mut body) = request(path);
+    if path.ends_with("/variant") {
+        body = Body::Json(json!({ "message_id": message }));
+    }
     let id = if path.starts_with("/chat/api/attachments/") {
         attachment
     } else {
@@ -315,6 +321,15 @@ async fn an_admin_thread_s_ids_reach_nothing_from_a_visible_thread() {
             .await;
             assert_eq!(s, 404, "{tail}: {v}");
         }
+
+        let (s, v) = super::post(
+            &w,
+            &d.client,
+            &format!("/chat/api/threads/{mine}/variant"),
+            json!({ "message_id": admin.message }),
+        )
+        .await;
+        assert_eq!(s, 404, "variant: {v}");
 
         // Nothing moved there.
         let (_, after) = get(&w, &owner, &format!("/chat/api/threads/{}", admin.id)).await;

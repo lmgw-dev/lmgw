@@ -17,6 +17,9 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
 
+mod apart;
+pub use apart::{apart, Span as LabelSpan};
+
 // ---------------------------------------------------------------------------
 // Series colour (§6.3)
 // ---------------------------------------------------------------------------

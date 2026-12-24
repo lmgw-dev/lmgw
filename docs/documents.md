@@ -3,9 +3,9 @@
 lmgw reads the files you attach in the Chat and the files you add to a
 knowledge base, and turns them into text a model can read. Some file types it
 reads by itself; others need an optional program installed on the computer.
-**Settings → Documents** shows which is which on your computer.
+**Settings → Document conversion** shows which is which on your computer.
 
-## The Documents page
+## The Document conversion page
 
 - **What you can convert** lists each kind of file and what you get from it
   here. A green dot means lmgw reads it. An empty dot means it doesn't, and the
@@ -62,7 +62,7 @@ reads by itself; others need an optional program installed on the computer.
   lighter step behind it (another caller's scanned page) waits for it even
   when it would fit beside the steps running, so no PDF waits for ever
   behind a stream of small steps. Where a second caller can exist (**Require
-  API key** on and more than one key may call the conversions; all owner keys
+  a client key on /v1** on and more than one key may call the conversions; all owner keys
   of one account count as one), one caller (an API key, all requests without
   a key together, or lmgw's own Chat and knowledge-base reads) never takes the
   last step's worth: it holds at most one slot less than the size, and its
@@ -71,7 +71,7 @@ reads by itself; others need an optional program installed on the computer.
   nothing may always start one step, and goes first when a slot comes free
   (the one served longest ago first), so it waits for at most one step to end.
   On a 16 GiB server one caller then reads five PDFs at a time (six fit),
-  on a 126 GiB one thirty-one of thirty-two. With **Require API key** off, or one such
+  on a 126 GiB one thirty-one of thirty-two. With **Require a client key on /v1** off, or one such
   key, one caller uses the whole pool, and lmgw's own reads wait behind its
   batch. A pool of one slot keeps no room for anyone. The row says which case
   is in force, why, and how many one caller runs of each kind. The row shows the size, the memory considered, what each
@@ -128,7 +128,7 @@ reads by itself; others need an optional program installed on the computer.
   MiB, from Hugging Face, Apache-2.0; the Downloads page shows its progress),
   and **Use it** switches it on once the file is here. It stays off until you
   switch it on. The file goes into the folder for embedding and rerank
-  models (Settings → Runtimes); if that folder is not set, the row says so.
+  models (Settings → Model containers); if that folder is not set, the row says so.
   You can also put the file there by hand: the expert view shows the exact
   place, where the file comes from (the repository, the commit and the
   file's SHA-256, which lmgw checks before it first loads the file) and what
@@ -197,7 +197,7 @@ reads by itself; others need an optional program installed on the computer.
   is sent to an outside service, which it names, and which model transcribes
   whenever the chosen one cannot run (the GPU hold, for a local one) and
   where that one runs.
-- **Who calls the docling route** lists each key that called lmgw's
+- **Who calls the conversion route** lists each key that called lmgw's
   docling-serve routes (below): how many requests, when it last called, and in
   plain words what it asked for that lmgw handles differently ("picture
   descriptions (lmgw's own)", "the OCR engine "easyocr" (lmgw's own)", web
@@ -209,7 +209,7 @@ Through the API the page's answer is the `doc_tools` op (and the
 `lmgw__doc_tools` tool on the self-admin MCP plane); **Check again** is
 `doc_tools_check`. The pool's size is `pool` in that answer, and
 `documents_tool_slots` of the `settings_set` op sets it (`0` = this
-computer's size). "Who calls the docling route" is the `doc_adapter_usage` op
+computer's size). "Who calls the conversion route" is the `doc_adapter_usage` op
 (`lmgw__doc_adapter_usage`). The layout model's row is `models` in the
 `doc_tools` answer; `doc_model_add` with `id: "layout"` (`lmgw__doc_model_add`)
 queues its download, and `documents_onnx_layout` of `settings_set` switches
@@ -237,7 +237,7 @@ picture-description model) and `documents-asr` (the speech-to-text model),
 each with token counts or seconds and never the file's content; a call cut
 off before its answer is a row with status 499. The file's type is read from
 its bytes, never from its name, and it is read by whatever Settings →
-Documents says reads it here: the page and the route use the same table.
+Document conversion says reads it here: the page and the route use the same table.
 
 Send the files as `multipart/form-data`, one part named `file` per file:
 
@@ -280,14 +280,14 @@ requests to keep them apart.
 | `pictures` | `placeholder` | what each picture becomes: `placeholder` writes docling's `<!-- image -->` line where the picture was, `embedded` the picture itself as `![Image](data:image/png;base64,…)`, `referenced` a link `![Image](artifacts/image_000000_<sha256>.png)` to its entry in the file's `pictures` list, which carries the bytes. See [Pictures](#pictures). `output: text` writes no pictures (an `option_not_applicable` warning says so). |
 | `picture_min_area` | `0.05` | a picture smaller than this share of its page is left out (docling's `picture_area_threshold` default); `0` keeps every one. |
 | `images_scale` | `2.0` | PDF pictures are cut out of the page rendered at `72 × images_scale` dpi (2.0: 144 dpi), as docling's `images_scale`. Above 0. |
-| `describe_pictures` | `false` | `true` sends each exported picture to the picture-description model chosen on the Documents page, one call a picture, and writes its description beside it. With no model chosen, a request-wide `model_not_chosen` warning says the pictures were kept without one. See [Pictures described by a model](#pictures-described-by-a-model). |
+| `describe_pictures` | `false` | `true` sends each exported picture to the picture-description model chosen on the Document conversion page, one call a picture, and writes its description beside it. With no model chosen, a request-wide `model_not_chosen` warning says the pictures were kept without one. See [Pictures described by a model](#pictures-described-by-a-model). |
 | `picture_prompt` | docling's "Describe this image in a few sentences." | the prompt each picture is described with, followed by the picture's caption and the paragraph before it. A prompt that by itself fills the model's context sends no picture (one `part_failed` warning). Without `describe_pictures` it changes nothing, and an `option_not_applicable` warning says so. |
 | `describe_min_area` | `0.05` | a picture smaller than this share of its page is exported but not described (docling's `picture_description_area_threshold` default), counted in `stats.pictures_below_describe_min_area`; `0` describes every one. Without `describe_pictures` another value changes nothing (`option_not_applicable`). |
 | `ocr` | `auto` | Text recognition (tesseract): `auto` reads PDF pages that have no text layer and pictures; `force` reads every PDF page from its picture, replacing the text layer (a page whose recognition fails keeps it); `off` reads none (a scanned page is named in a `no_reader` warning, a picture fails with `no_reader`). See [Scans and pictures](#scans-and-pictures). |
 | `ocr_languages` | the installed packs of the desktop's language, and English | tesseract language codes (`eng`, `deu`, `chi_sim`, `script/Latin`): at most `MAX_OCR_LANGUAGES` (32), each letters, digits and `_` up to 32 characters, optionally after `script/`; a repeat counts once. A list that breaks a rule is a 400 that names the rule and how many codes broke it. Codes that are not installed are named in one `ocr_language_missing` warning with the packages that add them, and the others are read; when none of them is installed, nothing is recognised, by name. |
 | `document_timeout` | none | The most seconds one file may take (a number above 0), counted from its first step in **Parallel tool runs**, so waiting for a slot does not count. A file past it fails with `deadline_exceeded` (504 for a one-file request), its programs are stopped, and the other files go on; a file the page-reading model was reading is finished from what was read instead (`partial`). See [A file's time](#a-files-time). Without it there is no deadline per file: each program run still has its own named timeout. |
 | `async` | `false` | `true` answers `202 {"job": "cj_…"}` at once (and a `Location` header) instead of waiting; see [Background conversions](#background-conversions). |
-| `model_help` | the Documents page's choice | which PDF pages the page-reading model reads: `missing_or_tables` (the default once a model is chosen: pages nothing read, pages text recognition read poorly, and pages with a table), `missing` (only pages nothing read: no text layer, and text recognition read nothing), `every_page`, or `off`. With no model chosen, a value other than `off` adds a request-wide `model_not_chosen` warning and no model is called. With one chosen, only `off` guarantees that none is. See [Pages read by a model](#pages-read-by-a-model). |
+| `model_help` | the Document conversion page's choice | which PDF pages the page-reading model reads: `missing_or_tables` (the default once a model is chosen: pages nothing read, pages text recognition read poorly, and pages with a table), `missing` (only pages nothing read: no text layer, and text recognition read nothing), `every_page`, or `off`. With no model chosen, a value other than `off` adds a request-wide `model_not_chosen` warning and no model is called. With one chosen, only `off` guarantees that none is. See [Pages read by a model](#pages-read-by-a-model). |
 
 A field the route doesn't know is a 400 that names it. In a multipart form
 the switches are `true` or `false`, `document_timeout` is a number, and
@@ -408,7 +408,7 @@ yet: each send renders it again and says it again.
 
 ### With the layout model
 
-When the layout model is switched on (Settings → Documents), each page of a
+When the layout model is switched on (Settings → Document conversion), each page of a
 PDF that has text is also rendered as a small picture (640 × 640 pixels, all
 the model takes) and the model marks the page's regions. The words still come
 from the PDF's text layer; the regions decide what they are and how they are
@@ -512,7 +512,7 @@ carries the bytes: `referenced` always, `embedded` only with `output: json`
   as "Figure 3 shows …" is not. When poppler gives a caption and the
   paragraph under it as one block, the paragraph stays a paragraph of its
   own.
-- **PDF with the layout model** (Settings → Documents → Layout model): each
+- **PDF with the layout model** (Settings → Document conversion → Layout model): each
   region the model marks as a picture is one figure, drawings and charts
   made of lines and shapes included. A region over raster images takes
   them: one figure, with poppler's box for the crop and the region's place
@@ -571,7 +571,7 @@ deletes them with it. Picture bytes never go into a log or a usage row.
 ### Pictures described by a model
 
 With `describe_pictures: true` and a picture-description model chosen (the
-Documents page, **Describe pictures with**), every picture the export above
+Document conversion page, **Describe pictures with**), every picture the export above
 yields is sent to that model, one call a picture, after lmgw's tools have
 read the file: a PDF's pictures and the layout model's figures, an office
 file's pictures (an old `.doc` or `.ppt` too, through the Word or
@@ -700,7 +700,7 @@ else in the folder); lmgw does not send the whole file once per page.
   whose lines read as vertical and that no turn read better (vertical text,
   or a poor scan on its side) gets `ocr_low_confidence` too.
 - **Languages.** `ocr_languages`, or the installed packs of the desktop's
-  language and English. Settings → Documents shows the installed packs in
+  language and English. Settings → Document conversion shows the installed packs in
   its expert view.
 - **Large pages.** A page may have at most `MAX_OCR_PIXELS` (100 million
   pixels). A PDF page larger than that at 300 DPI is rendered at the
@@ -709,7 +709,7 @@ else in the folder); lmgw does not send the whole file once per page.
   bound. tesseract runs with `TESSERACT_TIMEOUT` (120 s a page) and
   `TESSERACT_MEMORY_LIMIT_BYTES` (2 GiB).
 
-### Web pages, e-books, e-mail and old Excel files
+### Web pages, e-books, e-mail, Outlook messages and old Excel files
 
 These need no program of your own to install. They are read by
 [lmgw's document reader](#lmgws-document-reader), which comes with lmgw:
@@ -752,8 +752,45 @@ These need no program of your own to install. They are read by
   the same way, at most `MAX_ATTACHMENT_DEPTH` (3) deep. What each attachment
   converts to counts against the request's output (`MAX_UNCOMPRESSED_BYTES`)
   as it is read: once that is used up, the attachments not yet read are named
-  in a warning and left, and the message keeps what fit. Outlook `.msg` files
-  are not read yet (`no_reader`, which says to save the message as `.eml`).
+  in a warning and left, and the message keeps what fit.
+- **Outlook messages** (`.msg`, what Outlook writes when you drag a message
+  out of it or save one; format `msg`): read like an e-mail, with the same
+  heading, fields, body and attachments, and everything this page says of
+  e-mail holds for them. They are told by their bytes, whatever the file is
+  called. What differs:
+  - The date is the time the message was sent (else received), in UTC,
+    which is how the file keeps it (`Date: 2026-11-17T09:00:00Z`).
+  - A person is written with an address only when the file has an internet
+    address for them. Inside an Exchange organisation it often has the
+    directory's own path instead (`/O=…/OU=…/CN=…`), which Outlook never
+    shows: such a person is their name alone. From is the person the
+    message is from, also where someone else sent it on their behalf.
+  - The body is the text body; without one the HTML body; without that the
+    RTF body, from which the HTML or text Outlook wrapped in it is taken
+    out again (rich text of its own is read as plain paragraphs). Text that
+    is not Unicode is decoded by the message's code page.
+  - A picture the body shows (Outlook marks it as hidden or as placed in the
+    HTML, or the message's HTML cites its content id) is not an attachment. A message attached to
+    the message is read as a message of its own, under
+    `## Attachment: <its subject>.msg`, to the same depth as for e-mail; an
+    `.eml` in a `.msg` and a `.msg` in an `.eml` are read too. An
+    attachment that is only a link to a file kept elsewhere (a file shared
+    from OneDrive or SharePoint) is named in a warning: lmgw fetches
+    nothing.
+  - A signed message (S/MIME, signed in the clear) keeps its attachments
+    inside the signed part: they are read from there, and the signature is
+    left out. An encrypted message can't be read: its `smime.p7m` is an
+    attachment that fails by name.
+  - An appointment, a meeting request, a contact, a task or a journal entry
+    saved as `.msg` is read for its subject, people and text; what it keeps
+    beside them (an appointment's time and place, a contact's numbers) is
+    not read yet, and a warning says so.
+  - The reader takes at most twice the file's size and 1 MiB out of it
+    (and never more than `MAX_UNCOMPRESSED_BYTES`). A message needs less;
+    the bound is for a file made to name the same bytes many times, whose
+    attachments would otherwise come to far more than the upload. The
+    attachments past it are named in a warning and left. At most 10,000
+    attachments are read, and an RTF body is read up to 256 MiB of RTF.
 - **Old Excel files** (`.xls`, Excel 95 to 2003): each sheet as a table, as
   the `.xlsx` reader writes one. A file whose sheets claim more than the
   reader's memory limit allows (a few megabytes can claim a grid of billions
@@ -761,8 +798,8 @@ These need no program of your own to install. They are read by
 
 #### lmgw's document reader
 
-Web pages, e-books, e-mail, old Excel files and pictures are files from
-anywhere, read by libraries lmgw did not write (and a PDF page's render,
+Web pages, e-books, e-mail, Outlook messages, old Excel files and pictures
+are files from anywhere, read by libraries lmgw did not write (and a PDF page's render,
 which poppler draws from such a file, is cut into its pictures there too). A file made to trip such a
 library can make it run for hours or ask for more memory than the computer
 has. So lmgw does not read these files inside the gateway. It starts a small
@@ -781,7 +818,7 @@ and the other files are untouched, and the file fails with the limit's name:
 
 The reader is installed with lmgw (`/usr/libexec/lmgw/lmgw-doc-reader` from
 the RPM, beside `lmgw-server` in the server image) and is looked for only
-there, never on `PATH`. It shows on the Documents page with its version, and
+there, never on `PATH`. It shows on the Document conversion page with its version, and
 in an answer's `tools` as `reader`. If it is missing (a damaged install), its
 file types fail with `tool_missing` naming it, and the page says to install
 lmgw again; lmgw never falls back to reading such a file itself. Starting it
@@ -789,11 +826,11 @@ costs a few milliseconds per file.
 
 On Windows the reader is not used yet: lmgw cannot give a program a memory
 limit there yet, and it runs no document program without one. Web pages,
-e-books, e-mail, old Excel files and pictures are therefore not read on
-Windows yet, and the page says so.
+e-books, e-mail, Outlook messages, old Excel files and pictures are
+therefore not read on Windows yet, and the page says so.
 ### Pages read by a model
 
-With a page-reading model chosen (the Documents page), a PDF's pages that
+With a page-reading model chosen (the Document conversion page), a PDF's pages that
 `model_help` selects are rendered (150 dpi) and sent to it, one call a page,
 after lmgw's tools have read the file. **A request that does not set
 `model_help` uses the chosen model** for pages nothing read, pages text
@@ -1029,7 +1066,7 @@ so on this page and in its error (`tool_missing`, "install lmgw again"):
   5.13, Landlock not enabled among the kernel's security modules, a
   Landlock older than ABI 4, lmgw's document reader missing, a system other
   than Linux, an install folder that would reach your home folder or lmgw's
-  own folders), LibreOffice is **not used**: Settings → Documents shows it as
+  own folders), LibreOffice is **not used**: Settings → Document conversion shows it as
   failing lmgw's check, saying why, and old Word and PowerPoint files fail
   with `tool_missing` saying the same. pandoc and ffmpeg run in the same confinement where it is
   available (stdin to stdout for pandoc, its own folder for ffmpeg), and as
@@ -1093,7 +1130,7 @@ read for its text and pictures as above.
 ### Audio and video
 
 An audio file (WAV, MP3, Ogg, FLAC, M4A, WebM) is transcribed by the
-**speech-to-text model** you choose under **Settings → Documents → Model
+**speech-to-text model** you choose under **Settings → Document conversion → Model
 help** (`documents_asr_alias` of the dashboard's `settings_set` op). None is
 chosen at first,
 and then audio and videos fail with `model_not_chosen` (415), which says
@@ -1156,10 +1193,13 @@ are no speech and are refused as `unsupported`.
 
 The Chat and knowledge bases read the files they always read the way they
 always did. A file they used to refuse is now read through the same
-conversion, where it can be: old Word, PowerPoint and Excel files and EPUB
-books (an attachment of kind `office`, its own format in its details). One
-it still cannot read says why: the program to install, a password, an
-Outlook message. Existing knowledge bases keep the text they were indexed
+conversion, where it can be: old Word, PowerPoint and Excel files, EPUB
+books and Outlook messages (`.msg`, dragged out of Outlook into the Chat;
+an attachment of kind `office`, its own format in its details). A message's
+attachments are read by lmgw's own readers and the programs installed, never
+by a model there: an attached recording is named as not read. One
+it still cannot read says why: the program to install, a password.
+Existing knowledge bases keep the text they were indexed
 from; nothing is read again by itself. Pictures read by text recognition
 and videos are not taken there yet.
 
@@ -1303,7 +1343,7 @@ caller, shares go first come, first served. A request whose share is larger
 than the whole bound is refused with 503 `answer_memory`, which names the
 figures. A job holds a share while it converts (its uploads and its output,
 counted against the key that sent it), and so do the result routes while they
-send a stored answer. **Settings → Documents → Memory for answers** shows the
+send a stored answer. **Settings → Document conversion → Memory for answers** shows the
 bound, the output a request may make, what is held and what waits; a running
 job's state shows the same under `pool.answers`.
 
@@ -1355,7 +1395,7 @@ right below that setting, shows how many jobs have files on disk, how much space
 they take and how many files still wait (`doc_jobs_stored`,
 `lmgw__doc_jobs_stored`).
 
-Two settings under **Settings → Documents → How much conversions may hold**
+Two settings under **Settings → Document conversion → How much conversions may hold**
 bound the jobs, each derived until you set it (`settings_set`'s
 `documents_job_storage_mib` and `documents_jobs_per_key`, 0 goes back):
 
@@ -1394,7 +1434,7 @@ dashboard, as the Audio and Image labs do for theirs:
   the field's name beside it: the output (markdown, plain text or the
   structure), pages, page breaks, tables, text recognition, model help and
   pictures. None is hidden because its feature isn't built yet or its program
-  is missing here: the group says what **Settings → Documents** reports about
+  is missing here: the group says what **Settings → Document conversion** reports about
   it, and after a run it shows the route's own note on that option
   (`not_yet`, `tool_missing`, `model_not_chosen`). **Background job** sends
   `async: true`; the card then follows the job (each file's state, the parts
@@ -1505,7 +1545,7 @@ does them (`to_formats` md and text, `from_formats`, `do_ocr`,
 lmgw's own equivalent, for example any `ocr_engine` (lmgw's text recognition)
 or `pipeline: vlm` (the page-reading model) and `pipeline: asr` (audio and
 videos are transcribed by the speech-to-text model chosen under Settings →
-Documents, whatever the pipeline). Some aren't built yet:
+Document conversion, whatever the pipeline). Some aren't built yet:
 `to_formats` json/html/doctags (their fields stay empty and `status` is
 `partial_success`; lmgw's own `structure` is not a DoclingDocument, so
 `to_formats: json` has no equivalent yet),
@@ -1551,6 +1591,10 @@ as docling does, for example
 unknown names, cut to 64 bytes each, are kept in the record);
 the full table is on the API page under "docling-serve compatible".
 
+`from_formats` names a file as docling does: an Outlook message is `email`,
+as an `.eml` is (docling reads both under that name since it reads `.msg`).
+A list without `email` skips both.
+
 lmgw calls no address the caller chose except one, the web address of an
 `http` source, and only when you allow it: `callbacks` aren't called (poll or
 use the WebSocket); `s3` and other storage sources and the `put`, `s3` and
@@ -1560,19 +1604,19 @@ use the WebSocket); `s3` and other storage sources and the `put`, `s3` and
 
 A docling caller can name a web address instead of sending the file
 (`sources: [{"kind": "http", "url": …, "headers": {…}}]`, or the older
-`http_sources`). lmgw downloads it only with **Settings › Documents › Web
+`http_sources`). lmgw downloads it only with **Settings › Document conversion › Web
 addresses › Let callers send web addresses** on, and only from the **Allowed
 sites** listed under it (in the page's expert view). Both are off and empty at
 first. While it is off, such a request is a 400 `http_source_refused` that asks
 for the file itself (as a `kind: "file"` source with `base64_string`) and names
-the setting. Every source's host shows under **Who calls the docling route**,
+the setting. Every source's host shows under **Who calls the conversion route**,
 with whether it was downloaded, failed or refused (also when a download stopped
 at a refused address or redirect), so you can see which sites your callers use.
 
 **Only callers with a key.** Once it's on, any caller that sends an API key
 (`Authorization: Bearer …` or docling's `X-Api-Key`) can name web addresses. A
 request without a key is a 401 `http_source_needs_key`, also while **Require
-gateway API keys on /v1** is off: `/v1` answers any web page, so a page open in
+a client key on /v1** is off: `/v1` answers any web page, so a page open in
 a browser on this computer could otherwise read your allowed sites through
 lmgw. Uploads without a key keep working as before.
 
@@ -1758,6 +1802,36 @@ it, then read the report in full with `--show`.
   With the salt, `--identify HASH` tells you there which file a hash in the
   report is. Never copy them out.
 
+## Coming from markitdown
+
+[markitdown](https://github.com/microsoft/markitdown) is a Python library
+with a command line and an MCP server; it has no HTTP route of its own, so
+there is nothing for lmgw to answer in its place. A program that called it
+sends the file to lmgw instead and takes the markdown out of the answer:
+`content` of `POST /v1/documents/convert`, or `md_content` of the docling
+route `POST /v1/convert/file`.
+
+```sh
+curl -s http://127.0.0.1:8787/v1/documents/convert \
+  -H "Authorization: Bearer $LMGW_KEY" -F file=@message.msg | jq -r '.documents[0].content'
+```
+
+What markitdown reads (release 0.1.10), and what lmgw makes of the same
+file:
+
+| markitdown | lmgw |
+| --- | --- |
+| PDF, Word, PowerPoint, Excel (`.xlsx`, `.xls`), HTML, EPUB, plain text | read, see [What lmgw reads today](#what-lmgw-reads-today) |
+| Outlook messages (`.msg`): From, To, subject and the text body | read, with Cc, the date, an HTML or RTF body where there is no text one, and the attachments read like files of their own |
+| Pictures: EXIF data, and a caption from a model | their text by text recognition, a description by the picture-description model; EXIF data is not read |
+| Audio (`.wav`, `.mp3`, `.m4a`, `.mp4`): EXIF data and a transcript | transcribed by the speech-to-text model you chose; EXIF data is not read |
+| CSV as a markdown table | as the text it is (not a table yet) |
+| JSON, XML | as the text they are |
+| Jupyter notebooks (`.ipynb`) as their cells | as the JSON text they are (cells are not taken apart yet) |
+| RSS and Atom feeds as their entries | as the XML text they are |
+| ZIP files, each file inside converted | not read yet (`unsupported`): send the files, several in one request |
+| YouTube, Wikipedia and Bing result addresses | no: lmgw converts files, and fetches a web address only as an `http` source of the docling route, when you allow it |
+
 ## What lmgw reads today
 
 | Files | Needs |
@@ -1765,17 +1839,17 @@ it, then read the report in full with `--show`.
 | Plain text, Markdown, CSV and other UTF-8 text | nothing |
 | Word, PowerPoint, Excel and OpenDocument files (docx, pptx, xlsx, odt, odp, ods) | nothing: lmgw's own reader keeps headings, lists and tables |
 | PDF | `poppler-utils` |
-| Old Excel files (`.xls`), web pages (HTML), e-books (EPUB), e-mail (`.eml`) | nothing to install: lmgw's document reader, which comes with lmgw (not on Windows yet) |
+| Old Excel files (`.xls`), web pages (HTML), e-books (EPUB), e-mail (`.eml`), Outlook messages (`.msg`) | nothing to install: lmgw's document reader, which comes with lmgw (not on Windows yet) |
 | Scanned PDF pages | `tesseract` and `poppler-utils`; `tesseract-osd` tells which way up a page is |
 | Pictures of text (PNG, JPEG, GIF, WebP, TIFF) | `tesseract` (and lmgw's document reader); `tesseract-osd` as above |
 | Old Word and PowerPoint files (`.doc`, `.ppt`) | LibreOffice (`libreoffice-writer`, `libreoffice-impress`) |
 | RTF | `pandoc-cli`, or LibreOffice |
 | LaTeX, reStructuredText, Org, MediaWiki, DocBook, FictionBook | `pandoc-cli` (without it: as plain text) |
 | Word files with equations, the equations as LaTeX | `pandoc-cli` (without it: lmgw's own reader, equations as plain characters) |
-| Audio | a speech-to-text model chosen under Settings → Documents |
+| Audio | a speech-to-text model chosen under Settings → Document conversion |
 | Video (its sound) | `ffmpeg-free` and a speech-to-text model |
 
-A page-reading model chosen on the Documents page reads the scanned pages and
+A page-reading model chosen on the Document conversion page reads the scanned pages and
 pictures text recognition can't, or reads poorly ([Pages read by a
 model](#pages-read-by-a-model)).
 
@@ -1832,14 +1906,17 @@ shows what is missing.
 
 The server image ([docs/server.md](server.md)) ships lmgw's document reader
 (beside `lmgw-server`), `poppler-utils`, `tesseract` with the English and
-German language packs and its orientation data (`tesseract-osd`), and
-`ffmpeg-free`.
+German language packs and its orientation data (`tesseract-osd`),
+`ffmpeg-free`, `pandoc-cli` and LibreOffice's Writer and Impress
+(`libreoffice-writer`, `libreoffice-impress`). Pandoc and LibreOffice add about
+885 MiB to the image (measured on Fedora 45, 2026-12-07).
 Building the image yourself, set `TESSERACT_LANGS` to other tesseract codes
 (for example `TESSERACT_LANGS="eng fra spa" bash ci/build-image.sh`).
 
-Pandoc and LibreOffice aren't in the image yet (about 500 MiB together).
-A `dnf install` inside the running container would be lost when the
-container is recreated, so the page shows a derived image instead:
+An image without one of these tools (one from before 2026-12-07, or one built
+with a shorter package list) needs it added. A `dnf install` inside the
+running container would be lost when the container is recreated, so the page
+shows a derived image instead:
 
 ```dockerfile
 FROM localhost/lmgw-server:current

@@ -85,6 +85,72 @@ fn build_chat_posts_the_counted_body() {
     assert!(counted.get("reasoning_effort").is_none());
 }
 
+/// A server that sent an effort list (`/props` from b12648 on) gets an off
+/// as the kwarg and the effort `none`, which it reads by that list: handed
+/// to a template that takes it (Inkling 2, which the kwarg alone left at
+/// its default effort), and otherwise the level taken out of the render,
+/// the server's own `--reasoning-effort` too (Qwen4's template raises on
+/// the kwarg beside one). A level the client sent along cannot stand in its
+/// place, and a server that sent no list, or whose facts are unknown, gets
+/// the kwarg alone.
+#[test]
+fn an_off_is_also_the_effort_none_where_the_server_sent_an_effort_list() {
+    use crate::config::{LlamaRoute, ToolImages};
+    use crate::egress::llama_cpp::props::LlamaFacts;
+    let on = |levels: Option<&[&str]>| {
+        let mut up = upstream();
+        up.llama = Some(std::sync::Arc::new(LlamaRoute {
+            facts: std::sync::Arc::new(LlamaFacts {
+                effort_levels: levels.map(|l| l.iter().map(|s| s.to_string()).collect()),
+                ..Default::default()
+            }),
+            tool_images: ToolImages::Allowed,
+        }));
+        up
+    };
+    let mut ir = ChatRequest {
+        model_alias: "a".into(),
+        messages: vec![Message::text(Role::User, "hi")],
+        params: Params::default(),
+        tools: vec![],
+        tool_choice: None,
+        stream: false,
+        passthrough: Default::default(),
+        response_format: None,
+        llama_kwargs_enabled: None,
+        anthropic_beta: Vec::new(),
+        context_management: None,
+        compaction: None,
+        thinking_display: None,
+        cache_control: None,
+    };
+    ir.passthrough
+        .insert("reasoning_effort".into(), json!("high"));
+    let off: Params = serde_json::from_value(json!({"reasoning": {"enabled": false}})).unwrap();
+
+    // Inkling 2's list, Qwen4's, and a template that reads no effort.
+    for levels in [
+        &["none", "minimal", "max"][..],
+        &["low", "high", "xhigh"][..],
+        &[][..],
+    ] {
+        let b = chat_body(&ir, "m", &off, false, &on(Some(levels)));
+        assert_eq!(b["reasoning_effort"], "none", "{b}");
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": false}));
+    }
+
+    for up in [on(None), upstream()] {
+        let b = chat_body(&ir, "m", &off, false, &up);
+        assert!(b.get("reasoning_effort").is_none(), "{b}");
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": false}));
+    }
+
+    // A level, not an off, goes out as itself on either.
+    let low: Params = serde_json::from_value(json!({"reasoning": {"effort": "low"}})).unwrap();
+    let b = chat_body(&ir, "m", &low, false, &on(Some(&["none", "low"])));
+    assert_eq!(b["reasoning_effort"], "low", "{b}");
+}
+
 #[test]
 fn the_count_plan_is_tokenize_at_the_server_root() {
     let up = upstream();

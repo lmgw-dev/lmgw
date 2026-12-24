@@ -385,6 +385,25 @@ fn the_runtime_folds_to_the_image_and_its_bounds() {
     );
 }
 
+/// Whether a run's output is checked, said for one phase or for several.
+#[test]
+fn the_output_line_counts_its_phases() {
+    let mut r = AgentRuntime {
+        phases: vec!["run".into()],
+        output_validated: vec!["run".into()],
+        ..Default::default()
+    };
+    assert_eq!(output_line(&r), "yes, against its declared schema");
+    r.phases.push("review".into());
+    r.output_validated.push("review".into());
+    assert_eq!(
+        output_line(&r),
+        "yes, each phase against its declared schema"
+    );
+    r.output_validated.pop();
+    assert_eq!(output_line(&r), "in run; not in review");
+}
+
 /// No model call and nothing spent, no cost line; an unpriced one says so
 /// rather than printing a zero.
 #[test]
@@ -404,7 +423,7 @@ fn the_cost_line_only_speaks_for_a_run_that_called_a_model() {
     )
     .unwrap();
     assert!(
-        line.starts_with("3 model call(s), 1 tool call(s), 10 in / 2 out tokens"),
+        line.starts_with("3 model calls, 1 tool call, 10 in / 2 out tokens"),
         "{line}"
     );
     assert!(line.ends_with("unpriced"), "{line}");
@@ -422,7 +441,7 @@ fn the_cost_line_shows_spend_without_a_model_call() {
     )
     .expect("a cost is shown");
     assert!(
-        priced.starts_with("0 model call(s), 9 tool call(s), 30 in / 0 out tokens"),
+        priced.starts_with("0 model calls, 9 tool calls, 30 in / 0 out tokens"),
         "{priced}"
     );
     assert!(!priced.ends_with("unpriced"), "{priced}");
@@ -842,4 +861,37 @@ fn a_run_in_flight_is_busy_in_the_hero_as_in_the_list() {
     let (dot, word) = hero::detail_state(&d, true);
     assert_eq!((dot, word.as_str()), (crate::widgets::Dot::Busy, "Running"));
     assert_eq!(dot.chip_class(), "chip info");
+}
+
+/// The delete question names only what this agent has: a key once one was
+/// minted, its tools on /mcp, a running app container, its conversations.
+#[test]
+fn the_delete_question_names_what_goes_and_what_stays() {
+    let mut d = AgentDetail {
+        id: "notes".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        menu::delete_consequence(&d),
+        "It is removed from the catalog."
+    );
+    d.token.has_value = true;
+    d.threads = 1;
+    assert_eq!(
+        menu::delete_consequence(&d),
+        "It is removed from the catalog with its agent key. Its conversation stays on the Chat page."
+    );
+    d.threads = 3;
+    d.service = Some(lmgw_api_types::AgentService {
+        provides_mcp: Some("/mcp".into()),
+        running: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        menu::delete_consequence(&d),
+        "It is removed from the catalog with its agent key and the tools it offers on /mcp. \
+         Its app container, running now, is stopped. Its 3 conversations stay on the Chat page."
+    );
+    d.resettable = true;
+    assert!(menu::delete_consequence(&d).ends_with("is the way back."));
 }

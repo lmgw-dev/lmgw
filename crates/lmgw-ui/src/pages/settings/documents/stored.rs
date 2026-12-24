@@ -39,7 +39,10 @@ pub(super) fn said(s: &JobsStored) -> String {
 #[component]
 pub(super) fn Stored(id: String, hidden: Signal<bool>) -> impl IntoView {
     let stored: RwSignal<Option<Result<JobsStored, String>>> = RwSignal::new(None);
+    // Retry reads again.
+    let again = RwSignal::new(0u32);
     Effect::new(move |_| {
+        again.track();
         if hidden.get() {
             return;
         }
@@ -51,9 +54,16 @@ pub(super) fn Stored(id: String, hidden: Signal<bool>) -> impl IntoView {
         });
     });
     let body = move || match stored.get() {
-        None => view! { <span class="prow-sub">"Reading…"</span> }.into_any(),
+        None => view! { <crate::widgets::Loading what="the stored conversions"/> }.into_any(),
         Some(Err(e)) => view! {
-            <span class="prow-sub">{format!("Reading the stored conversions failed: {e}")}</span>
+            <crate::widgets::LoadError
+                what="the stored conversions"
+                error=Signal::stored(Some(e))
+                retry=Callback::new(move |()| {
+                    stored.set(None);
+                    again.update(|n| *n += 1);
+                })
+            />
         }
         .into_any(),
         Some(Ok(s)) => view! { <span class="prow-sub">{said(&s)}</span> }.into_any(),

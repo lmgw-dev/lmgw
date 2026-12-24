@@ -7,5 +7,6 @@
 //! that lists the flags it does want.
 
 /// Appended to the "blank inherits" hint under the override field.
-pub(super) const OVERRIDE_REPLACES: &str = "An override replaces the class args whole: to run \
+pub(super) const OVERRIDE_REPLACES: &str =
+    "An override replaces the class arguments whole: to run \
      without some of them, list the ones to keep (an empty override inherits).";

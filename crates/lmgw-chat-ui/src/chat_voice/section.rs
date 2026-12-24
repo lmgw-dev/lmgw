@@ -14,6 +14,7 @@
 //! drawn: the voice list is read when its box is focused
 //! ([`lmgw_ui_kit::widgets::voice_picker`]).
 
+use leptos::context::Provider;
 use leptos::prelude::*;
 use lmgw_api_types::chat_reads::ChatSettings;
 use lmgw_api_types::chat_voice::{turn_detection_label, TURN_DETECTIONS};
@@ -191,7 +192,7 @@ pub(crate) fn VoiceSection(
     let style_opts = Signal::derive(|| {
         vec![
             (String::new(), "inherit".to_string()),
-            ("none".to_string(), "none for this thread".to_string()),
+            ("none".to_string(), "none for this conversation".to_string()),
             ("own".to_string(), "own".to_string()),
         ]
     });
@@ -206,7 +207,12 @@ pub(crate) fn VoiceSection(
             <div class="field-grid" style="--field-min:160px">
                 <div class="field">
                     <label>"Speech to text"</label>
-                    <ModelPicker value=asr tasks=&["asr"] empty_label="inherit".to_string()/>
+                    <ModelPicker
+                        value=asr
+                        tasks=&["asr"]
+                        empty_label="inherit".to_string()
+                        label="Speech to text"
+                    />
                     {effect(resolved, |r| stage_line(&r.asr))}
                 </div>
                 <div class="field">
@@ -215,19 +221,21 @@ pub(crate) fn VoiceSection(
                         value=tts
                         tasks=lmgw_api_types::realtime::SPEECH_TASKS
                         empty_label="inherit".to_string()
+                        label="Text to speech"
                     />
                     {effect(resolved, |r| stage_line(&r.tts))}
                 </div>
             </div>
             <div class="field">
-                <label>"Voice"</label>
-                <VoiceInput
-                    value=voice
-                    on_input=Callback::new(move |v: String| voice.set(v))
-                    list=voices
-                    list_id=format!("voice-list-{}", if for_thread { "thread" } else { "folder" })
-                    placeholder=placeholder
-                />
+                <Labelled label="Voice">
+                    <VoiceInput
+                        value=voice
+                        on_input=Callback::new(move |v: String| voice.set(v))
+                        list=voices
+                        list_id=format!("voice-list-{}", if for_thread { "thread" } else { "folder" })
+                        placeholder=placeholder
+                    />
+                </Labelled>
                 {effect(resolved, |r| voice_line(&r.voice))}
                 {move || {
                     resolved
@@ -239,7 +247,7 @@ pub(crate) fn VoiceSection(
             <div class="field-grid" style="--field-min:160px">
                 <div class="field">
                     <label>"Read aloud"</label>
-                    <Select value=read_aloud options=read_opts/>
+                    <Select value=read_aloud options=read_opts label="Read aloud"/>
                     {effect(resolved, |r| format!(
                         "in effect: {} · {}",
                         if r.read_aloud.value { "on" } else { "off" },
@@ -248,7 +256,7 @@ pub(crate) fn VoiceSection(
                 </div>
                 <div class="field">
                     <label>"Turn detection"</label>
-                    <Select value=turn options=turn_opts/>
+                    <Select value=turn options=turn_opts label="Turn detection"/>
                     {effect(resolved, |r| format!(
                         "in effect: {} · {}",
                         turn_detection_label(r.turn_detection.value.as_str()),
@@ -263,10 +271,10 @@ pub(crate) fn VoiceSection(
             />
             {move || lang_error.get().map(|e| view! { <div class="notice warn">{e}</div> })}
             <div class="field" data-voice-audio-input="">
-                <label title="experimental: the model that answers the turn (the thread's, or a fallback it is handed to, wherever it runs) hears it when it takes audio input (a speech-to-text model still transcribes each turn)">
+                <label title="experimental: the model that answers the turn (the conversation's, or a fallback it is handed to, wherever it runs) hears it when it takes audio input (a speech-to-text model still transcribes each turn)">
                     "Audio input in voice mode"
                 </label>
-                <Select value=audio_input options=audio_opts/>
+                <Select value=audio_input options=audio_opts label="Audio input in voice mode"/>
                 {move || {
                     resolved.and_then(|r| r.get()).and_then(|r| r.audio_input).map(|a| {
                         // The live block, as the voice-mode chip reads it.
@@ -287,11 +295,12 @@ pub(crate) fn VoiceSection(
             </div>
             <div class="field">
                 <label>"Speech style"</label>
-                <Select value=style_mode options=style_opts/>
+                <Select value=style_mode options=style_opts label="Speech style"/>
                 <Show when=move || style_mode.get() == "own">
                     <textarea
                         class="input ta"
                         rows="2"
+                        aria-label="Own speech style"
                         placeholder="calm, warm, unhurried"
                         prop:value=move || style.get()
                         on:input=move |ev| style.set(event_target_value(&ev))
@@ -395,7 +404,7 @@ mod tests {
         };
         assert_eq!(
             stage_line(&cpu),
-            "in effect: parakeet · this thread · local, CPU"
+            "in effect: parakeet · this conversation · local, CPU"
         );
         let unusable = StageResolved {
             alias: Some("asr".into()),
@@ -480,5 +489,19 @@ mod tests {
         assert!(not_set_up(&[p("tts", "not_configured")])
             .unwrap()
             .starts_with("No text-to-speech model"));
+    }
+}
+
+/// A label that names the kit control under it (`VoiceInput` reads the
+/// field it sits in).
+#[component]
+fn Labelled(label: &'static str, children: Children) -> impl IntoView {
+    let f = lmgw_ui_kit::widgets::FieldCtx::new(label.into(), Signal::stored(false));
+    let (id, title) = (f.id.clone(), f.title_id.clone());
+    // Scoped to the control: a context provided here would reach the
+    // section's later fields too.
+    view! {
+        <label id=title for=id>{label}</label>
+        <Provider value=f>{children()}</Provider>
     }
 }

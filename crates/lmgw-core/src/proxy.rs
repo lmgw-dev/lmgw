@@ -15,6 +15,7 @@ mod chat;
 pub use chat::*;
 mod chat_stream;
 pub(crate) use chat_stream::*;
+pub(crate) mod hand_on;
 mod legacy;
 pub(crate) mod reasoning_fit;
 pub use legacy::*;

@@ -1136,3 +1136,23 @@ current conversation; the way back opens the current thread and goes; the list's
 origin's one line under its bubble; and, wide, "Back to Kai" in the head and the list's New chat
 naming the folder: 0 FAIL. The echo's reply shows the origin block reached the model before the
 message's text. Not yet in `scripts/chat-drives.sh`.
+
+## 10. What a turn leaves beside its reply (2026-11-25)
+
+- Every request a stored thread's turn sends (its own, a tool round, a regenerate, a continue)
+  writes the thread's id on its request row (`request_logs.chat_thread_id`, migration 0119;
+  `RequestRow.chat_thread_id` on `/api/logs`), carried as `proxy::KeyRef::chat_thread` from
+  `Turn::key`. A temporary thread's turn and every other caller leave it NULL.
+- A stored conversation's first reply that ended whole, with no fallback answering, is followed
+  by one request for its title (`web/chat/model_title.rs`), sent to the route that answered the
+  reply (its upstream and model, never the alias resolved again): to a cloud upstream only with
+  `chat_titles_from_cloud` (off by default); to a local model only while it is loaded and ready
+  and the GPU hold and a benchmark's lease are off, as a guest's claim that never starts, queues,
+  restarts or climbs it, and that no fallback takes over. The instruction is the system message
+  and the last user turn around the first message and reply, reasoning off, `TITLE_MAX_TOKENS` =
+  64 (an answer cut there is not used); its row is `ingress_proto = "chat-title"`, charged to the
+  Chat's identity like its turns. The cleaned answer replaces a title that is still the derived
+  one (`chat_threads.title_source`, migration 0120: `derived`, `model`, `user`). A conversation
+  whose first reply asked for nothing (a fallback answered, the model was unloaded, the hold was
+  on) or whose request failed keeps its first line: no later reply asks again, and the log says
+  why. None for temporary conversations, Admin Chat or agent threads.

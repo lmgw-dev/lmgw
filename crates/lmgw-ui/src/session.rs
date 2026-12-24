@@ -13,6 +13,11 @@
 //! (`GET /api/session`) and hand the gateway a key to set a new one
 //! (`POST /api/session`).
 
+/// Input a page holds that no guarded draft counts.
+mod held_input;
+pub use held_input::use_unsaved_input;
+
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 use leptos::prelude::*;
@@ -51,6 +56,12 @@ struct Gate {
     /// The `/api/events` stream's last frame, `revoked` (D58): why this
     /// browser's credential ended, said on the sign-in card.
     revoked: ArcRwSignal<Option<String>>,
+    /// A page has been shown with a session since the last sign-out: a
+    /// session that ends now asks for the sign-in over that page.
+    page_signed_in: ArcRwSignal<bool>,
+    /// Bumps when a sign-in over a page with no draft mounts the routes
+    /// again ([`remount_signal`]).
+    remount: ArcRwSignal<u64>,
 }
 
 static GATE: OnceLock<Gate> = OnceLock::new();
@@ -67,7 +78,41 @@ fn gate() -> &'static Gate {
         known: ArcRwSignal::new(false),
         read_error: ArcRwSignal::new(None),
         revoked: ArcRwSignal::new(None),
+        page_signed_in: ArcRwSignal::new(false),
+        remount: ArcRwSignal::new(0),
     })
+}
+
+thread_local! {
+    /// Whether the page holds input a remount would lose ([`on_draft_check`]).
+    static DRAFT_CHECK: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    /// The last sign-in kept the page under it ([`take_kept_page`]).
+    static KEPT_PAGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How the app tells whether the page under a "Sign in again" holds input
+/// that mounting it again would lose (a draft with changes, a message being
+/// typed). Once, in `App`. A page with input of its own adds it with
+/// [`use_unsaved_input`].
+pub fn on_draft_check(f: impl Fn() -> bool + 'static) {
+    DRAFT_CHECK.with(|d| *d.borrow_mut() = Some(Box::new(f)));
+}
+
+fn draft_open() -> bool {
+    DRAFT_CHECK.with(|d| d.borrow().as_ref().is_some_and(|f| f())) || held_input::any_held()
+}
+
+/// Bumps each time a sign-in over a page that held no input mounts the
+/// routes again, so every read on it runs again with the new session.
+pub fn remount_signal() -> Signal<u64> {
+    Signal::derive(|| gate().remount.get())
+}
+
+/// Whether the last sign-in kept the page under it because it held input:
+/// its reads then run again as after an outage (the live stream's next
+/// opening counts as a reconnect). Answered once per sign-in.
+pub fn take_kept_page() -> bool {
+    KEPT_PAGE.with(|k| k.replace(false))
 }
 
 /// Raise the gate. Called by [`crate::api`] on `401 session_required` and by
@@ -116,12 +161,22 @@ pub fn container_signal() -> Signal<bool> {
 pub fn lock_with_key(token: &str) {
     carry_key(token);
     gate().invalid_link.set(false);
+    gate().page_signed_in.set(false);
     gate().locked.set(true);
 }
 
 /// Reactive read, for the shell's `Show` and for the live stream.
 pub fn locked_signal() -> Signal<bool> {
     Signal::derive(|| gate().locked.get())
+}
+
+/// The gate is up over a page that was signed in: the session ended under
+/// it (a refused read or save, the stream's `revoked` frame), so the sign-in
+/// is a dialog over the still-mounted page, which keeps what was typed. A
+/// start without a session, a sign-out from this page and the Keys card's
+/// sign-in with a rotated key put the card up as the page instead.
+pub fn over_page_signal() -> Signal<bool> {
+    Signal::derive(|| gate().locked.get() && gate().page_signed_in.get())
 }
 
 /// Untracked read, for the places that are already inside an async loop.
@@ -182,7 +237,9 @@ fn read_session(wait: std::time::Duration) {
                 gate().account.set(s.account.clone());
                 gate().read_error.set(None);
                 gate().known.set(true);
-                if !s.authenticated {
+                if s.authenticated {
+                    gate().page_signed_in.set(true);
+                } else {
                     lock();
                 }
             }
@@ -275,6 +332,12 @@ pub async fn set_password_with_link(
 }
 
 /// Read the new session's account, then drop the gate.
+///
+/// Over a page whose session ended, the page is read again: mounted anew
+/// when it holds no input a remount would lose, else kept with what was
+/// typed while its reads run again as after an outage ([`take_kept_page`]).
+/// Either way the refusals the missing session left on screen go
+/// (`http::session_resumed`), so a pending save is simply pressed again.
 async fn after_sign_in() {
     if let Ok(s) = crate::api::get::<SessionView>("/api/session").await {
         gate().accounts_on.set(s.accounts_on);
@@ -282,9 +345,17 @@ async fn after_sign_in() {
         gate().account.set(s.account);
         gate().known.set(true);
     }
+    let over_page = gate().locked.get_untracked() && gate().page_signed_in.get_untracked();
+    let keep = over_page && draft_open();
+    KEPT_PAGE.with(|k| k.set(keep));
+    lmgw_ui_kit::http::session_resumed();
     gate().invalid_link.set(false);
     gate().revoked.set(None);
+    gate().page_signed_in.set(true);
     gate().locked.set(false);
+    if over_page && !keep {
+        gate().remount.update(|n| *n += 1);
+    }
 }
 
 /// Sign this browser out (`DELETE /api/session`): its session ends, and the
@@ -296,15 +367,18 @@ pub async fn sign_out() -> crate::api::Result<()> {
         .map_err(|e| crate::api::Error::Transport(e.to_string()))?;
     crate::api::checked(resp).await?;
     gate().account.set(None);
+    gate().page_signed_in.set(false);
     lock();
     Ok(())
 }
 
-/// The content pane while the gate is up (§8).
+/// The sign-in while the gate is up (§8): the content pane, or the body of
+/// [`SignInAgain`] over a page whose session ended.
 ///
-/// Dropping it is what re-runs the page: the shell mounts this *instead of*
-/// the routes, so signing in re-creates every resource the page had in flight
-/// and each one asks again, now with a cookie. With accounts on it asks for
+/// As the content pane, dropping it is what re-runs the page: the shell
+/// mounts this *instead of* the routes, so signing in re-creates every
+/// resource the page had in flight and each one asks again, now with a
+/// cookie. With accounts on it asks for
 /// a sign-in name and a password; on a set-password link it is that form.
 ///
 /// The card takes the shared `.card` look; its inner form is not ported to
@@ -330,6 +404,24 @@ pub fn LoginCard() -> impl IntoView {
             }
             None => view! { <KeyCard/> }.into_any(),
         }}
+    }
+}
+
+/// "Sign in again": the [`LoginCard`] in a dialog over the page whose
+/// session ended ([`over_page_signal`]), its first field focused. Only
+/// signing in closes it (no ✕; Esc and the backdrop do nothing). Signing in
+/// reads the page again and keeps an edit on it to save (`after_sign_in`).
+#[component]
+pub fn SignInAgain() -> impl IntoView {
+    let over_page = over_page_signal();
+    let open = RwSignal::new(false);
+    Effect::new(move |_| open.set(over_page.get()));
+    view! {
+        <crate::widgets::Modal open=open title="Sign in again" dismissable=false>
+            <div class="relogin">
+                <LoginCard/>
+            </div>
+        </crate::widgets::Modal>
     }
 }
 
@@ -373,6 +465,7 @@ pub fn KeyCard(
     let rotated_away = !carried.is_empty();
     let token = RwSignal::new(carried);
     let busy = RwSignal::new(false);
+    let pressed = lmgw_ui_kit::widgets::Busy::new(busy);
     let error = RwSignal::new(None::<String>);
     let submit = move || {
         if busy.get_untracked() {
@@ -431,6 +524,7 @@ pub fn KeyCard(
                     type="password"
                     style="margin-top:12px;width:100%"
                     placeholder="lmgw-owner-…"
+                    data-autofocus
                     autocomplete="current-password"
                     prop:value=move || token.get()
                     on:input=move |ev| token.set(event_target_value(&ev))
@@ -448,8 +542,9 @@ pub fn KeyCard(
                 <div class="row" style="justify-content:flex-end; margin-top:12px">
                     <button
                         class="btn primary"
-                        disabled=move || busy.get()
-                        on:click=move |_| submit()
+                        aria-disabled=pressed.aria_disabled()
+                        aria-busy=pressed.aria_busy()
+                        on:click=pressed.press(move |_| submit())
                     >
                         {move || if busy.get() { "Signing in…" } else { "Sign in" }}
                     </button>

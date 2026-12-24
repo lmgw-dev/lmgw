@@ -26,13 +26,10 @@ use super::super::state::{remote_note, under_block, Note, NoteKind};
 use super::super::{apply_answer, AudioInputResolved, StageResolved, ThreadVoice};
 use super::Realtime;
 use lmgw_ui_kit::widgets::voice_picker::{use_voices, VoiceInput};
-use lmgw_ui_kit::widgets::{ModelPicker, Popover};
-
-const ICON_CLOUD: &str =
-    "M4.6 12.4h6.9a2.6 2.6 0 0 0 .3-5.2 3.6 3.6 0 0 0-6.9-1 2.9 2.9 0 0 0-.3 6.2z";
+use lmgw_ui_kit::widgets::{Ico, Icon, ModelPicker, Popover};
 
 fn cloud() -> impl IntoView {
-    view! { <svg class="rt-cloud" viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_CLOUD></path></svg> }
+    view! { <Icon ico=Ico::Cloud class="rt-cloud sm"/> }
 }
 
 /// The open thread's resolution of a stage (tracked).
@@ -306,7 +303,8 @@ fn VoicePicker(rt: Realtime, open: RwSignal<bool>) -> impl IntoView {
             .unwrap_or_default()
     });
     let voices = use_voices(tts_now);
-    let save = move |_| {
+    let pressed = lmgw_ui_kit::widgets::Busy::new(busy);
+    let save = move |_: leptos::ev::MouseEvent| {
         let Some(t) = current.get_untracked() else {
             return;
         };
@@ -369,7 +367,13 @@ fn VoicePicker(rt: Realtime, open: RwSignal<bool>) -> impl IntoView {
             />
             <div class="rt-pick-row">
                 <span class="vd-note dim">"Applies from the next reply."</span>
-                <button type="button" class="btn primary sm" disabled=move || busy.get() on:click=save>
+                <button
+                    type="button"
+                    class="btn primary sm"
+                    aria-disabled=pressed.aria_disabled()
+                    aria-busy=pressed.aria_busy()
+                    on:click=pressed.press(save)
+                >
                     "Save"
                 </button>
             </div>

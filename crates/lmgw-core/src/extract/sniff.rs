@@ -100,9 +100,6 @@ pub enum SniffError {
     ManifestTooLarge(String),
     /// A video container (MP4/QuickTime/Matroska), named.
     Video(&'static str),
-    /// An Outlook `.msg` message (an OLE2 file with its property streams):
-    /// only document conversion tells it apart ([`sniff_convert`]).
-    OutlookMessage,
     /// An Office file protected by a password (an encrypted OOXML package,
     /// or a `.doc`/`.ppt` that says it is encrypted): only document
     /// conversion tells it apart ([`sniff_convert`]).
@@ -135,11 +132,6 @@ impl fmt::Display for SniffError {
                 "unsupported file — this is a {what} video container, not an audio file; \
                  extract its audio track (for example to M4A or MP3) and upload that. This \
                  gateway accepts {ACCEPTED}"
-            ),
-            Self::OutlookMessage => write!(
-                f,
-                "an Outlook .msg message is not read yet; save the message as .eml in the \
-                 mail program and send that"
             ),
             Self::Encrypted => write!(
                 f,
@@ -463,7 +455,7 @@ fn sniff_zip_within(bytes: &[u8], budget: &mut Budget) -> Result<Sniffed, SniffE
     let types = small("[Content_Types].xml")?
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .ok_or(SniffError::UnknownZip)?;
-    let has = |name: &str| zip.file_names().any(|n| n == name);
+    let has = |name: &str| zip.file_names_raw().any(|n| n == name.as_bytes());
     let sub = if types.contains("wordprocessingml") && has("word/document.xml") {
         "docx"
     } else if types.contains("spreadsheetml") && has("xl/workbook.xml") {

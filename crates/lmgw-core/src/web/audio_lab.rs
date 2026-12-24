@@ -99,6 +99,7 @@ pub async fn list_models(State(state): State<SharedState>) -> Response {
             family: m.family.clone(),
             task: m.task.clone(),
             mode: m.mode.clone(),
+            runs_on: crate::runtime::audio::placement(m, s).as_str().to_string(),
         })
         .collect();
     // Per-model containers (§3.2): "is audio up" is no longer one answer, so
@@ -244,17 +245,17 @@ pub(crate) fn library_clips(state: &SharedState) -> Option<Vec<crate::audio::voi
 pub(crate) fn safe_clip_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("empty file name".into());
+        return Err("Empty file name".into());
     }
     if name.starts_with('.') {
-        return Err("file name may not start with '.'".into());
+        return Err("A file name may not start with '.'".into());
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
     {
         return Err(format!(
-            "invalid file name `{name}` — use letters, digits, space, '.', '_' or '-'"
+            "Invalid file name `{name}` — use letters, digits, space, '.', '_' or '-'"
         ));
     }
     Ok(name.to_string())

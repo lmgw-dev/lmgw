@@ -112,6 +112,7 @@ mod llama_fit;
 mod llama_fit_headroom;
 mod llama_fit_review;
 mod margin_last;
+mod model_test_refused;
 mod open_ended_upstream;
 mod outside_vram_decision;
 mod outside_vram_fallback;

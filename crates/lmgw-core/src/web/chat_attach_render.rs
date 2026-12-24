@@ -341,7 +341,7 @@ async fn transcript_of(
         return Ok((text.clone(), alias));
     }
     let Some(stt) = super::chat_voice::asr_alias(&state.snapshot(), thread) else {
-        return Err("the model takes no audio and no speech-to-text model is set".into());
+        return Err("The model takes no audio and no speech-to-text model is set".into());
     };
     let proto = super::chat_voice::speech_proto(thread);
     let upload = (
@@ -352,7 +352,7 @@ async fn transcript_of(
     let text = caller
         .transcribe(state, proto, &stt, upload)
         .await
-        .map_err(|e| format!("transcription with '{stt}' failed: {e}"))?;
+        .map_err(|e| format!("Transcription with '{stt}' failed: {e}"))?;
     let mut meta = if att.meta.is_object() {
         att.meta.clone()
     } else {

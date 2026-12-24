@@ -18,10 +18,14 @@ use lmgw_api_types::{
 use serde_json::{json, Value};
 
 mod aux_row;
+/// What the delete dialog says about the rows a delete changes.
+mod delete_words;
 /// The detail pane: the selected row's header actions, hero and settings.
 mod detail;
 /// `/models/find`: Find a model by its name (find-a-model design §8.1).
 mod find;
+/// What answers a local model's requests under the GPU hold.
+mod held;
 mod licence;
 /// The list pane: the header, the filter, the search and the rows.
 mod list;
@@ -36,8 +40,8 @@ use crate::catalog::use_model_catalog;
 use crate::fmt::fmt_bytes;
 use crate::model_ops::{container_action, LogsModal, StopRefusedModal};
 use crate::ops_state::{use_ops, OpsState};
-use crate::widgets::list_pane::Nav;
-use crate::widgets::{use_toasts, Modal, ModalFooter, Toasts};
+use crate::widgets::list_pane::{ListNav, Nav};
+use crate::widgets::{use_toasts, ConfirmDelete, Modal, Toasts};
 
 /// Bumped after every mutation: the page refetches its list into place and
 /// refreshes the shared model catalog. Kept as a context so the wizard and
@@ -273,6 +277,18 @@ impl Class {
         }
     }
 
+    /// What the delete dialog calls a row of the class ("Delete <kind>").
+    fn delete_kind(self) -> &'static str {
+        match self {
+            Self::Chat => "model",
+            Self::Aux => "embedding model",
+            Self::Audio => "audio model",
+            Self::Image => "image model",
+            Self::Alias => "alias",
+            Self::Candidate => "candidate alias",
+        }
+    }
+
     /// The op that enables, disables and deletes a row of the class.
     fn op(self) -> &'static str {
         match self {
@@ -301,16 +317,18 @@ impl Class {
     /// The group's line while it holds nothing, with the way to fill it.
     fn empty(self) -> &'static str {
         match self {
-            Self::Chat => "none yet — add one from Hugging Face or from disk",
-            Self::Aux => "none yet — the Hugging Face wizard's aux target makes one",
-            Self::Audio => "none yet — add one from the catalog",
-            Self::Image => "none yet — add one from a recipe",
+            Self::Chat => "No local chat models yet: add one from Hugging Face or from disk",
+            Self::Aux => {
+                "No embedding, rerank or decision models yet: Serve as Embeddings in the \
+                 Hugging Face dialog makes one"
+            }
+            Self::Audio => "No audio models yet: add one from the catalog",
+            Self::Image => "No image models yet: add one from a recipe",
             Self::Alias => {
-                "none yet — map a friendly name to an upstream model, or use Alias… in a catalog"
+                "No cloud aliases yet: map a name clients request to an upstream model, or use \
+                 Alias… in a catalog"
             }
-            Self::Candidate => {
-                "none yet — pick a primary local model that already covers the facets you need"
-            }
+            Self::Candidate => "No candidate aliases yet: add one with + → Candidate alias…",
         }
     }
 }
@@ -356,6 +374,31 @@ struct Row {
     /// cannot, so "which local models would refuse under the hold" is one
     /// look down the column.
     fallback: Option<String>,
+    /// The fallback names nothing a request can reach any more (its row was
+    /// deleted).
+    fallback_gone: bool,
+    /// Its last start failed, or its container ended by itself, since its
+    /// last start (`/api/models/full`): until the next start.
+    failure: Option<Failure>,
+    /// It runs on the CPU as configured now: the GPU hold does not stop it.
+    on_cpu: bool,
+    /// What answers its requests while the hold keeps it from starting:
+    /// the first hop of its fallback chain that can ([`held`]); `None`
+    /// refuses them.
+    held_answer: Option<String>,
+    /// An alias that has its name and so takes its requests.
+    shadow: Option<held::Shadow>,
+}
+
+/// Why a row with a container is down when it should not be.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Failure {
+    /// Its last start failed (else: its container ended by itself).
+    start: bool,
+    /// The gateway's line: the error that names the cause.
+    line: String,
+    /// When (UTC, `YYYY-MM-DD HH:MM:SS`).
+    at: String,
 }
 
 impl Row {
@@ -431,6 +474,11 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: Some(v.deferrals_24h),
             licence: v.licence.as_ref().and_then(licence::Chip::of).map(Box::new),
             fallback: l.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: false,
+            held_answer: None,
+            shadow: None,
         });
     }
     for v in &m.aux {
@@ -457,6 +505,11 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: Some(v.deferrals_24h),
             licence: v.licence.as_ref().and_then(licence::Chip::of).map(Box::new),
             fallback: a.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: a.backend.as_deref() == Some("cpu"),
+            held_answer: None,
+            shadow: None,
         });
     }
     for v in &m.audio {
@@ -497,6 +550,11 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: Some(v.deferrals_24h),
             licence: None,
             fallback: a.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: v.runs_on == "cpu",
+            held_answer: None,
+            shadow: None,
         });
     }
     for v in &m.image {
@@ -531,7 +589,7 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             file.push_str(&format!(" · peak +{}", fmt_bytes(p)));
             title.push(format!(
                 "peak +{} while generating: admission keeps this much free on top of the \
-                 idle residency; a files or args change resets it",
+                 idle residency; a change of its files or arguments resets it",
                 fmt_bytes(p)
             ));
         }
@@ -564,6 +622,11 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: Some(v.deferrals_24h),
             licence: None,
             fallback: i.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: false,
+            held_answer: None,
+            shadow: None,
         });
     }
     for a in &m.aliases {
@@ -603,6 +666,11 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: None,
             licence: None,
             fallback: a.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: false,
+            held_answer: None,
+            shadow: None,
         });
     }
     for c in &m.candidate_aliases {
@@ -652,7 +720,46 @@ fn rows_of(m: &ModelsFull) -> Vec<Row> {
             deferrals_24h: c.deferrals_24h,
             licence: None,
             fallback: c.fallback.clone(),
+            fallback_gone: false,
+            failure: None,
+            on_cpu: false,
+            held_answer: None,
+            shadow: None,
         });
+    }
+    for r in &mut out {
+        r.fallback_gone = r
+            .fallback
+            .as_deref()
+            .is_some_and(|f| !super::fallback_field::target_known(m, f));
+        let Some(rc) = r.class.runtime() else {
+            continue;
+        };
+        r.held_answer = held::answers_under_hold(m, r.class, &r.model_id);
+        // A chat row out of /v1/models has no name of its own to lose.
+        if r.class != Class::Chat || r.note.is_empty() {
+            r.shadow = held::shadow_of(m, &r.name);
+        }
+        let mine = |class: &str, model_id: &str| class == rc && model_id == r.model_id;
+        r.failure = m
+            .failed_starts
+            .iter()
+            .find(|f| mine(&f.class, &f.model_id))
+            .map(|f| Failure {
+                start: true,
+                line: f.line.clone(),
+                at: f.at.clone(),
+            })
+            .or_else(|| {
+                m.stopped_by_itself
+                    .iter()
+                    .find(|f| mine(&f.class, &f.model_id))
+                    .map(|f| Failure {
+                        start: false,
+                        line: f.line.clone(),
+                        at: f.at.clone(),
+                    })
+            });
     }
     out
 }
@@ -699,6 +806,42 @@ pub(super) struct PageCtx {
     nav: Nav,
     /// The Hugging Face wizard's modal.
     wizard_open: RwSignal<bool>,
+    /// A row a create or a duplicate made, selected once the list has it.
+    made: RwSignal<Option<Made>>,
+    /// The list pane's keys, once it is drawn: a delete of the open row
+    /// selects its neighbour among the rows as they are shown.
+    list_nav: RwSignal<Option<ListNav<route::Sel>>>,
+    /// The row a delete is being planned for, while it is: the list then
+    /// offers only the rows the delete may hand the selection to
+    /// (`list::delete_scope`).
+    delete_scope: RwSignal<Option<route::Sel>>,
+}
+
+/// The delete dialog's state: open, its request on its way, why it failed.
+#[derive(Clone, Copy)]
+struct DeleteAsk {
+    open: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+}
+
+/// What a create or a duplicate made, for the list's next load to select.
+#[derive(Clone)]
+enum Made {
+    /// The answer named it.
+    Row(Class, i64),
+    /// A create dialog saved a row of the class: the one the next load has
+    /// that these ids are not.
+    New(Class, std::collections::HashSet<i64>),
+}
+
+/// The rows of `class` the list holds, by id.
+fn ids_of(full: &ModelsFull, class: Class) -> std::collections::HashSet<i64> {
+    rows_of(full)
+        .into_iter()
+        .filter(|r| r.class == class)
+        .map(|r| r.id)
+        .collect()
 }
 
 impl PageCtx {
@@ -707,12 +850,19 @@ impl PageCtx {
     /// job — `local_model_set`/`aux_model_set`/`audio_model_set` already do it
     /// on every update/enable/disable.
     fn op(self, name: &'static str, args: Value) {
+        let action = match args["action"].as_str() {
+            Some("enable") => "Enabling",
+            Some("disable") => "Disabling",
+            Some("delete") => "Deleting",
+            _ => "Saving",
+        };
         spawn_local(async move {
             match crate::api::post::<OpOutcome, _>(format!("/api/op/{name}"), &args).await {
                 Ok(v) => {
                     // Every class's save answers `message`; they share nothing
                     // else (`AuxModelSaved`, `CandidateAliasSaved`, ...).
-                    self.toasts.ok(v.message.unwrap_or_else(|| "done".into()));
+                    self.toasts
+                        .ok_for(action, v.message.unwrap_or_else(|| "Done".into()));
                     // A delete names the rows it left without a working
                     // fallback ("confirm, then do"): each as a warning.
                     for note in v.fallback_notes {
@@ -720,7 +870,98 @@ impl PageCtx {
                     }
                     bump(self.reload);
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for(action, e),
+            }
+        });
+    }
+
+    /// [`Self::op`] for an op that makes a row (a duplicate): the row its
+    /// answer names is selected once the list has it.
+    fn op_making(self, name: &'static str, args: Value, class: Class) {
+        spawn_local(async move {
+            match crate::api::post::<OpOutcome, _>(format!("/api/op/{name}"), &args).await {
+                Ok(v) => {
+                    self.toasts
+                        .ok_for("Duplicating", v.message.unwrap_or_else(|| "Done".into()));
+                    for note in v.fallback_notes {
+                        self.toasts.warn(note);
+                    }
+                    if let Some(id) = v.id {
+                        self.made.try_set(Some(Made::Row(class, id)));
+                    }
+                    bump(self.reload);
+                }
+                Err(e) => self.toasts.err_for("Duplicating", e),
+            }
+        });
+    }
+
+    /// A create dialog of `class` saved: the row it made is selected once
+    /// the list's next load has it.
+    fn created(self, class: Class) {
+        let known = self
+            .data
+            .full
+            .with_untracked(|f| f.as_ref().map(|f| ids_of(f, class)))
+            .unwrap_or_default();
+        self.made.set(Some(Made::New(class, known)));
+        bump(self.reload);
+    }
+
+    /// Delete row `id` of `class` from its dialog, which stays open (its
+    /// button busy) until the answer: a failure is said in it, a delete
+    /// closes it. The dialog named `known`, the rows that fall back to it (by
+    /// both their names): the warnings the answer adds about those are not
+    /// said again, only the ones the dialog could not know. The open row
+    /// deleted, its neighbour among the rows as the list shows them is
+    /// selected (the previous one after the last; the start page after the
+    /// only one) and the list has the focus.
+    fn op_delete(self, class: Class, id: i64, known: Vec<String>, ask: DeleteAsk) {
+        if ask.busy.get_untracked() {
+            return;
+        }
+        let args = json!({ "action": "delete", "id": id });
+        let gone = route::Sel::Row(class, id);
+        self.delete_scope.set(Some(gone));
+        let plan = self
+            .list_nav
+            .get_untracked()
+            .map(|n| n.before_delete(&gone));
+        self.delete_scope.set(None);
+        let q = route::list_query(
+            &web_sys::window()
+                .and_then(|w| w.location().search().ok())
+                .unwrap_or_default(),
+        );
+        ask.busy.set(true);
+        ask.error.set(None);
+        spawn_local(async move {
+            let res =
+                crate::api::post::<OpOutcome, _>(format!("/api/op/{}", class.op()), &args).await;
+            ask.busy.try_set(false);
+            let deleted = res.is_ok();
+            match res {
+                Ok(v) => {
+                    ask.open.try_set(false);
+                    self.toasts
+                        .ok_for("Deleting", v.message.unwrap_or_else(|| "Deleted".into()));
+                    for note in v.fallback_notes {
+                        if !known.iter().any(|k| note.contains(&format!("'{k}'"))) {
+                            self.toasts.warn(note);
+                        }
+                    }
+                    bump(self.reload);
+                }
+                Err(e) => {
+                    ask.error
+                        .try_set(Some(crate::widgets::err_line("Deleting", e)));
+                }
+            }
+            if let Some(plan) = plan {
+                plan.finish(self.nav, deleted, |next| match next {
+                    Some(s) => format!("{}{q}", s.path()),
+                    None => format!("/models{q}"),
+                });
             }
         });
     }
@@ -748,6 +989,7 @@ impl PageCtx {
             action,
             false,
             move |msg| refused.set(Some((class, mid, msg))),
+            move || self.data.load(),
         );
     }
 }
@@ -771,7 +1013,11 @@ fn run_test(toasts: Toasts, class: Class, model_id: String, testing: RwSignal<bo
         testing.set(false);
         let found = match res {
             Ok(found) => found,
-            Err(e) => return toasts.err(e.to_string()),
+            // Under the hold nothing starts: that is the hold, not a failure.
+            Err(e) if e.code() == Some("gpu_hold") => {
+                return toasts.warn_for("Test", e.to_string())
+            }
+            Err(e) => return toasts.err_for("Test", e),
         };
         let ms = |latency_ms: u64| format!(" in {latency_ms} ms");
         match found {
@@ -780,19 +1026,42 @@ fn run_test(toasts: Toasts, class: Class, model_id: String, testing: RwSignal<bo
             } else {
                 format!("{} — {}", failed.error, failed.hint)
             }),
-            ModelTest::Ladder(ladder) if !ladder.ok => toasts.err("load test failed"),
-            ModelTest::Ladder(_) => toasts.ok(format!("{model_id}: loads and generates")),
-            ModelTest::Passed(passed) => toasts.ok(aux_row::passed(&model_id, &passed)),
-            ModelTest::ImagePassed(drew) => toasts.ok(format!(
-                "{model_id}: drew {}{} — {}",
-                drew.size,
-                ms(drew.latency_ms),
-                fmt_bytes(drew.bytes as u64)
-            )),
-            ModelTest::ChatPassed(passed) => toasts.ok(format!(
-                "{model_id}: loads and generates{}",
-                ms(passed.base.latency_ms)
-            )),
+            ModelTest::Ladder(ladder) if !ladder.ok => toasts.err("Load test failed"),
+            ModelTest::Ladder(_) => {
+                toasts.ok_for("Test", format!("Test of {model_id}: loads and generates"))
+            }
+            ModelTest::Passed(passed) => toasts.ok_for(
+                "Test",
+                format!("Test of {}", aux_row::passed(&model_id, &passed)),
+            ),
+            ModelTest::ImagePassed(drew) => toasts.ok_for(
+                "Test",
+                format!(
+                    "Test of {model_id}: drew {}{} — {}",
+                    drew.size,
+                    ms(drew.latency_ms),
+                    fmt_bytes(drew.bytes as u64)
+                ),
+            ),
+            ModelTest::VideoPassed(clip) => toasts.ok_for(
+                "Test",
+                format!(
+                    "Test of {model_id}: made a clip of {}{}{} — {}",
+                    clip.size,
+                    clip.frames
+                        .map(|n| format!(", {}", crate::fmt::count_of(n as usize, "frames")))
+                        .unwrap_or_default(),
+                    ms(clip.latency_ms),
+                    fmt_bytes(clip.bytes as u64)
+                ),
+            ),
+            ModelTest::ChatPassed(passed) => toasts.ok_for(
+                "Test",
+                format!(
+                    "Test of {model_id}: loads and generates{}",
+                    ms(passed.base.latency_ms)
+                ),
+            ),
         }
     });
 }
@@ -829,7 +1098,62 @@ pub fn Models() -> impl IntoView {
         deleting: RwSignal::new(None),
         nav: Nav::new(),
         wizard_open,
+        made: RwSignal::new(None),
+        list_nav: RwSignal::new(None),
+        delete_scope: RwSignal::new(None),
     };
+    provide_context(super::fallback_field::HeldModelsFull(data.full));
+    // Back after an outage the list's notice reads it again (`ListNotice`).
+    // A container coming or going is when a start may have failed or a
+    // container ended by itself (`failed_starts`, `stopped_by_itself`): the
+    // list is read again then, so its rows say it, and stop saying it once
+    // the next start is under way.
+    let live = crate::live::use_live();
+    Effect::new(move |prev: Option<Option<Vec<(String, String)>>>| {
+        let now = live.runtime.with(|rt| {
+            rt.as_deref().map(|rt| {
+                let mut v: Vec<(String, String)> = rt
+                    .iter()
+                    .map(|r| (r.class.clone(), r.model_id.clone()))
+                    .collect();
+                v.sort();
+                v
+            })
+        });
+        if let (Some(Some(p)), Some(n)) = (&prev, &now) {
+            if p != n {
+                data.load();
+            }
+        }
+        now
+    });
+
+    // A row a create or a duplicate made: selected (and so scrolled to, its
+    // editor open) once a load of the list has it. The first load after the
+    // save decides; a load without it drops the wish.
+    Effect::new(move |prev: Option<()>| {
+        data.full.track();
+        if prev.is_none() {
+            return;
+        }
+        let Some(made) = page.made.get_untracked() else {
+            return;
+        };
+        let target = data.full.with_untracked(|f| {
+            let f = f.as_ref()?;
+            match &made {
+                Made::Row(class, id) => ids_of(f, *class).contains(id).then_some((*class, *id)),
+                Made::New(class, known) => ids_of(f, *class)
+                    .difference(known)
+                    .max()
+                    .map(|id| (*class, *id)),
+            }
+        });
+        page.made.set(None);
+        if let Some((class, id)) = target {
+            page.go(&route::Sel::Row(class, id).path(), false);
+        }
+    });
 
     // Every op bumps `reload`: the list is refetched into place, and the
     // shared catalog follows so no picker offers a model that just went away.
@@ -859,14 +1183,14 @@ pub fn Models() -> impl IntoView {
         </Modal>
         // New rows of these classes are made in their modal editors, as
         // before; a saved row is edited in the detail pane.
-        <super::model_editors::AliasEditor editing=editors.alias on_saved=move || bump(reload)/>
-        <super::model_editors::AuxEditor editing=editors.aux on_saved=move || bump(reload)/>
-        <super::model_editors::AudioEditor editing=editors.audio on_saved=move || bump(reload)/>
-        <super::model_editors::ImageEditor editing=editors.image on_saved=move || bump(reload)/>
+        <super::model_editors::AliasEditor editing=editors.alias on_saved=move || page.created(Class::Alias)/>
+        <super::model_editors::AuxEditor editing=editors.aux on_saved=move || page.created(Class::Aux)/>
+        <super::model_editors::AudioEditor editing=editors.audio on_saved=move || page.created(Class::Audio)/>
+        <super::model_editors::ImageEditor editing=editors.image on_saved=move || page.created(Class::Image)/>
         <super::candidate_alias_editor::CandidateAliasEditor
             editing=editors.candidate
             full=page.data.full
-            on_saved=move || bump(reload)
+            on_saved=move || page.created(Class::Candidate)
         />
         <LogsModal target=page.logs/>
         <DeleteModal page=page/>
@@ -889,6 +1213,7 @@ pub fn Models() -> impl IntoView {
                                     "stop",
                                     true,
                                     |_| {},
+                                    || {},
                                 );
                             }
                         />
@@ -898,60 +1223,108 @@ pub fn Models() -> impl IntoView {
     }
 }
 
-/// Deleting a model asks in a modal that says what goes and what stays
-/// (UX plan §4: a model, an upstream, an agent or a corpus keeps its
-/// explaining modal), not in the row menu, where a double-click would answer
-/// its own question.
+/// Deleting a model asks in the one delete dialog, which says what goes and
+/// what stays and which rows fall back to it (UX plan §4: a model, an
+/// upstream, an agent or a corpus keeps its explaining dialog), not in the
+/// row menu, where a double-click would answer its own question.
 #[component]
 fn DeleteModal(page: PageCtx) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let ask = DeleteAsk {
+        open: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        error: RwSignal::new(None),
+    };
+    // The row asked about; kept while the dialog closes, so its words are
+    // not drawn again under the closing one.
+    let asked = RwSignal::new(None::<(Class, i64, String)>);
     Effect::new(move |_| {
-        let want = page.deleting.with(Option::is_some);
-        if open.get_untracked() != want {
-            open.set(want);
+        let want = page.deleting.get();
+        if let Some(d) = &want {
+            asked.set(Some(d.clone()));
+        }
+        if ask.open.get_untracked() != want.is_some() {
+            ask.open.set(want.is_some());
         }
     });
     Effect::new(move |_| {
-        if !open.get() && page.deleting.with_untracked(Option::is_some) {
+        if !ask.open.get() && page.deleting.with_untracked(Option::is_some) {
             page.deleting.set(None);
         }
     });
-    view! {
-        <Modal open=open title="Delete model">
-            {move || {
-                page.deleting
-                    .get()
-                    .map(|(class, id, name)| {
-                        let what = match class {
-                            Class::Alias => "The upstream model it points at is not touched.",
-                            Class::Candidate => {
-                                "The local models it points at are not touched, and keep running \
-                                 if they were."
-                            }
-                            _ => "Its container is stopped; the files on disk stay.",
-                        };
-                        view! {
-                            <p>
-                                "Remove " <span class="mono-sm">{name}</span>
-                                " from the gateway config? " {what}
-                            </p>
-                            <ModalFooter>
-                                <button class="btn ghost" on:click=move |_| open.set(false)>
-                                    "Keep it"
-                                </button>
-                                <button
-                                    class="btn danger"
-                                    on:click=move |_| {
-                                        open.set(false);
-                                        page.op(class.op(), json!({ "action": "delete", "id": id }));
-                                    }
-                                >
-                                    "Delete"
-                                </button>
-                            </ModalFooter>
-                        }
-                    })
-            }}
-        </Modal>
+    // The dialog's title says the kind: one dialog per kind, made when a
+    // row of another kind is asked about.
+    let kind = Memo::new(move |_| {
+        asked
+            .with(|a| a.as_ref().map(|(c, _, _)| *c))
+            .unwrap_or(Class::Chat)
+    });
+    let name = Signal::derive(move || {
+        asked
+            .with(|a| a.as_ref().map(|(_, _, n)| n.clone()))
+            .unwrap_or_default()
+    });
+    // What falls back to it and the candidate aliases that list it, read
+    // from the list as the page holds it.
+    let consequence = Signal::derive(move || {
+        let Some((class, id, name)) = asked.get() else {
+            return String::new();
+        };
+        let what = match class {
+            Class::Alias => "The upstream model it points at is not touched.",
+            Class::Candidate => {
+                "The local models it points at are not touched, and keep running if they were."
+            }
+            _ => "Its container is stopped; the files on disk stay.",
+        };
+        let (dependents, listing) = page.data.full.with_untracked(|f| {
+            f.as_ref()
+                .map(|f| {
+                    let listing = match class {
+                        Class::Chat => f
+                            .local
+                            .iter()
+                            .find(|v| v.model.id == id)
+                            .map(|v| delete_words::listing(f, &v.model.model_id))
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    (super::fallback_field::falling_back_to(f, &name), listing)
+                })
+                .unwrap_or_default()
+        });
+        [
+            Some(what.to_string()),
+            delete_words::dependents_sentence(&dependents, &name),
+            delete_words::candidates_sentence(&listing),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+    });
+    let confirm = Callback::new(move |()| {
+        let Some((class, id, name)) = asked.get_untracked() else {
+            return;
+        };
+        let known = page.data.full.with_untracked(|f| {
+            f.as_ref()
+                .map(|f| super::fallback_field::falling_back_names(f, &name))
+                .unwrap_or_default()
+        });
+        page.op_delete(class, id, known, ask);
+    });
+    move || {
+        let class = kind.get();
+        view! {
+            <ConfirmDelete
+                open=ask.open
+                kind=class.delete_kind()
+                name=name
+                consequence=consequence
+                busy=ask.busy
+                error=ask.error
+                on_confirm=confirm
+            />
+        }
     }
 }

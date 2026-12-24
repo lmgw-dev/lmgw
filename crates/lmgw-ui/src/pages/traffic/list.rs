@@ -8,12 +8,13 @@ use leptos::html;
 use leptos::prelude::*;
 use lmgw_api_types::{KeysResponse, RequestRow};
 
+use super::hold_back::{HeldChip, HoldBack};
 use super::{
     conversations_count, fallback_label, gpu, KnownValues, Log, TrafficSwitch, PAGE_SIZES,
 };
 use crate::fmt::{grouped, log_time};
-use crate::widgets::list_pane::{GroupHead, ListBox, ListHead, ListNav};
-use crate::widgets::{Dot, Ico, Icon, ListRow, Popover, Select, Switch};
+use crate::widgets::list_pane::{GroupHead, ListBox, ListEmpty, ListHead, ListNav, ListNotice};
+use crate::widgets::{Busy, Dot, Ico, Icon, ListRow, Popover, Select, Switch};
 
 /// One line of the list: a day's heading, or a request.
 #[derive(Clone, PartialEq)]
@@ -99,8 +100,35 @@ fn meta_of(r: &RequestRow) -> String {
 }
 
 #[component]
-pub(super) fn ListPane(log: Log, nav: ListNav<i64>, narrow: Memo<bool>) -> impl IntoView {
+pub(super) fn ListPane(
+    log: Log,
+    nav: ListNav<i64>,
+    narrow: Memo<bool>,
+    hold: HoldBack,
+) -> impl IntoView {
     let f = log.f;
+    // The keyboard in the list (its rows, its chip) holds the tail too. The
+    // frame after a focusout can come after the page went (a link to another
+    // page): the list is then gone, and so is the hold.
+    let in_list = move || {
+        let (Some(list), Some(active)) = (
+            nav.list.try_get_untracked().flatten(),
+            document().active_element(),
+        ) else {
+            return false;
+        };
+        let list: &web_sys::Node = list.as_ref();
+        list.contains(Some(active.as_ref()))
+    };
+    let focus_in = window_event_listener(leptos::ev::focusin, move |_| hold.on_focus(in_list()));
+    let focus_out = window_event_listener(leptos::ev::focusout, move |_| {
+        // Where the focus went is known once this event is over.
+        request_animation_frame(move || hold.on_focus(in_list()));
+    });
+    on_cleanup(move || {
+        focus_in.remove();
+        focus_out.remove();
+    });
     let shown = Memo::new(move |_| log.rows.with(|r| entries(r)));
     let filters_open = RwSignal::new(false);
     let filters_btn: NodeRef<html::Button> = NodeRef::new();
@@ -126,6 +154,8 @@ pub(super) fn ListPane(log: Log, nav: ListNav<i64>, narrow: Memo<bool>) -> impl 
         v
     });
     let own_active = Signal::derive(move || f.own_active());
+    // Load older keeps the focus while its page is read.
+    let older_busy = Busy::new(log.loading);
 
     let render = move |e: Entry| -> AnyView {
         match e {
@@ -300,20 +330,35 @@ pub(super) fn ListPane(log: Log, nav: ListNav<i64>, narrow: Memo<bool>) -> impl 
                 </button>
             </div>
         </Show>
-        {move || {
-            log.error
-                .get()
-                .map(|e| view! { <div class="notice err mlist-notice">"Could not load — " {e}</div> })
-        }}
+        <ListNotice error=log.error what="the request log" retry=log.retry/>
         <ListBox nav=nav label="Requests">
-            <div class="tr-rows" class:stale=move || log.loading.get() && log.rows.with(|r| !r.is_empty())>
-                <For each=move || shown.get() key=entry_key let:e>
-                    {render(e)}
-                </For>
+            <div
+                class="tr-hold"
+                on:pointerenter=move |ev| hold.on_pointer(&ev, true)
+                on:pointerleave=move |ev| hold.on_pointer(&ev, false)
+            >
+                <HeldChip hb=hold/>
+                <div class="tr-rows" class:stale=move || log.loading.get() && log.rows.with(|r| !r.is_empty())>
+                    <For each=move || shown.get() key=entry_key let:e>
+                        {render(e)}
+                    </For>
+                </div>
             </div>
-            <Show when=move || !log.loading.get() && log.rows.with(Vec::is_empty)>
-                <div class="mlist-empty">"No matching requests."</div>
-            </Show>
+            <ListEmpty
+                loaded=Signal::derive(move || {
+                    (!log.loading.get() && log.error.with(Option::is_none))
+                        || log.rows.with(|r| !r.is_empty())
+                })
+                error=log.error
+                empty=Signal::derive(move || log.rows.with(Vec::is_empty))
+                query=f.alias_text
+                things="requests"
+                action="they appear here live"
+                what="the request log"
+                retry=log.retry
+                filtered=Signal::derive(move || !chips.with(Vec::is_empty) || own_active.get())
+                clear_filter=Callback::new(move |()| f.clear())
+            />
             <Show when=move || log.rows.with(|r| !r.is_empty())>
                 <div class="mlist-foot">
                     <Show
@@ -327,8 +372,9 @@ pub(super) fn ListPane(log: Log, nav: ListNav<i64>, narrow: Memo<bool>) -> impl 
                         <button
                             type="button"
                             class="btn sm"
-                            disabled=move || log.loading.get()
-                            on:click=move |_| log.load_older.run(())
+                            aria-disabled=older_busy.aria_disabled()
+                            aria-busy=older_busy.aria_busy()
+                            on:click=older_busy.press(move |_| log.load_older.run(()))
                         >
                             {move || format!("Load {} older", grouped(log.page.get() as u64))}
                         </button>
@@ -365,7 +411,10 @@ fn Filters(log: Log) -> impl IntoView {
         vec![
             (String::new(), "All classes".to_string()),
             ("chat".into(), "Chat".into()),
-            ("aux".into(), "Aux (embed, rerank, decision)".into()),
+            (
+                "aux".into(),
+                lmgw_api_types::settings_labels::AUX_CLASS.into(),
+            ),
             ("audio".into(), "Audio".into()),
             ("image".into(), "Image".into()),
             ("tool".into(), "Tool".into()),
@@ -404,6 +453,7 @@ fn Filters(log: Log) -> impl IntoView {
                         <input
                             class="prow-entry"
                             type="search"
+                            aria-label="Upstream contains"
                             placeholder="any upstream"
                             autocomplete="off"
                             spellcheck="false"
@@ -417,11 +467,11 @@ fn Filters(log: Log) -> impl IntoView {
             </div>
             <div class="prow combo">
                 <div class="prow-text"><span class="prow-title">"Class"</span></div>
-                <div class="prow-end"><Select value=f.class options=class_options/></div>
+                <div class="prow-end"><Select value=f.class options=class_options label="Class"/></div>
             </div>
             <div class="prow combo">
                 <div class="prow-text"><span class="prow-title">"Key"</span></div>
-                <div class="prow-end"><Select value=f.key_id options=key_options/></div>
+                <div class="prow-end"><Select value=f.key_id options=key_options label="Key"/></div>
             </div>
             <div class="prow action" on:click=move |_| errors.update(|v| *v = !*v)>
                 <div class="prow-text"><span class="prow-title">"Errors only"</span></div>
@@ -432,7 +482,7 @@ fn Filters(log: Log) -> impl IntoView {
                     <span class="prow-title">"Rows per page"</span>
                     <span class="prow-sub">"and how many the live tail keeps"</span>
                 </div>
-                <div class="prow-end"><Select value=log.size_pref options=size_options/></div>
+                <div class="prow-end"><Select value=log.size_pref options=size_options label="Rows per page"/></div>
             </div>
             <div class="prow tr-filters-foot">
                 <button type="button" class="btn sm" on:click=move |_| f.clear()>

@@ -21,7 +21,7 @@
 #                          stamped, with the caller's CARGO_HOME, update feed
 #                          and profile overrides)
 pkgname=lmgw
-pkgver=0.8.0
+pkgver=0.9.0
 pkgrel=1
 pkgdesc='Local model gateway: your GPU behind OpenAI- and Anthropic-compatible APIs'
 arch=('x86_64')
@@ -42,7 +42,7 @@ depends=(
   'git'                     # engine builds from git refs
 )
 # lmgw runs without these. The first three are the RPM's `recommends`, and
-# Settings > Documents names what is missing.
+# Settings > Document conversion names what is missing.
 optdepends=(
   'poppler: PDF text and page images for documents (poppler-utils on Fedora)'
   'tesseract: text recognition in scanned pages and pictures'
@@ -52,7 +52,7 @@ optdepends=(
   'vulkan-icd-loader: Vulkan engine images on AMD and Intel GPUs'
   'nvidia-container-toolkit: CUDA engine images on NVIDIA GPUs'
 )
-makedepends=('git' 'rust' 'rust-wasm' 'curl')
+makedepends=('git' 'rust' 'rust-wasm' 'curl' 'brotli')
 # !strip: the release profile strips the binaries already, and the package's
 # copies then stay byte for byte the files target/release holds, which
 # ci/arch_guard.py compares.
@@ -114,8 +114,10 @@ build() {
   export RUSTFLAGS="${RUSTFLAGS:-} $remap"
 
   # lmgw-core embeds crates/lmgw-ui/dist, so the dashboard comes first.
-  (cd crates/lmgw-ui && trunk build --release)
+  (cd crates/lmgw-ui && trunk build --release --cargo-profile wasm-release)
   [[ -f crates/lmgw-ui/dist/index.html ]] || { echo 'trunk produced no dist/index.html' >&2; return 1; }
+  # The bundle's brotli copies, embedded with it, as ci/build.sh makes them.
+  bash ci/compress-dist.sh crates/lmgw-ui/dist
 
   cargo build --release --locked -p lmgw-machine-helper
   cargo build --release --locked -p lmgw-doc-reader

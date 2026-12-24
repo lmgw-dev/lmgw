@@ -45,7 +45,7 @@ fn stub_id(w: &World) -> i64 {
 
 async fn reloaded(w: &World) {
     w.state.reload_snapshot().await.unwrap();
-    w.state.mcp.reconcile(&w.state.snapshot()).await;
+    w.state.mcp.reconcile().await;
 }
 
 async fn set_prefix(w: &World, prefix: &str) {

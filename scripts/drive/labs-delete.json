@@ -1,0 +1,225 @@
+[
+ {
+  "js": "'A lab run card deleted through the delete dialog hands the focus on: to the next card\\'s menu, the card above for the last, the emptied results list for the only one, and back to the card\\'s menu after a failed delete and Keep it. On made-up data (no model, no run reaches a lab): the delete itself is answered by scripts/drive/states-fake.js for the successes and by the gateway (no such group) for the failure. Run: scripts/ui-drive.py scripts/drive/labs-delete.json --dsf 1.25 --var SIZE=1152x768 --init-script scripts/drive/states-fake.js --init-script scripts/drive/lab-fake.js --token-file <dir>.token --base http://<addr> --podman-guard <prefix> (also at 800x600: the narrow lab shows one column)'"
+ },
+ {
+  "size": "@SIZE@"
+ },
+ {
+  "js": "window.__sf({rules:[{m:'/groups/[0-9]+/delete', method:'POST', a:'json', body:{\"lab\": \"image\", \"groups\": 0, \"batches\": 0, \"runs\": 0, \"artifacts\": 0, \"artifact_files\": 0, \"text_bytes\": 0, \"artifact_bytes\": 0, \"orphan_files\": 0, \"orphan_bytes\": 0}}]}), true"
+ },
+ {
+  "nav": "/image-lab?fake-lab=runs"
+ },
+ {
+  "js": "window.__clickText = (sel, text) => { const e = [...document.querySelectorAll(sel)].find(e => e.textContent.trim().startsWith(text)); if (!e) return 'none:' + text; e.click(); return 'ok'; }; window.__focus = () => { const a = document.activeElement; return a ? a.tagName + '.' + a.className + ' \"' + (a.getAttribute('aria-label') || a.textContent.trim()).slice(0, 50) + '\"' : 'none'; }; 'helpers'"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "js": "document.querySelector('.lab-seg') && getComputedStyle(document.querySelector('.lab-seg')).display !== 'none' ? ([...document.querySelectorAll('.lab-seg .seg-btn')][1].click(), 'results') : 'wide'"
+ },
+ {
+  "until": "document.querySelectorAll('.lh-item').length === 2",
+  "timeout": 10
+ },
+ {
+  "js": "window.__ids = [...document.querySelectorAll('.lh-item')].map(e=>e.dataset.group), JSON.stringify(window.__ids)"
+ },
+ {
+  "js": "document.querySelectorAll('.lh-item .row-menu > button')[0].click(), true"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('.menu-pop [role=menuitem]', 'Delete')"
+ },
+ {
+  "until": "document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "expect": "document.activeElement.textContent.trim() === 'Keep it'",
+  "label": "run delete: Keep it focused"
+ },
+ {
+  "js": "window.__clickText('dialog[open] button', 'Delete run')"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "JSON.stringify({ids: [...document.querySelectorAll('.lh-item')].map(e=>e.dataset.group), focus: window.__focus(), inItem: document.activeElement.closest('.lh-item')?.dataset.group})"
+ },
+ {
+  "expect": "document.activeElement.closest('.lh-item')?.dataset.group === window.__ids[1] && document.activeElement.matches('.row-menu > button')",
+  "label": "first card deleted: the next card's menu has the focus"
+ },
+ {
+  "shot": "lab-del-next-@SIZE@"
+ },
+ {
+  "js": "document.querySelectorAll('.lh-item .row-menu > button')[0].click(), true"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('.menu-pop [role=menuitem]', 'Delete')"
+ },
+ {
+  "until": "document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('dialog[open] button', 'Delete run')"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "JSON.stringify({n: document.querySelectorAll('.lh-item').length, focus: window.__focus(), empty: !!document.querySelector('.results-list .status-page, .results-list [class*=status]')})"
+ },
+ {
+  "expect": "document.activeElement.matches('.results-list') && document.querySelectorAll('.lh-item').length === 0",
+  "label": "only card deleted: the emptied list has the focus"
+ },
+ {
+  "shot": "lab-del-only-@SIZE@"
+ },
+ {
+  "js": "window.__sf({rules:[{m:'/groups/[0-9]+/delete', method:'POST', a:'json', body:{\"lab\": \"decision\", \"groups\": 0, \"batches\": 0, \"runs\": 0, \"artifacts\": 0, \"artifact_files\": 0, \"text_bytes\": 0, \"artifact_bytes\": 0, \"orphan_files\": 0, \"orphan_bytes\": 0}}]}), true"
+ },
+ {
+  "nav": "/decision-lab?fake-lab=runs"
+ },
+ {
+  "js": "window.__clickText = (sel, text) => { const e = [...document.querySelectorAll(sel)].find(e => e.textContent.trim().startsWith(text)); if (!e) return 'none:' + text; e.click(); return 'ok'; }; window.__focus = () => { const a = document.activeElement; return a ? a.tagName + '.' + a.className + ' \"' + (a.getAttribute('aria-label') || a.textContent.trim()).slice(0, 50) + '\"' : 'none'; }; 'helpers'"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "js": "document.querySelector('.lab-seg') && getComputedStyle(document.querySelector('.lab-seg')).display !== 'none' ? ([...document.querySelectorAll('.lab-seg .seg-btn')][1].click(), 'results') : 'wide'"
+ },
+ {
+  "until": "document.querySelectorAll('.lh-item').length >= 2",
+  "timeout": 10
+ },
+ {
+  "js": "window.__ids = [...document.querySelectorAll('.lh-item')].map(e=>e.dataset.group), JSON.stringify(window.__ids)"
+ },
+ {
+  "js": "window.__n = document.querySelectorAll('.lh-item').length, document.querySelectorAll('.lh-item')[window.__n-1].querySelector('.row-menu > button').click(), true"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('.menu-pop [role=menuitem]', 'Delete')"
+ },
+ {
+  "until": "document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('dialog[open] button', 'Delete run')"
+ },
+ {
+  "until": "!document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "JSON.stringify({focus: window.__focus(), inItem: document.activeElement.closest('.lh-item')?.dataset.group})"
+ },
+ {
+  "expect": "document.activeElement.closest('.lh-item')?.dataset.group === window.__ids[window.__n-2] && document.activeElement.matches('.row-menu > button')",
+  "label": "last card deleted: the card above has the focus"
+ },
+ {
+  "js": "window.__sf({}), true"
+ },
+ {
+  "nav": "/image-lab?fake-lab=runs"
+ },
+ {
+  "js": "window.__clickText = (sel, text) => { const e = [...document.querySelectorAll(sel)].find(e => e.textContent.trim().startsWith(text)); if (!e) return 'none:' + text; e.click(); return 'ok'; }; window.__focus = () => { const a = document.activeElement; return a ? a.tagName + '.' + a.className + ' \"' + (a.getAttribute('aria-label') || a.textContent.trim()).slice(0, 50) + '\"' : 'none'; }; 'helpers'"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "js": "document.querySelector('.lab-seg') && getComputedStyle(document.querySelector('.lab-seg')).display !== 'none' ? ([...document.querySelectorAll('.lab-seg .seg-btn')][1].click(), 'results') : 'wide'"
+ },
+ {
+  "until": "document.querySelectorAll('.lh-item').length === 2",
+  "timeout": 10
+ },
+ {
+  "js": "document.querySelectorAll('.lh-item .row-menu > button')[1].click(), true"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('.menu-pop [role=menuitem]', 'Delete')"
+ },
+ {
+  "until": "document.querySelector('dialog[open]')",
+  "timeout": 5
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "js": "window.__clickText('dialog[open] button', 'Delete run')"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "js": "JSON.stringify({err: (document.querySelector('dialog[open] .modal-err')||{}).textContent, focus: window.__focus()})"
+ },
+ {
+  "expect": "/Deleting the run failed/.test((document.querySelector('dialog[open] .modal-err')||{}).textContent)",
+  "label": "failed run delete said in the dialog"
+ },
+ {
+  "shot": "lab-del-failed-@SIZE@"
+ },
+ {
+  "js": "window.__clickText('dialog[open] button', 'Keep it')"
+ },
+ {
+  "wait": 0.5
+ },
+ {
+  "js": "JSON.stringify({focus: window.__focus(), inItem: document.activeElement.closest('.lh-item')?.dataset.group})"
+ },
+ {
+  "expect": "document.activeElement.matches('.lh-item .row-menu > button') && document.querySelectorAll('.lh-item').length === 2",
+  "label": "Keep it: focus back on the card's menu"
+ }
+]

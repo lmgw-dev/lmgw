@@ -20,11 +20,9 @@
 //! Only the lease. The GPU hold keeps its own semantics (gpu-hold design):
 //! it drains and sweeps, it does not refuse at this level.
 
-use std::collections::HashMap;
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
-use super::state::{Entry, Key};
-use super::Registry;
+use super::{MapGuard, Registry};
 use crate::bench::lease::GpuLease;
 
 impl Registry {
@@ -42,10 +40,7 @@ impl Registry {
     }
 
     /// The lease, read with the map lock `_map` held.
-    pub(super) fn leased_under(
-        &self,
-        _map: &MutexGuard<'_, HashMap<Key, Entry>>,
-    ) -> Option<Arc<GpuLease>> {
+    pub(super) fn leased_under(&self, _map: &MapGuard<'_>) -> Option<Arc<GpuLease>> {
         self.gpu_lease
             .lock()
             .unwrap_or_else(|e| e.into_inner())

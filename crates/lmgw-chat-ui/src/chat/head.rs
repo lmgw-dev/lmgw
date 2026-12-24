@@ -39,6 +39,33 @@ fn window_end(window: &Option<ChatWindow>, start: bool) -> Option<AnyView> {
     })
 }
 
+/// Ctrl+N starts a new conversation as the New conversation button does (in
+/// the open conversation's folder), for as long as the head is mounted (one
+/// of the two heads always is): not while a dialog is open or an input
+/// method composes, and not with Shift, Alt or Meta held. In a browser the
+/// browser may keep the key for itself (Chrome opens a window); the desktop
+/// app's window leaves it to the page.
+fn new_key(on_new: Callback<&'static str>) {
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if !ev.ctrl_key()
+            || ev.shift_key()
+            || ev.alt_key()
+            || ev.meta_key()
+            || ev.is_composing()
+            || ev.default_prevented()
+            || !matches!(ev.key().as_str(), "n" | "N")
+        {
+            return;
+        }
+        if matches!(document().query_selector("dialog[open]"), Ok(Some(_))) {
+            return;
+        }
+        ev.prevent_default();
+        on_new.run("chat");
+    });
+    on_cleanup(move || keys.remove());
+}
+
 /// The narrow layout's list button and New chat, first in the head.
 fn narrow_start(env: HeadEnv) -> impl IntoView {
     view! {
@@ -62,6 +89,7 @@ fn narrow_start(env: HeadEnv) -> impl IntoView {
 /// button in the narrow layout, and the window buttons.
 #[component]
 pub(crate) fn EmptyHead(env: HeadEnv, window: Option<ChatWindow>) -> impl IntoView {
+    new_key(env.on_new);
     view! {
         <header class="chat-head chat-head-empty" data-window-header>
             {window_end(&window, true)}
@@ -93,12 +121,13 @@ pub(crate) fn ChatHead(
     back: Signal<Option<String>>,
     on_back: Callback<()>,
 ) -> impl IntoView {
+    new_key(env.on_new);
     let place = env.place;
     let title = Memo::new(move |_| {
         current
             .with(|c| c.as_ref().map(|t| t.title.trim().to_string()))
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "New chat".to_string())
+            .unwrap_or_else(|| "New conversation".to_string())
     });
     view! {
         <header class="chat-head" data-window-header>
@@ -140,9 +169,23 @@ pub(crate) fn ChatHead(
                         view! {
                             <span
                                 class="type-badge"
-                                title="This thread's reasoning overrides — Thread settings → Reasoning"
+                                title="This conversation's reasoning overrides — Conversation settings → Reasoning"
                             >
                                 {b}
+                            </span>
+                        }
+                    })
+            }}
+            {move || {
+                // Any sampling setting of its own, named in the tooltip.
+                let set = current
+                    .with(|c| c.as_ref().map(crate::chat_sampling::sampling_summary))
+                    .unwrap_or_default();
+                (!set.is_empty())
+                    .then(|| {
+                        view! {
+                            <span class="type-badge sampling-badge" title=set.join(", ")>
+                                "Sampling"
                             </span>
                         }
                     })
@@ -170,7 +213,7 @@ pub(crate) fn ChatHead(
                         view! {
                             <span
                                 class="type-badge"
-                                title="Knowledge bases on this thread — Thread settings → Knowledge"
+                                title="Knowledge bases on this conversation — Conversation settings → Knowledge"
                             >
                                 {b}
                             </span>
@@ -195,7 +238,7 @@ pub(crate) fn ChatHead(
                     <narrow::DrawerButton
                         drawer=env.settings_drawer
                         other=env.threads_drawer
-                        label="Thread settings"
+                        label="Conversation settings"
                         icon=narrow::ICON_SETTINGS
                         class="chat-settings-btn"
                     />

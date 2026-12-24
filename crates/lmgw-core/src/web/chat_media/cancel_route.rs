@@ -150,7 +150,7 @@ pub(in crate::web) async fn cancel(
 ) -> Response {
     match ChatRepo::of(id).thread_as(&state, &caller, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "thread not found"),
+        Ok(None) => return err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found"),
         Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }
     match state.media_calls.cancel(id, &call_id) {

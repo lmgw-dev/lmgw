@@ -56,19 +56,6 @@ fn blob_url(bytes: &[u8], mime: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
-/// The message of an error answer: the OpenAI envelope's, else the text.
-fn error_text(status: u16, body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .and_then(|m| m.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| format!("{status}: {}", body.trim()))
-}
-
 fn speak(lab: Lab) {
     let c = lab.clone;
     let body = VoiceCloneCheck {
@@ -85,12 +72,17 @@ fn speak(lab: Lab) {
         c.audio.set(None);
     }
     lab.scope.spawn(async move {
+        // A refusal says its message (any of the gateway's shapes), a 401
+        // raises the sign-in.
         let sent = match Request::post("/voice-lab/api/clone-check").json(&body) {
-            Ok(req) => req.send().await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(req) => match req.send().await {
+                Ok(resp) => api::checked(resp).await.map_err(|e| e.to_string()),
+                Err(e) => Err(super::super::lab_rows::unanswered(e)),
+            },
+            Err(e) => Err(format!("not sent: {e}")),
         };
         match sent {
-            Ok(resp) if resp.ok() => {
+            Ok(resp) => {
                 let fallback = resp.headers().get("x-lmgw-fallback");
                 let mime = resp
                     .headers()
@@ -111,12 +103,7 @@ fn speak(lab: Lab) {
                     Err(e) => c.error.set(e.to_string()),
                 }
             }
-            Ok(resp) => {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                c.error.set(error_text(status, &text));
-            }
-            Err(e) => c.error.set(format!("not sent: {e}")),
+            Err(e) => c.error.set(e),
         }
         c.running.set(false);
     });
@@ -238,22 +225,5 @@ pub(super) fn CloneCard(lab: Lab) -> impl IntoView {
                 </StackRow>
             </div>
         </section>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_answer_says_its_message() {
-        assert_eq!(
-            error_text(
-                400,
-                r#"{"error":{"message":"no sample 'x'","code":"not_found"}}"#
-            ),
-            "no sample 'x'"
-        );
-        assert_eq!(error_text(502, "bad gateway"), "502: bad gateway");
     }
 }

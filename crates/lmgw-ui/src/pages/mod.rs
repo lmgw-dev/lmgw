@@ -65,6 +65,8 @@ mod settings;
 mod traffic;
 mod upstreams;
 mod usage;
+/// The Video lab: the clips of the image class's video pipelines.
+mod video_lab;
 /// The Voices lab: candidate voice samples, saved to the voice library.
 mod voice_lab;
 mod wiring;
@@ -98,7 +100,8 @@ pub use overview::Overview;
 pub use settings::Settings;
 pub use traffic::Traffic;
 pub use upstreams::Upstreams;
-pub use usage::{Usage, UsageKeys, UsagePrices};
+pub use usage::{AppsAndDevices, Usage, UsageKeys, UsagePrices};
+pub use video_lab::VideoLab;
 pub use voice_lab::VoiceLab;
 pub use wiring::Wiring;
 
@@ -116,25 +119,29 @@ pub fn settings_href(key: &str) -> String {
 #[component]
 pub fn NotFound() -> impl IntoView {
     let moved: [(&str, &str, &str); 4] = [
-        ("Models", "Local, embedding and audio models", "/models"),
+        (
+            "Models",
+            "Every model: local, embeddings, audio and image",
+            "/models",
+        ),
         ("Downloads", "Model files being fetched", "/downloads"),
         ("Traffic", "Request logs", "/traffic"),
         (
-            "Conversations",
-            "Stored conversations",
+            "Stored responses",
+            "Response chains stored for previous_response_id",
             "/traffic/conversations",
         ),
     ];
     view! {
-        <PageFrame title="Not found" sub="No such page">
+        <PageFrame title="Not found">
             <div class="detail-flow">
                 <div class="detail-hero">
                     <div class="glyph">
                         <Icon ico=Ico::Search/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Nothing lives at this URL"</h1>
-                        <div class="sub">"It may be an old link: these moved."</div>
+                        <h2>"Nothing at this address"</h2>
+                        <div class="sub">"An old link, perhaps. These pages moved:"</div>
                     </div>
                 </div>
                 <PrefGroup title="Where things are">

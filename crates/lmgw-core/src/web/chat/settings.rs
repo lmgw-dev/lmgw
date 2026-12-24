@@ -45,7 +45,7 @@ pub async fn update_thread(
     ChatJson(req): ChatJson<SettingsReq>,
 ) -> Response {
     let repo = ChatRepo::of(id);
-    let missing = || err_json(StatusCode::NOT_FOUND, "not_found", "thread not found");
+    let missing = || err_json(StatusCode::NOT_FOUND, "not_found", "Conversation not found");
     // The patch and its checks first, without the thread's lock (review
     // W6-13): a device's tool labels are checked against its servers' live
     // lists, which may take the lazy-list budget, and the thread's turn

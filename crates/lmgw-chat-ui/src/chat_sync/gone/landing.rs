@@ -16,7 +16,8 @@ use lmgw_ui_kit::scope::Scope;
 use lmgw_ui_kit::widgets::Toasts;
 
 /// What a chat another writer has written in meanwhile says.
-const WRITTEN: &str = "another writer has written in the new chat meanwhile — your draft is \
+const WRITTEN: &str =
+    "Another writer has written in the new conversation meanwhile — your draft is \
                        kept in the composer: Send sends it there";
 
 /// What the page hands the landing. `Copy`.
@@ -67,7 +68,7 @@ where
                 _ => "",
             };
             env.toasts.err(format!(
-                "opening the new chat failed: {error} — the draft is kept, and Send tries again"
+                "Opening the new conversation failed: {error} — the draft is kept, and Send tries again"
             ));
         }
         // The step names the chat and its model: nothing is read back from
@@ -92,7 +93,7 @@ where
                         // so, and keeps the draft.
                         match set {
                             Err(e) if !e.is_not_found() => env.toasts.warn(format!(
-                                "setting the new chat's model to {pick} failed: {e} — it stays \
+                                "Setting the new conversation's model to {pick} failed: {e} — it stays \
                                  on {was}, and your draft is kept in the composer: Send sends \
                                  it on {was}, or pick another model first"
                             )),
@@ -114,7 +115,7 @@ mod tests {
     fn a_dropped_pick_is_said_with_the_model_the_chat_stays_on() {
         assert_eq!(
             format!("{WRITTEN}{}", pick_dropped("fake-novision", "fake-echo")),
-            "another writer has written in the new chat meanwhile — your draft is kept in the \
+            "Another writer has written in the new conversation meanwhile — your draft is kept in the \
              composer: Send sends it there on fake-echo (the model you picked, fake-novision, \
              was not set)"
         );

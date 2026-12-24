@@ -293,7 +293,7 @@ async fn a_failed_download_names_the_image_and_where_it_is_set() {
          not start",
         ENGINE,
         "manifest unknown",
-        "The engine is chosen in Settings → Runtimes → Chat → Image.",
+        "The engine is chosen in Settings → Model containers → Chat → Image.",
     ] {
         assert!(msg.contains(part), "{part:?} in {msg}");
     }

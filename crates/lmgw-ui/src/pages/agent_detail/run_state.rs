@@ -436,7 +436,7 @@ impl RunState {
             // when it is opened again, this one shows another agent now.
             if !me.current(epoch) {
                 if let Err(e) = res {
-                    toasts.err(e.to_string());
+                    toasts.err_for("Starting the run", e);
                 }
                 return;
             }
@@ -446,7 +446,7 @@ impl RunState {
                     if started.already_running {
                         // Amber, not red: the run exists, it is just not a new
                         // one — "one live run per agent" (§2.4).
-                        toasts.warn(started.message);
+                        toasts.warn_for("Starting the run", started.message);
                     }
                     // Job ids start at 1; `0` is a body without one.
                     if started.job_id > 0 {

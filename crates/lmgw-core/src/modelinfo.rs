@@ -33,12 +33,14 @@ mod class_check;
 pub(crate) mod decision;
 pub mod fit;
 pub mod hub_fit;
+mod lazy_table;
 pub(crate) mod licence;
 pub mod pick;
 pub mod plan_files;
 mod plan_fit;
 mod projector_floor;
 pub mod refit;
+mod test_admit;
 /// A load test that did not pass: its log lines and its hint.
 mod test_failed;
 
@@ -113,7 +115,7 @@ fn models_dir_of(snap: &Snapshot, class: Class) -> String {
 }
 
 /// Where the dashboard sets a class's models dir
-/// (`Settings → Runtimes → Chat → Models dir`).
+/// (`Settings → Model containers → Chat → Models dir`).
 fn settings_page(class: Class) -> String {
     crate::hf::models_dir_location(class.as_str())
 }
@@ -307,21 +309,27 @@ pub(crate) fn row_batches(params: &LlamaParams, args: &[String]) -> (i64, i64) {
 
 /// Projector types llama.cpp always decodes with non-causal attention: what
 /// `mtmd_decode_use_non_causal` returns true for, named as the mmproj headers
-/// spell them. Read out of `libmtmd` in both llama.cpp images on this box
-/// (localhost/llama-server-cuda:official-latest and
-/// ghcr.io/ggml-org/llama.cpp:server, 2026-09-24): enum values 9, 14 and 41,
-/// mapped to names through the build's own projector-name table.
-const NON_CAUSAL_PROJECTORS: &[&str] = &["gemma3", "gemma4uv", "deepseek4v"];
+/// spell them. First read out of `libmtmd` in both llama.cpp images on a
+/// test box (2026-09-24: enum values 9, 14 and 41, mapped to names through
+/// the build's own projector-name table); read again in the source of
+/// b12648 (44d50873b, `tools/mtmd/mtmd.cpp`) on 2026-11-24, which adds
+/// `sensenova_u1`.
+const NON_CAUSAL_PROJECTORS: &[&str] = &["gemma3", "gemma4uv", "deepseek4v", "sensenova_u1"];
 
 /// `gemma4v` is the one conditional case. The same function decodes it
 /// causally when the text model's input embedding width is one of these
 /// (Gemma 4 E2B and E4B), and non-causally otherwise (26B-A4B at 2816, 31B at
-/// 5376).
+/// 5376). At b12648 it reads the width off the projector (its output
+/// width), the same number.
 const GEMMA4V_CAUSAL_TEXT_WIDTHS: &[u64] = &[1536, 2560];
 
-/// Every other projector type in that build's name table, all decoded
-/// causally. Kept so a type newer than this list reads as "unknown" rather
-/// than as "causal": a type lmgw has never seen gets the cautious answer.
+/// Every other projector type in that build's name table
+/// (`PROJECTOR_TYPE_NAMES`, `tools/mtmd/mtmd-impl.h` at b12648: 98 names),
+/// all decoded causally. Kept so a type newer than this list reads as
+/// "unknown" rather than as "causal": a type lmgw has never seen gets the
+/// cautious answer, a ubatch advisory until this list is read again.
+/// `inkling2v` was such a type until 2026-11-24, and measured causal before
+/// the source was read: a 4,147-token image came out right at ubatch 256.
 const CAUSAL_PROJECTORS: &[&str] = &[
     "mlp",
     "ldp",
@@ -329,7 +337,9 @@ const CAUSAL_PROJECTORS: &[&str] = &[
     "resampler",
     "adapter",
     "qwen2vl_merger",
+    "qwen2.5vl_merger",
     "qwen3vl_merger",
+    "ling3vl",
     "step3vl",
     "gemma3nv",
     "gemma3na",
@@ -338,18 +348,22 @@ const CAUSAL_PROJECTORS: &[&str] = &[
     "phi4",
     "idefics3",
     "pixtral",
-    "qwen2.5vl_merger",
     "ultravox",
     "internvl",
     "llama4",
     "qwen2a",
     "qwen3a",
     "glma",
+    "higgs_audio",
+    "vibevoice_asr",
     "qwen2.5o",
     "voxtral",
+    "voxtral_rt",
     "meralion",
     "musicflamingo",
     "lfm2",
+    "lfm3vl",
+    "d1omni_v",
     "kimivl",
     "paddleocr",
     "lightonocr",
@@ -360,26 +374,56 @@ const CAUSAL_PROJECTORS: &[&str] = &[
     "dots3note_a",
     "deepseekocr",
     "deepseekocr2",
+    "deepseek41v",
     "lfm2a",
+    "d1omni_a",
+    "lfm3a",
     "glm4v",
+    "glm5v",
     "youtuvl",
     "yasa2",
     "kimik25",
+    "kimik31",
     "nemotron_v2_vl",
-    "hunyuanvl",
-    "parakeet",
+    "nemotron_omni",
     "exaone4_5",
+    "hunyuanvl",
     "minicpmv4_6",
+    "minicpmv4_7",
+    "minicpm_ocr_1_0",
     "granite_speech",
+    "nemotron_transcribe",
     "mimovl",
+    "magevl",
     "minimax_m3",
     "granite4_vision",
     "mimo_audio",
+    "parakeet",
     "qwen3tts_spkenc",
     "qwen3tts_gen",
     "pockettts_spkenc",
     "pockettts_gen",
+    "moshi",
+    "moshi_gen",
+    "soprano",
+    "kokoro",
+    "tiny_voca",
+    "lfm3a_gen",
+    "drama3_gen",
+    "zonos3_gen",
+    "zonos3_spkenc",
+    "yue2_gen",
+    "voxcpm2_gen",
+    "voxcpm2_spkenc",
+    "minimax_music3_gen",
+    "fish_s2_gen",
+    "fish_s2_spkenc",
     "muse-glimmer",
+    "cohere2v",
+    "muse-spark-audio",
+    "chatterbox",
+    "chatterbox_spkenc",
+    "inkling2v",
 ];
 
 /// How many tokens a non-causal projector's largest image comes to, and how
@@ -877,12 +921,16 @@ pub async fn model_inspect(
     // (`vram::plan::split`); a missing part leads the note.
     // A split set's host-kept input embeddings are the whole set's, as its
     // row is charged (`vram::plan::split::whole_set`).
-    let (on_disk, host_input_bytes) = {
+    let (on_disk, host_input_bytes, per_layer_table) = {
         let (dir, rel, first) = (std::path::PathBuf::from(&dir), rel.clone(), (*s).clone());
         tokio::task::spawn_blocking(move || {
             use crate::vram::plan::split;
-            let host = split::whole_set(&dir, &rel, first).host_input_bytes;
-            (split::gguf_bytes(&dir, &rel), host)
+            let set = split::whole_set(&dir, &rel, first);
+            (
+                split::gguf_bytes(&dir, &rel),
+                set.host_input_bytes,
+                set.head_tensors.per_layer,
+            )
         })
         .await
         .map_err(|e| format!("sizing thread failed: {e}"))?
@@ -891,11 +939,13 @@ pub async fn model_inspect(
         Ok(b) => (b, None),
         Err(m) => (m.present_bytes, Some(m.message)),
     };
-    let weights_bytes = if chat {
-        file_bytes.saturating_sub(host_input_bytes)
+    let host_kept_bytes = if chat {
+        host_input_bytes.min(file_bytes)
     } else {
-        file_bytes
+        0
     };
+    let weights_bytes = file_bytes.saturating_sub(host_kept_bytes);
+    let host_note = lazy_table::host_note(host_kept_bytes, per_layer_table);
     let kv_note = if chat {
         "KV figures are for context_length tokens in one slot at llama-server's default ubatch, \
          laid out as a chat row's footprint lays it out: q8_0 at its real 8.5 bits, \
@@ -966,13 +1016,22 @@ pub async fn model_inspect(
             weights_bytes,
             kv_cache_bytes_at_full_ctx_f16: kv("f16", 16),
             kv_cache_bytes_at_full_ctx_q8_0: kv("q8_0", 8),
+            host_kept_bytes,
+            per_layer_table_bytes: per_layer_table.filter(|_| chat),
             note: match missing {
-                Some(m) => format!("{m}. {kv_note}"),
-                None => kv_note.to_string(),
+                Some(m) => format!("{m}. {kv_note}{host_note}"),
+                None => format!("{kv_note}{host_note}"),
             },
         },
     })
 }
+
+/// A chat plan's warning for a file with a projector, worded for the person
+/// who reads it on the finder's card, the wizard or the editor: the plan reads
+/// the projector's header but does not try it. The tool call that does is in
+/// the plan's `next_step`.
+pub(crate) const PROJECTOR_NOT_TRIED: &str =
+    "Pictures: not tried yet. The first picture you send checks it.";
 
 /// Speculative knobs that are inert once `spec_type` is gone, and so have to
 /// be cleared with it rather than left behind as confusing dead config.
@@ -1050,12 +1109,15 @@ pub(crate) fn draft_window_advisory(
 /// than changed — see below. The ubatch a projector needs is compared as a
 /// minimum, so a row running a larger one is not asked to shrink it; `image`
 /// is how the plan's projector decodes, which the row's own args can raise.
+/// `lists_lazy` is whether the row's image has `--lazy-mode`
+/// ([`lazy_table::row_keeps_its_own`]).
 fn plan_diff(
     row: &crate::config::LocalModel,
     params: &serde_json::Map<String, Value>,
     why: &serde_json::Map<String, Value>,
     weights_have_mtp: bool,
     image: Option<&ImageAttention>,
+    lists_lazy: Option<bool>,
 ) -> Value {
     let stored = serde_json::to_value(&row.params).unwrap_or(Value::Null);
     let current = |field: &str| -> Value {
@@ -1125,6 +1187,13 @@ fn plan_diff(
         }
         let cur = current(field);
         if &cur == planned {
+            continue;
+        }
+        // Where the per-layer table lives is the owner's trade of memory
+        // against disk reads (`lazy_table`): a row that chose a place is in
+        // sync, as is one whose image has no flag for it; only one that left
+        // it to llama.cpp gets the plan's.
+        if field == "lazy_mode" && lazy_table::row_keeps_its_own(&cur, lists_lazy) {
             continue;
         }
         change(
@@ -1396,6 +1465,7 @@ pub async fn local_model_plan(
             .await
             .map_err(|e| format!("gguf read panicked: {e}"))??
     };
+    let files = files.on_class_engine(state).await;
     plan_from(state, &snap, class, &files).await
 }
 
@@ -1602,6 +1672,16 @@ async fn chat_plan(
             "halves KV cache versus the f16 default, at negligible quality cost".into(),
         );
     }
+    // The per-layer table's place on the host (`lazy_table`): never the
+    // card, so the footprint and the fit don't read it. Asked of the image a
+    // new row runs, the class's.
+    lazy_table::plan(
+        s,
+        state.vram.lists_lazy_mode(&snap.settings.router.image),
+        state.machine.memory_available(),
+        &mut put,
+        &mut warnings,
+    );
     if s.has_chat_template {
         put(
             "jinja",
@@ -1695,12 +1775,10 @@ async fn chat_plan(
         );
     }
 
+    // Said for a person among the warnings; the tool call that tries it
+    // goes in `next_step`.
     if mmproj.is_some() {
-        warnings.push(
-            "projector support is not verified by the plan — run lmgw__local_model_test \
-             after applying"
-                .into(),
-        );
+        warnings.push(PROJECTOR_NOT_TRIED.into());
     }
     // A split GGUF with a part missing cannot load, wherever it runs.
     let mut named = vec![rel.as_str()];
@@ -1724,12 +1802,16 @@ async fn chat_plan(
     match store::list_local_models(&state.db).await {
         Ok(rows) => {
             for row in rows.iter().filter(|m| m.gguf_path == *rel) {
+                let image_lists_lazy = state
+                    .vram
+                    .lists_lazy_mode(crate::runtime::descriptor::chat_image(snap, row));
                 configured.push(plan_diff(
                     row,
                     &params,
                     &why,
                     s.has_mtp_layers,
                     image.as_ref(),
+                    image_lists_lazy,
                 ));
             }
         }
@@ -1746,9 +1828,15 @@ async fn chat_plan(
         .collect();
 
     let next_step = if configured.is_empty() {
-        "pass these to lmgw__local_model_set action=create (adding model_id), \
-         then lmgw__container target=chat action=apply, then lmgw__local_model_test"
-            .to_string()
+        format!(
+            "pass these to lmgw__local_model_set action=create (adding model_id), \
+             then lmgw__container target=chat action=apply, then lmgw__local_model_test{}",
+            if mmproj.is_some() {
+                " (the plan does not try the projector: the test loads it)"
+            } else {
+                ""
+            }
+        )
     } else if repairs.is_empty() {
         "every model already using this GGUF matches this plan; nothing to do".to_string()
     } else {
@@ -1999,19 +2087,14 @@ pub async fn local_model_test(
     // the graphics card not ready): the model did not load, so they are the
     // test's failed answer with their code and the container's log, not a
     // reason to fall through to an HTTP attempt (machine-check design D179).
-    let hold = match crate::vram::admit(state, &route, model_id).await {
+    let hold = match test_admit::admit(state, &route, model_id, started).await {
         Ok(Some(hold)) => hold,
         Ok(None) => {
             return Err(format!(
                 "'{model_id}' has no runtime descriptor — nothing to start or test"
             ))
         }
-        Err(e) => {
-            let failure = test_failed::Failure {
-                detail: e.to_string(),
-                code: Some(e.kind().to_string()),
-                latency_ms: started.elapsed().as_millis() as u64,
-            };
+        Err(failure) => {
             return Ok(test_failed::failed(state, &snap, class, model_id, probe, failure).await);
         }
     };
@@ -2663,6 +2746,11 @@ async fn image_model_test(
     // test that asked anyway would be reporting on a request the row never
     // advertised.
     let modes = row.modes();
+    // A row that makes video and no still is proven by a clip
+    // (video-generation design §6).
+    if row.video_only() {
+        return video_model_test(state, snap, model_id).await;
+    }
     if !modes.iter().any(|m| m == crate::config::IMAGE_MODE_DEFAULT) {
         return Err(format!(
             "'{model_id}' declares modes [{}] — this test generates one still image on \
@@ -2773,6 +2861,28 @@ async fn image_model_test(
         format!("HTTP {status}: {}", String::from_utf8_lossy(&raw).trim())
     };
 
+    image_test_failed(
+        state,
+        snap,
+        model_id,
+        ("image_generation", "/v1/images/generations"),
+        latency_ms,
+        (detail, code),
+    )
+    .await
+}
+
+/// An image row's failed test, a still's or a clip's: the error with the
+/// lines of the row's own container log that say why, and a hint.
+async fn image_test_failed(
+    state: &SharedState,
+    snap: &Snapshot,
+    model_id: &str,
+    (probe, endpoint): (&str, &str),
+    latency_ms: u64,
+    (detail, code): (String, Option<String>),
+) -> Result<dto::ModelTest, String> {
+    let public = snap.image_public_name(model_id);
     // The reason is in this model's own container log, the same tail
     // `lmgw__container action=logs` reads.
     let container =
@@ -2818,14 +2928,141 @@ async fn image_model_test(
         model_id: model_id.to_string(),
         class: "image".to_string(),
         public_name: Some(public),
-        probe: "image_generation".to_string(),
-        endpoint: Some("/v1/images/generations".to_string()),
+        probe: probe.to_string(),
+        endpoint: Some(endpoint.to_string()),
         latency_ms,
         error: detail,
         code,
         container_log: log_lines,
         hint: hint.to_string(),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// The image class's load test for a video row (video-generation design §6)
+// ---------------------------------------------------------------------------
+
+/// The smallest clip asked of a video pipeline: 256×256, five frames, four
+/// steps, a fixed seed. Five is a frame count Wan, HunyuanVideo and LingBot
+/// keep (4n+1) and MiniMax-H3's minimum (17n+5); LTX makes nine of it
+/// (8n+1). 256 is a multiple of every family's size step (16, or 32 for Wan
+/// 2.2 TI2V 5B and MiniMax-H3). **Not measured on a pipeline yet**: a
+/// family that refuses the size or the count says so in the test's error,
+/// and that is the figure to put here.
+const VIDEO_TEST_SIDE: u32 = 256;
+const VIDEO_TEST_FRAMES: u32 = 5;
+
+/// Load a video row and prove it makes a clip.
+///
+/// The image test's sibling for a row whose `modes` name `vid_gen` and no
+/// `img_gen`. No `/v1` route serves video, so there is no handler to
+/// dispatch through: the probe is the gateway's own video call
+/// ([`crate::proxy::image_call::video`]), which the Video lab makes too —
+/// the same key policy, hold, route check, admission and log row, and a job
+/// on the row's image server followed to its end.
+async fn video_model_test(
+    state: &SharedState,
+    snap: &Snapshot,
+    model_id: &str,
+) -> Result<dto::ModelTest, String> {
+    use crate::proxy::image_call::video::{self, VideoCall};
+
+    if let Some(block) = snap.gpu_block() {
+        return Err(format!(
+            "{}, so '{model_id}' is not started to test it — a test loads the model for real. \
+             {} and run it again.",
+            block.who(),
+            capitalize(block.how_it_ends())
+        ));
+    }
+    let public = snap.image_public_name(model_id);
+    let body = json!({
+        "prompt": "a red cube turning on a white background",
+        "width": VIDEO_TEST_SIDE,
+        "height": VIDEO_TEST_SIDE,
+        "video_frames": VIDEO_TEST_FRAMES,
+        "seed": IMAGE_TEST_SEED,
+        "sample_params": {"sample_steps": IMAGE_TEST_STEPS},
+    });
+    let call = VideoCall {
+        alias: &public,
+        body: body.as_object().cloned().unwrap_or_default(),
+        added: Default::default(),
+    };
+    let started = std::time::Instant::now();
+    let result = video::run(
+        state,
+        &crate::proxy::RequestCtx::default(),
+        crate::ingress::ClientProto::OpenaiChat,
+        call,
+        &crate::proxy::image_call::NoHooks,
+        None,
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(out) => Ok(dto::ModelTest::VideoPassed(dto::VideoTestPassed {
+            ok: true,
+            loaded: true,
+            model_id: model_id.to_string(),
+            class: "image".to_string(),
+            public_name: public,
+            probe: "video_generation".to_string(),
+            endpoint: lmgw_api_types::video_lab::VID_GEN_ENDPOINT.to_string(),
+            latency_ms: out.wall_ms,
+            job_ms: out.job_ms,
+            size: format!("{VIDEO_TEST_SIDE}x{VIDEO_TEST_SIDE}"),
+            steps: IMAGE_TEST_STEPS,
+            seed: IMAGE_TEST_SEED,
+            frames_asked: VIDEO_TEST_FRAMES,
+            frames: out.clip.frames,
+            fps: out.clip.fps,
+            output_format: out.clip.format.clone(),
+            bytes: out.clip.bytes.len(),
+            note: match out.clip.seconds() {
+                Some(s) => format!(
+                    "One clip of {s:.2} s, made as a job on the image server's own \
+                     /sdcpp/v1/vid_gen: no /v1 route serves video. The Video lab makes \
+                     clips the same way."
+                ),
+                None => "One clip, made as a job on the image server's own /sdcpp/v1/vid_gen: \
+                         no /v1 route serves video. The Video lab makes clips the same way."
+                    .to_string(),
+            },
+            warnings: state
+                .runtime()
+                .list()
+                .into_iter()
+                .find(|v| v.class == Class::Image && v.model_id == model_id)
+                .map(|v| v.warnings)
+                .unwrap_or_default(),
+        })),
+        Err(e) => {
+            let proto = crate::ingress::ClientProto::OpenaiChat;
+            let status = proto.error_status(&e).as_u16();
+            let envelope = proto.serialize_error(&e);
+            let code = envelope["error"]["code"].as_str().map(str::to_string);
+            let detail = format!(
+                "HTTP {status}: {}",
+                envelope["error"]["message"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| envelope.to_string())
+            );
+            image_test_failed(
+                state,
+                snap,
+                model_id,
+                (
+                    "video_generation",
+                    lmgw_api_types::video_lab::VID_GEN_ENDPOINT,
+                ),
+                latency_ms,
+                (detail, code),
+            )
+            .await
+        }
+    }
 }
 
 /// What [`props_cross_check`] found: the running build's own answer, the same
@@ -2848,7 +3085,11 @@ struct PropsCheck {
 /// [`capabilities::exposed::derived_for_local`]) against the running
 /// llama-server's own `GET /props` (design §3.1's live-verified gloss, §8
 /// item 9), read live through the registry's reader on the container the
-/// hold is on. The read also refreshes that container's entry (llama egress
+/// hold is on. What the read says about the chat template is remembered
+/// first (design §3.7), so the comparison is with what `/v1/models`
+/// publishes from this read on: tool calls and effort levels follow the
+/// server there and no longer disagree, and what is listed is what lmgw
+/// keeps publishing against the server's word. The read also refreshes that container's entry (llama egress
 /// design §4.2), so a read that failed at its start does not stay failed —
 /// and one that fails now leaves facts read before on it.
 /// Bounded by `vram.load_timeout_seconds`, the budget its start's read had.
@@ -2857,14 +3098,6 @@ async fn props_cross_check(
     hold: &crate::vram::LocalHold,
     model: &LocalModel,
 ) -> PropsCheck {
-    let derived = capabilities::exposed::derived_for_local(state, model).await;
-    let caps = derived.capabilities.as_ref();
-    let static_caps = dto::StaticCaps {
-        reasoning: caps.and_then(|c| c.reasoning.clone()),
-        tool_calls: caps.and_then(|c| c.tool_calls.clone()),
-        input_modalities: caps.and_then(|c| c.input_modalities.clone()),
-    };
-
     let (port, generation) = hold.attempt();
     let budget = state.snapshot().settings.vram.load_timeout_seconds;
     let runtime = state.runtime();
@@ -2873,6 +3106,18 @@ async fn props_cross_check(
         .await;
     let kept = runtime.refresh_llama_props(hold.class(), hold.model_id(), generation, read.clone())
         == crate::runtime::registry::Refresh::Kept;
+    // What it said about its chat template is what `/v1/models` publishes
+    // from now on (model-capabilities design §3.7): remembered before the
+    // row is derived, so the comparison below is with that.
+    crate::llama_facts::remember(state, hold.model_id(), Some(generation)).await;
+
+    let derived = capabilities::exposed::derived_for_local(state, model).await;
+    let caps = derived.capabilities.as_ref();
+    let static_caps = dto::StaticCaps {
+        reasoning: caps.and_then(|c| c.reasoning.clone()),
+        tool_calls: caps.and_then(|c| c.tool_calls.clone()),
+        input_modalities: caps.and_then(|c| c.input_modalities.clone()),
+    };
     match read {
         Ok(facts) => PropsCheck {
             props: facts.raw.clone(),

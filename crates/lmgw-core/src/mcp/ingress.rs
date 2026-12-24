@@ -62,7 +62,9 @@ mod resources;
 mod server_meta;
 mod tool_row;
 
-pub(crate) use tool_row::{record_tool_call, record_tool_canceled, RowWatch};
+pub(crate) use tool_row::{
+    reached, record_tool_call, record_tool_canceled, RowWatch, Stage, Unwritten,
+};
 
 /// Protocol revision we advertise. Clients on an older supported rev still work.
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -531,15 +533,27 @@ impl ToolPlane for AggregatePlane {
             // (errors carry it too) — so the log path labels the row without a second
             // O(tools) aggregate rebuild (§10).
             let from = super::host::CallFrom::of(&self.ctx);
-            let routed = match routed {
-                Some(server) => {
-                    self.state
-                        .mcp
-                        .call_listed(&snap, name, server, args, &from)
-                        .await
-                }
-                None => self.state.mcp.call(&snap, name, args, &from).await,
-            };
+            // The call's row, should the request be dropped first: its
+            // client gone while the server connects or runs it.
+            let routed_on = routed
+                .and_then(|id| snap.mcp_servers.get(&id))
+                .map(|s| s.name.clone());
+            let mut unwritten =
+                Unwritten::open(&self.state, &self.ctx, "mcp", (name, routed_on), started);
+            let routed = unwritten
+                .scope(async {
+                    match routed {
+                        Some(server) => {
+                            self.state
+                                .mcp
+                                .call_listed(&snap, name, server, args, &from)
+                                .await
+                        }
+                        None => self.state.mcp.call(&snap, name, args, &from).await,
+                    }
+                })
+                .await;
+            unwritten.disarm();
             let (server_name, result): (
                 Option<String>,
                 Result<rmcp::model::CallToolResult, CallError>,
@@ -743,7 +757,8 @@ pub(crate) const ADMIN_INSTRUCTIONS: &str =
     To serve a new local llama.cpp model, the normal path is:\n\
     1. `lmgw__model_find` with the model's name as someone said it (digits \
     as digits) — it answers one card: the original, the upload and the file \
-    that fits this machine's graphics card, from the listings' sizes.\n\
+    that fits this machine's graphics card, from the listings' sizes, and \
+    from the upload's file headers where size alone says nothing fits.\n\
     2. `lmgw__hf_repo` with `fit=true` on the card's upload for the exact \
     pick: it reads the candidate file's header (1 to 16 MiB) and marks every \
     file by what fits.\n\

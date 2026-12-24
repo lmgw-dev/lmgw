@@ -2,10 +2,13 @@
 //!
 //! [`find`] runs §4 against a [`Hub`]: the query read (§4.1, D124), the
 //! hub's two searches (D12), the match (D13), the originals and their rank
-//! (D14, D15, D126), and the walk to a file that fits the card by its size
-//! (§4.3, D16, D17, D20), with the author's display name (D19). It reads no
-//! header (D123) and needs no state, so the regression set runs it over
-//! recorded answers (D38). [`card::answer`] turns what it found into
+//! (D14, D15, D126), and the walk to a file that fits the card (§4.3, D16,
+//! D17, D20), with the author's display name (D19). A file that fits by its
+//! size needs no header (D123); where size alone says no file of an
+//! original fits, its upload's headers decide ([`headers`], D17 revised
+//! 2026-12-11), read through a [`headers::Headers`] the caller gives. It
+//! needs no state of its own, so the regression set runs it over recorded
+//! answers with no headers (D38). [`card::answer`] turns what it found into
 //! `model_find`'s typed answer with this install's card, rate and disk.
 //!
 //! Every signal is a field of the hub's live answer: downloads, likes, tags,
@@ -14,6 +17,7 @@
 //! (D18).
 
 pub mod card;
+pub mod headers;
 pub mod query;
 pub mod rank;
 pub mod walk;
@@ -25,6 +29,7 @@ use lmgw_api_types::model_find::FindAnswer;
 
 use crate::hf::search::{self, Budget, Fail, Hub, HubModel, Reads};
 
+pub use headers::{Headers, NoHeaders};
 pub use query::{HubPage, Query};
 pub use rank::{Kind, Original, Ranked};
 pub use walk::{Asked, Chosen, Room, Stop};
@@ -67,6 +72,13 @@ pub struct Found {
     pub budget: Budget,
     /// An address's repo the hub doesn't have (or doesn't show).
     pub missing_repo: Option<String>,
+    /// Why the walk read no header where size alone said no, when it read
+    /// none (a metered connection, or the hub's trouble met earlier): an
+    /// original passed over by its count says so.
+    pub header_unread: Option<String>,
+    /// The originals the walk passed over by their size or count alone,
+    /// with no header read (`walk::Walked::unchecked`).
+    pub unchecked: usize,
 }
 
 impl Found {
@@ -91,16 +103,20 @@ impl Found {
             calls: 0,
             budget: Budget::default(),
             missing_repo: None,
+            header_unread: None,
+            unchecked: 0,
         }
     }
 }
 
 /// §4 for `text` against `hub`, the walk measured against `room` (the
-/// whole card; `None` without one, D9). `cursor` is a previous answer's
+/// whole card; `None` without one, D9), the headers it reads where size
+/// alone says no from `headers`. `cursor` is a previous answer's
 /// `next_cursor`. Refuses only what isn't a query: nothing to search for,
 /// a cursor no answer gave.
-pub async fn find<H: Hub>(
+pub async fn find<H: Hub, K: Headers>(
     hub: &H,
+    headers: &K,
     text: &str,
     cursor: Option<&str>,
     room: Option<Room>,
@@ -124,11 +140,14 @@ pub async fn find<H: Hub>(
             found.answer = FindAnswer::NotAModel;
             Ok(())
         }
-        Query::Name(q) => by_name(&mut reads, q, cursor, room, &mut found).await,
-        Query::Repo(repo) => by_address(&mut reads, repo, None, None, room, &mut found).await,
+        Query::Name(q) => by_name(&mut reads, headers, q, cursor, room, &mut found).await,
+        Query::Repo(repo) => {
+            by_address(&mut reads, headers, repo, None, None, room, &mut found).await
+        }
         Query::Address { repo, file, rev } => {
             by_address(
                 &mut reads,
+                headers,
                 repo,
                 file.clone(),
                 rev.clone(),
@@ -161,8 +180,9 @@ pub async fn find<H: Hub>(
 }
 
 /// A name (§4.2, then §4.3).
-async fn by_name<H: Hub>(
+async fn by_name<H: Hub, K: Headers>(
     reads: &mut Reads<'_, H>,
+    headers: &K,
     q: &str,
     cursor: Option<(Option<String>, Option<String>)>,
     room: Option<Room>,
@@ -194,7 +214,7 @@ async fn by_name<H: Hub>(
     let set = rank::walk_set(&found.ranked.originals);
     let set_owned: Vec<Original> = set.into_iter().cloned().collect();
     let refs: Vec<&Original> = set_owned.iter().collect();
-    let walked = walk::walk(reads, &refs, room, None).await?;
+    let walked = walk::walk(reads, headers, &refs, room, None).await?;
     settle(reads, walked, &set_owned, top, found).await;
     Ok(())
 }
@@ -220,6 +240,8 @@ async fn settle<H: Hub>(
     found.no_file = walked.no_file;
     found.walk_len = set.len();
     found.stopped = walked.stopped;
+    found.header_unread = walked.unread;
+    found.unchecked = walked.unchecked;
     if let Some(stop) = walked.stopped {
         found.notes.push(stop_note(&stop, &top));
     }
@@ -293,6 +315,21 @@ fn stop_note(stop: &Stop, top: &Original) -> String {
         .reset_s
         .map(|s| format!(" It resets in {}.", card::duration_words(s)))
         .unwrap_or_default();
+    if stop.headers {
+        let checked = match stop.of {
+            0 | 1 => String::new(),
+            n => format!(
+                " lmgw checked {} of the {n} models by {} with this name, and the others \
+                 weren't checked.",
+                stop.checked,
+                top.model.author()
+            ),
+        };
+        return format!(
+            "Hugging Face's limit on requests ran out while lmgw read file headers, so the last \
+             model it checked is marked by its size alone.{checked}{resets}"
+        );
+    }
     if stop.of < 2 {
         return format!(
             "Hugging Face's limit on requests ran out before lmgw had read the files of {}.\
@@ -312,8 +349,9 @@ fn stop_note(stop: &Stop, top: &Original) -> String {
 /// An address or `owner/repo` (§4.1): straight to §4.3 with that repo, and
 /// with the file and revision an address names. An address is never
 /// passed over by its count (D77).
-async fn by_address<H: Hub>(
+async fn by_address<H: Hub, K: Headers>(
     reads: &mut Reads<'_, H>,
+    headers: &K,
     repo: &str,
     file: Option<String>,
     rev: Option<String>,
@@ -371,7 +409,7 @@ async fn by_address<H: Hub>(
     }
     found.ranked.originals = vec![origin.clone()];
     let set = [origin.clone()];
-    let walked = walk::walk(reads, &[&set[0]], room, Some(asked)).await?;
+    let walked = walk::walk(reads, headers, &[&set[0]], room, Some(asked)).await?;
     settle(reads, walked, &set, origin, found).await;
     Ok(())
 }

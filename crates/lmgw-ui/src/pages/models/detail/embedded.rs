@@ -11,7 +11,13 @@
 //! the pane through [`PaneEditor`] where they would reach their modal: a
 //! save clears its unsaved state, an edit by a button counts as one, and
 //! Close and Cancel put the form back. Leaving the row with unsaved input
-//! asks first, and Ctrl+S presses the form's Save.
+//! asks first, and Ctrl+S presses the form's Save. Unsaved input shows the
+//! pane's save pill, as every other pane editor has it: its Save presses the
+//! form's own Save, its Discard puts the form back to the row as saved, and
+//! the form's foot buttons are not drawn in the pane. The pill says
+//! "Saving…" while the form's save is out and why it was refused, pointing
+//! at the field the refusal names. The forms do not mark a changed field
+//! yet: the pill says that there are unsaved changes, not which.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -22,10 +28,67 @@ use super::super::{bump, Class, PageCtx};
 use crate::pages::candidate_alias_editor::CandidateAliasForm;
 use crate::pages::editor_host::PaneEditor;
 use crate::pages::model_editors::{AliasForm, AudioForm, AuxForm, ImageForm};
-use crate::widgets::use_touched;
+use crate::widgets::{use_touched, SaveToast};
+
+/// The mounted form's side of the pane's save pill: whether it has unsaved
+/// input, whether it is open, how its save goes, and its own Save. Each
+/// mount of the form hands in its own.
+#[derive(Clone, Copy)]
+pub(super) struct Pill {
+    pane: PaneEditor,
+    save: Callback<()>,
+}
+
+/// The pane's save pill for the embedded form, outside the pane's scroller
+/// (as the local model's): it stays over the pane's foot.
+#[component]
+pub(super) fn EmbeddedPill(pill: RwSignal<Option<Pill>>) -> impl IntoView {
+    let dirty = Signal::derive(move || {
+        pill.get().map_or(0, |p| {
+            usize::from(
+                p.pane.touched.try_get().unwrap_or(false) && p.pane.open.try_get().unwrap_or(false),
+            )
+        })
+    });
+    let saving = Signal::derive(move || {
+        pill.get()
+            .is_some_and(|p| p.pane.saving.try_get().unwrap_or(false))
+    });
+    let error = Signal::derive(move || pill.get().and_then(|p| p.pane.error.try_get().flatten()));
+    let error_field = Signal::derive(move || {
+        pill.get()
+            .and_then(|p| p.pane.error_field.try_get().flatten())
+    });
+    view! {
+        // The form says no count of its own: one unsaved change stands for
+        // whatever was typed. A refusal of its fallback is said under that
+        // field instead.
+        <SaveToast
+            dirty_count=dirty
+            saving=saving
+            error=error
+            error_field=error_field
+            on_save=Callback::new(move |()| {
+                if let Some(p) = pill.get_untracked() {
+                    p.save.run(());
+                }
+            })
+            on_discard=Callback::new(move |()| {
+                if let Some(p) = pill.get_untracked() {
+                    p.pane.open.try_set(false);
+                }
+            })
+        />
+    }
+}
 
 #[component]
-pub(super) fn EmbeddedForm(page: PageCtx, class: Class, id: i64) -> impl IntoView {
+pub(super) fn EmbeddedForm(
+    page: PageCtx,
+    class: Class,
+    id: i64,
+    pill: RwSignal<Option<Pill>>,
+) -> impl IntoView {
     let data = page.data;
     // Bumped to mount the form again, from the row as the list now has it.
     let generation = RwSignal::new(0u32);
@@ -76,13 +139,15 @@ pub(super) fn EmbeddedForm(page: PageCtx, class: Class, id: i64) -> impl IntoVie
         let node: NodeRef<html::Div> = NodeRef::new();
         let touched = use_touched(node);
         touched_now.set_value(Some(touched));
-        PaneEditor { touched, open }.provide();
+        let pane = PaneEditor::new(touched, open);
+        pane.provide();
         page.nav.guard().watch_in(
             "this model",
             Signal::derive(move || touched.get() && open.get()),
             Signal::stored(Sel::Row(class, id).path()),
         );
-        SaveKey::install(Callback::new(move |()| {
+        // The form's own Save: what Ctrl+S and the pill's Save press.
+        let press_save = Callback::new(move |()| {
             let Some(el) = node.get_untracked() else {
                 return;
             };
@@ -91,6 +156,11 @@ pub(super) fn EmbeddedForm(page: PageCtx, class: Class, id: i64) -> impl IntoVie
                     b.click();
                 }
             }
+        });
+        SaveKey::install(press_save);
+        pill.set(Some(Pill {
+            pane,
+            save: press_save,
         }));
         let form = data.full.with_untracked(|f| {
             let f = f.as_ref()?;
@@ -135,7 +205,17 @@ pub(super) fn EmbeddedForm(page: PageCtx, class: Class, id: i64) -> impl IntoVie
                     <h2>{title}</h2>
                 </div>
                 <div class="boxed embedded-form" node_ref=node>
-                    {form.unwrap_or_else(|| view! { <div class="prow dim">"Loading…"</div> }.into_any())}
+                    {form.unwrap_or_else(|| {
+                        view! {
+                            <div class="prow">
+                                <crate::widgets::Loading
+                                    what=super::unshown_what(class, id)
+                                    retry=Callback::new(move |()| page.data.load())
+                                />
+                            </div>
+                        }
+                        .into_any()
+                    })}
                 </div>
             </section>
         }

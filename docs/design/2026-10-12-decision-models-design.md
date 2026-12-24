@@ -133,7 +133,9 @@ source backs the per-type facts the probe could not reach (§1.5).
 33. **`catalog_all_modalities` is a per-upstream option, on by default**, because Gemini's
     OpenAI-compatible endpoint refuses `output_modalities=all` (§6.2's check). Migration 0080
     turns it off for an existing `openai` row on Gemini's host; a new row starts on, and a refusal
-    names the option.
+    names the option. Since 2026-11-25 a 400, 404 or 422 to the query is asked once more as the
+    plain `/models`, which is then the catalog (`/api/upstream-models` `modalities_refused: true`),
+    asked again with the query at every read; other failures are not retried.
 34. **OpenRouter's non-text outputs take the tasks lmgw has**: `rerank`, `speech` → `tts`,
     `transcription` → `asr` and `video` → `video_generation`, beside `decisions` and `image`, so
     the full list adds no false chat models (§6.2).
@@ -1793,7 +1795,9 @@ were wrong in both directions.
   n_embd) + 3 x ffn_shared_exp) when wider, plus 8 x ub per per-layer-input width; logits 4 x
   vocab x outputs.
 - **Buffer** = masks + max(copy + attention, FFN, logits). A one-layer MTP context frees its mask
-  before its FFN: max(masks + copy + attention, FFN, logits).
+  before its FFN: max(masks + copy + attention, FFN, logits). Where the model has a sparse-attention
+  indexer, its scoring is a phase of the MTP layer's graph too (rev 2026-11-24):
+  max(masks + max(copy + attention, scoring), FFN, logits).
 - The masks and the copy are exact. The activation widths are a fit across architectures
   (Qwen3.5's gated attention runs about 1.8 times a plain one's), so a context they dominate is
   within -5 % to +42 %, at most 80 MiB, over-estimating more often than not.
@@ -1803,13 +1807,36 @@ were wrong in both directions.
 with its own cache at the draft cache types (f16 by default, `--cache-type-k-draft`). A draft model
 runs its own layers in a second context with its own cache, unless every layer shares the target's
 (`attention.shared_kv_layers`, a Gemma 4 MTP assistant), in which case it reads the target's cache
-at the target's types, f16 copy included. A drafter's header counts all of its layers as MTP
-layers, so all of them run. A hybrid drafter keeps a recurrent state per slot in its own context
-(no rollback snapshots there). `draft-dspark` reserves `n_max + 1` outputs per slot; an EAGLE3 or
-DFlash drafter is an encoder to llama.cpp (`llama_model_has_encoder`), so its context reserves an
-output per batch token. Measured on a DFlash drafter at batch 1024: 803 MiB,
-nearly all logits, where `n_max + 1` would have charged 13. Its own window cache (five windowed
-layers, 2560 cells, f16: 50 MiB) matched to the MiB.
+at the target's types, f16 copy included. A drafter's header counts all of its layers as MTP layers,
+so all of them run. A hybrid drafter keeps a recurrent state per slot in its own context (no
+rollback snapshots there). Rev 2026-11-24: a draft model under `draft-mtp` whose file has a trunk
+beside its MTP layers (Qwen3.8-Flash-Next's MTP file states 49 layers, one of them MTP) runs in an
+MTP context that holds the MTP layers alone (`common_speculative_init_result` sets
+`LLAMA_CONTEXT_TYPE_MTP` for the draft model's context too, and `llama_model::create_memory` filters
+to the layers from `n_layer` on): their cache at the draft cache types, a sparse-attention indexer's
+keys for them, no trunk cache and no recurrent state. That holds wherever `draft-mtp` is among the
+listed types, beside `draft-simple` as well (the same function tests the list for it,
+`common/speculative.cpp` at 44d50873b), and op offload copies the largest host-kept weight of the
+MTP layers into that context's buffer, not the trunk's. b12648 also infers `draft-mtp` for a draft
+model given without a type whose last layer has `nextn.eh_proj` (`common/arg.cpp`); lmgw starts such
+a row with `--spec-type draft-simple` where the image lists that type (device-ledger design, ruling
+18); where the image does not, lmgw does not read that inference yet and charges the draft model as
+a plain one. And a draft model's input embeddings stay in host memory as the target's do, so its
+file is charged less them. Measured on b12648 with `-lv 4` (UD-Q4_K_XL and the Q8_0 MTP file over
+two cards, 98,304 cells unified over four slots, ubatch 512, draft window 5): draft cache 192 MiB
+(one layer, f16), recurrent state 0, compute buffer 423.32 MiB (528.4 charged since 2026-12-12, the
+442cadf graph's figure, "Sparse attention" below), the MTP file 3,291.18 MiB on the card and 644.14
+MiB in host memory. Before, the same row was charged the file's 12 full-attention layers and 36
+recurrent states and its whole bytes: 90.4 GiB estimated against the 87.15 GiB the process held, all
+of the difference on the draft model's card. The indexer's cache on that build was 306 MiB for the
+main context and 48 MiB for the draft one, a pooled key beside each raw one (`indexer_kpool_row`),
+which lmgw charges since 2026-12-12. Not charged yet: the target's `h_nextn` rows (80.16 MiB on the
+last card; on 442cadf 64.03 MiB for Qwen4-35B-A3B at batch 2048 and one slot, 64.06 at two: rows of
+4 x 2048 f32, 2049 and 2050 of them). `draft-dspark` reserves
+`n_max + 1` outputs per slot; an EAGLE3 or DFlash drafter is an encoder to llama.cpp
+(`llama_model_has_encoder`), so its context reserves an output per batch token. Measured on a DFlash
+drafter at batch 1024: 803 MiB, nearly all logits, where `n_max + 1` would have charged 13. Its own
+window cache (five windowed layers, 2560 cells, f16: 50 MiB) matched to the MiB.
 
 **Outputs of the main context.** `min(batch, slots x (1 + n_max))`, `n_max` being the largest
 window of the row's speculative types (`common_speculative_n_max`): the draft window for the
@@ -1846,6 +1873,42 @@ lines):
 charged 1.5 GiB of weights that never reach the card. llama.cpp applies `--override-tensor` to
 these tensors too, so a row whose args override any tensor to a device buffer keeps them charged,
 and its note says why.
+
+**Where the per-layer table lives on the host** (2026-12-11, llama.cpp e6d624b:
+`src/llama-model-loader.cpp` 1175 to 1200 and 1790 to 1830, `src/llama-model.cpp` 1745 to 1760,
+`include/llama.h` 220). Qwen4 and DeepSeek 4.1 ship a hashed n-gram table as
+`per_layer_token_embd.weight`, Gemma 4's E-models a per-layer table under the same name; Qwen4
+35B-A3B UD-IQ4_XS's is 10.73 GiB (20.48 G elements at IQ4_NL) of a 29.8 GiB file, alone in its
+second part. It is never on the card, as above. llama-server's `--lazy-mode` (`-lzm`) decides whether it stays resident in host
+memory (`off`) or its rows are read from disk as each batch needs them (`on`, mapped and not
+prefetched; mlock skips it); `auto`, the default, does the latter only above 4 GiB
+(`auto_min_size`), and falls back to `off` where a device has no mmap. So a row started with
+nothing passed reads Qwen4's table from disk and keeps Gemma 4's resident. The chat row's
+`lazy_mode` field renders the flag ("Lookup tables" in the editor's GPU group: Server default, Keep
+in memory, Read from disk as needed, Read from disk above 4 GiB); the footprint doesn't read it. The
+plan sets `off` for a table above 4 GiB, measured over every part of a split set, and nothing for a
+smaller one; where the table is larger than the memory available when the plan is made it keeps
+`off` and warns with both figures, naming `on` for that case, so a row never flaps out of sync with
+its plan on a momentary reading. The memory figure behind that warning is the host's `MemAvailable`
+(`/proc/meminfo`), not a container's memory limit, so on the server image the warning doesn't see a
+cgroup limit yet. A row that chose a value is in sync with the plan whatever it chose. ik_llama.cpp
+and llama.cpp before bebc9350ec (2026-08-30; from fac889fb38 the flag was `--tensor-read-lazy`)
+have no `--lazy-mode`, and their llama-server exits on it; they load the table into host memory
+like any other weight, which is what `off` asks for. So where the image's `--help` was read without
+the flag (the per-image cache admission keeps for `--fit` and a split, `vram/fit_vocab.rs`), the
+plan proposes nothing for the field and a configured row on such an image is not told to add it;
+where it was not read yet, the plan proposes as above. A blank `lazy_mode` in a patch, as for every
+text parameter, is not given: `clear` unsets a field.
+`lmgw__model_inspect` gives the bytes kept off the card (`host_kept_bytes`) and the table's own
+(`per_layer_table_bytes`). Not done yet: pinning the table with mlock has no field yet (by the
+source, `--load-mode mmap+mlock` in the extra flags locks a table kept in memory with the rest of
+the weights; not tried), and the cards fit's "experts in RAM" figure doesn't count the table yet.
+Measured 2026-12-12 (llama.cpp 442cadf as b13206, a 24 GiB test GPU) on
+Qwen4-35B-A3B UD-IQ4_XS with `--n-cpu-moe 41`, `--ctx-size 655360` and one slot, by the `Rss` of
+the table's file mapping (part 2 of 2, 10 986.6 MiB) in the server's `/proc/<pid>/smaps` after
+one generated token: with `--lazy-mode off` 10 580.5 MiB of it are resident, with no flag 37.5 MiB;
+llama-server holds 15 060 MiB on the card either way (`nvidia-smi --query-compute-apps`). Not
+measured yet: `on` against no flag, the speed of either, and a table under memory pressure.
 
 **Tensors kept in host memory** (2026-11-09, `vram/plan/chat/offload.rs`, read in llama.cpp
 171e8846b: `common/arg.cpp`, `llama-model-loader.cpp`, `ggml-backend.cpp`). llama.cpp turns a
@@ -1904,20 +1967,142 @@ context its MTP layers', a draft context the draft model's. A weight outside the
 lives only as long as its product, not necessarily at the widest phase, and a weight type llama.cpp
 repacks for the CPU (`CPU_REPACK` is not a host buffer) is computed there without a copy.
 
-**Sparse attention (`qwen4exp`).** Qwen3.8-Flash-Next's full-attention layers attend only to the
-cells an indexer picks (`src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.cpp`, 171e8846b;
-`vram/compute/qsa.rs`), which costs two things the rest of this formula did not know:
-- *the indexer's cache*: one key head of `attention.indexer.key_length` per cell, no V, at the K
-  cache type, in every full-attention layer, over the attention cache's cells. 408 MiB at 262,144
-  cells, q8_0 and 12 layers, charged beside the KV cache;
-- *the scoring*: every cell gets its block's score (`compress_ratios`, blocks of 4) as an f32
-  tensor of every cell by every batch token (`get_rows`), made contiguous into a second one
-  (`cont`), then added to an f32 copy of the mask before the top-k. Neither op runs in place, so two
-  are live together: 8 bytes per cell and token, plus the per-block bias input (4 bytes per block
-  and token). At a long context it is the layer's widest phase, 1,152 / 2,304 / 4,608 MiB at
-  ubatch 512 / 1024 / 2048 and 262,144 cells, against a 512 MiB copy plus activations for the
-  attention after it. The term is read from the graph and from `ggml-alloc`'s in-place rules at
-  171e8846b, not from a compute-buffer line; the image may build it differently.
+**Sparse attention (`qwen4exp`)** (rev 2026-12-12, read at llama.cpp 442cadf: `src/models/qwen4exp.cpp`,
+`src/llama-memory-hybrid-idx.cpp`, `src/llama-context.cpp`, `ggml/src/ggml-cuda/fattn.cu`;
+`vram/compute/qsa.rs`). Qwen3.8-Flash-Next's and Qwen4's full-attention layers attend only to the
+cells an indexer picks, in blocks of `compress_ratios` cells (4), which costs what the rest of this
+formula does not know:
+- *the indexer's cache*: per cell, in every full-attention layer, the raw indexer key and the
+  block's pooled key side by side (`indexer_kpool_row` = 2: `2 x attention.indexer.key_length`), at
+  the K cache type, no V, charged beside the KV cache. 1,360 MiB for Qwen4-35B-A3B's 10 main layers at
+  524,288 cells and q8_0, 256 MiB for its MTP layer at f16;
+- *the k-pool inputs*: the reserve graph pools every block the cache can hold, `n_max = cells per
+  stream / 4 x slots`, and scores `P = max(64, pad(n_max + 1, 64))` blocks. Live through the graph:
+  the block mask (f16 `[P, ubatch]`), the members and the blocks' cells (I32), the blocks to pool
+  (I32 and I64 lists over `n_max`): 271 bytes per cell at ubatch 512 and one slot;
+- *the pooling and the scoring*, per layer: the members' raw keys gathered (f32 `[128, 4 n_max]`) and
+  pooled; every block's pooled key gathered (f32 `[128, P]`) and scored (f32 `[P, ubatch]`);
+- *the selection*: with flash attention on and one slot or a unified cache (`fused_kv_rows`), a list
+  of cells per group of 8 tokens, `8 x pad(4 x min(P, top_k / 4) + 3, 256)` long, as I32 and an f16
+  mask (22.5 MiB at ubatch 512, whatever the context); otherwise (several slots on separate streams,
+  or flash attention off) the fused top-k mask over one stream's cells for every batch token, the
+  attention's mask. The plain context-wide mask is not built while every full-attention layer is
+  scored (`attention.compress_ratios` nonzero for all of the attending layers; a ratio on a
+  recurrent layer scores nothing, and one number for every layer is as legal as the array), so it
+  is no longer charged for such a header. The f16 copy of a q8_0 cache stays the whole cache's.
+
+*Which selection a row is charged* (rev 2026-12-12, `vram/compute/qsa/engine.rs`,
+`vram/qsa_engine.rs`): the paths differ by a gigabyte at a long context, and which one llama.cpp
+takes depends on its build and its backend, read in the pool's source: row lists exist from b13156
+(d521ac526c, 2026-12-10) and need the backend to run `ggml_internal_top_k_rows` (ggml-cuda, CPU and
+Hexagon at 442cadf; ggml-vulkan has the attention over rows but not that op, so its probe falls back
+to the mask; `LLAMA_KV_ROWS_DISABLE` turns them off); the fused top-k mask exists in ggml-cuda from
+b11800 (d454a204ef) and in ggml-vulkan from b12365 (ae93877c8f); without it the selection is
+scattered into a mask of `n_kv + n_sel` cells per token and copied out (`qwen4exp.cpp` 442cadf lines
+1001–1054). The inputs, the pooling, the scoring and both mask paths read the same at b11909
+(caa8191), b12623 (e6d624b) and b13206 (442cadf). So lmgw reads each chat image's labels at every
+admission decision (`dev.lmgw.repo`, `dev.lmgw.backend`, `org.opencontainers.image.version`; the
+native launcher's build directory names build and backend) and charges row lists only for
+ggml-org llama.cpp at b13156 or later on CUDA; the fused mask for b11909 to b13155 on CUDA and from
+b12365 on Vulkan; the unfused scatter (from the source, not measured) for an image not read yet,
+one that does not say its build or backend, a build before b11909 (not read yet: b11329 to b11908
+rebuilt the selection several times, and before b11329 every cell was scored) and Vulkan before
+b12365; ik_llama.cpp's own graph (`src/graphs/build_qwen4exp.cpp` at cc616943c: the plain mask, an
+f32 bias input, a cut mask and each layer's mask over the whole context, from the source, not
+measured) for ik and for a fork lmgw cannot place. Where the charge is larger than the image's
+path for lack of knowledge, the footprint's note says so ("its sparse attention is charged …,
+since …"), at admission and in the plan, which reads the chat class's image. An image not read yet
+is charged the unfused scatter, the largest of llama.cpp's graphs; were it ik_llama.cpp, its graph
+would take more.
+At 524,288 tokens, ubatch 512, one slot, Qwen4-35B-A3B's main / MTP context is charged 1,240 / 526
+MiB on row lists, 1,985 / 1,015 on the fused mask, 1,985 / 1,563 unfused and 3,652 / 2,618 as
+ik_llama.cpp (without the op-offload copy; unfused costs the main context nothing more here because
+its f16 copy's phase is the widest). The measured row's whole footprint (the real file, `--n-cpu-moe
+41`, draft-mtp, one slot) at 524,288 / 655,360 / 1,048,576 tokens: 12,545 / 14,969 / 22,240 MiB on a
+b13156 or later CUDA image, 13,780 / 16,523 / 24,755 on an older CUDA build (the fused mask),
+14,328 / 17,199 / 25,815 on an image not read yet (unfused), 17,049 / 20,608 / 31,286 as
+ik_llama.cpp.
+
+What is read from where: every tensor's shape and type, which are inputs, each path's selection
+and the f16 copy are read from the source; how they stack is not. The buffer is `ggml-alloc`'s
+high-water mark, so what stacks was fitted to the measurements below: the copy lands above the
+inputs (and on the mask path above the scores' slot and the mask, `attention = score + mask`), and
+the scoring holds the gathered keys, the scores and the selection together. A context is the
+inputs plus the widest of the copy with the selection, the pooling and the scoring with the
+selection (`block = max(copy + attention, pooled + score + selection, pooling) + activations`),
+each beside the block's activations (the fit above), plus the main context's op-offload copy. Those
+fits are of one file shape, 2 KV heads of 256, an indexer key of 128, ratio 4, top_k 2048; another
+shape is not measured yet, nor a context growing under a prompt that fills it (every figure here is
+the load's reserve), and flash attention off is from the source only. On a unified cache of four
+slots on b12623 the mask path's stacking holds less than this (below).
+
+*Measured 2026-12-12* (llama.cpp 442cadf as b13206, image `localhost/lmgw-llama-server:official-master`,
+since tagged `official-master-442cadf-a17bf9`, a 24 GiB test GPU, nothing else of
+llama.cpp's on the card): Qwen4-35B-A3B UD-IQ4_XS (two parts), `--n-gpu-layers 999 --n-cpu-moe 41
+--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --spec-type draft-mtp
+--spec-draft-n-max 4 --lazy-mode off -lv 4`, and per row `--parallel 1` (rows 1 and 2), `--parallel
+1 -ub 1024` (row 3), `--parallel 2 --kv-unified` (row 4), `--parallel 2` (rows 5 and 6); six loads
+made with the same podman command by hand. `scripts/llama-fit-check.py --direct` (its header gives
+the command) was run end to end once afterwards, the same day, on row 1, and printed the same: the
+process 12,576 MiB, KV 5,440, RS 71.49, indexer 1,360, compute 1,348.65 (main); KV 1,024, indexer
+256, compute 511.85, h_nextn 64.03 (MTP). Compute buffer per context, main / MTP, MiB, against what
+lmgw charges (the main one with its 144 MiB op-offload copy):
+
+| ctx | ubatch | slots | measured | charged | process (nvidia-smi) |
+|---|---|---|---|---|---|
+| 524,288 | 512 | 1 | 1,348.65 / 511.85 | 1,384.3 / 526.2 | 12,576 |
+| 655,360 | 512 | 1 | 1,638.40 / 625.72 | 1,674.2 / 640.1 | 15,000 |
+| 524,288 | 1,024 | 1 | 1,525.29 / 944.47 | 1,593.1 / 980.9 | 13,186 |
+| 524,288 | 512 | 2, unified | 1,484.65 / 967.35 | 1,519.8 / 981.7 | 13,240 |
+| 524,288 | 512 | 2 | 1,865.77 / 764.50 | 1,873.9 / 759.7 | 13,418 |
+| 655,360 | 512 | 2 | 2,284.77 / 942.50 | 2,291.8 / 937.6 | 16,036 |
+
+The KV, indexer and MTP cache lines match to the MiB (main 5,440 / 6,800, indexer 1,360 / 1,700,
+MTP 1,024 / 1,280 and its indexer 256 / 320 at 524,288 / 655,360). Per token, the footprint now grows
+by 19,390 bytes, the process by 19,392 (2,424 MiB for 131,072 tokens); before it grew by 25.2 KiB,
+because the formula read 171e8846b's graph: a plain mask over the whole context (2 bytes per cell
+and token) and a scoring of every cell (9 bytes per cell and token) in each context, and one key per
+cell in the indexer's cache. The per-cell slopes are exact on both paths; the rest is the
+activations' fit, 7 to 68 MiB over on the main context and 14 to 36 MiB on the MTP one with row lists. Not covered yet: on separate streams the
+MTP context comes out 5 MiB (0.6 %) under its line, not explained yet (looked for again at 442cadf:
+the MTP graph's hyper-connection tensors, f32 `[n_embd, hc, ub]` for the residual, the hidden-state
+input and the repeated token norm, sit beside the mask path's block and the activations' fit does
+not count them, which would be of that order, but no allocation trace confirms it); the recurrent
+state is charged 314.1 MiB for a one-slot row with a draft window of 4 where 442cadf holds 71.49 (it
+replays the draft positions, `rs_replay`, rather than keeping a state per position).
+
+*The fused mask on an older build, measured 2026-12-12* (llama.cpp e6d624b as b12623, image
+`localhost/lmgw-llama-server:official-master-e6d624b-a17bf9`, the same card,
+`scripts/llama-fit-check.py --direct`): Qwen3.8-Flash-Next UD-IQ4_XS with its F16 projector, ctx
+262,144 over four auto slots in a unified cache, `--n-gpu-layers 999 --flash-attn on
+--cache-type-k q8_0 --cache-type-v q8_0 --threads 16 -lv 4`. At `--n-cpu-moe 43 -ub 1024` the main
+context's buffer is 2,755.57 MiB and the process 18,666 MiB (nvidia-smi); at `--n-cpu-moe 41 -ub 512`
+1,445.66 and 19,578. lmgw charges those contexts 3,291 and 2,184 MiB (with the 550 MiB op-offload
+copy): never under, 535 and 738 MiB over, so on a unified cache of four slots the mask path holds
+less beside the copy than the stacking fitted on separate streams; which tensors share memory there
+is not traced yet. The caches match (KV 3,264, the indexer's two keys per cell 816, the model buffer
+9,796.94 / 12,021.94 against the 9,807 / 12,032 charged less the F16 projector); the recurrent state is
+450.28 MiB where 448 is charged, the 2.28 MiB not explained yet.
+
+*The engine's own figures, 2026-12-18* (`scripts/llama-fit-check.py --dry`, the same card):
+`llama fit-params --fit-print on` loads nothing and prints what its image's graph reservation comes
+to for the main context, in about a second. In image `official-master-442cadf-a17bf9`, asked with
+the flags of the six rows above less the ones it rejects (`--jinja`, `--spec-type`,
+`--spec-draft-n-max`), it gives a compute buffer of 1,348 / 1,638 / 1,525 / 1,865 / 2,284 MiB for
+rows 1, 2, 3, 5 and 6: each loaded line, cut to the MiB. Row 4 cannot be asked, since it rejects
+`--kv-unified`. The caches come to 6,868 MiB at 524,288 against the loaded 6,871.49 (KV 5,440,
+indexer 1,360, recurrent state 71.49; the 3 MiB are not explained yet, the draft window it is not
+told of is a candidate), the weights on the card to 2,015. With `LLAMA_KV_ROWS_DISABLE=1` the same
+image reserves 2,126 MiB at 524,288, the fused mask, where lmgw charges 1,985 and the 144 MiB
+op-offload copy, 2,129: the first figure for that path on b13206 that is not from the source alone.
+At 1,048,576 tokens, not loaded yet: weights 2,015, caches 13,668, compute 2,508. The
+Qwen3.8-Flash-Next rows on e6d624b cannot be asked as loaded, since it rejects `--kv-unified` and
+`--mmproj` there too: at `--n-cpu-moe 43 -ub 1024` it gives 1,883 MiB for one slot and 1,380 for
+four on separate streams where the unified load reserved 2,755.57, at `--n-cpu-moe 41 -ub 512`
+1,245 and 1,241 against 1,445.66; the weights (9,796 / 12,021) match the loads. So a dry run covers
+neither the MTP draft context (1,856 MiB of row 1), a unified cache, a projector, nor what the
+process holds outside its buffers (about 485 MiB for row 1), and under a unified cache it says less
+than the load takes. lmgw does not ask the tool yet: admission charges the formula above.
 
 A test case, `unsloth/Qwen3.8-Flash-Next-GGUF` UD-IQ4_XS (48 layers, 512 experts, split in
 four parts), read from its headers on 2026-11-09: routed experts 56.24 GiB, 60.10 GiB of weights on
@@ -1925,7 +2110,7 @@ the card without offload (its 26.8 GiB of per-layer embeddings stay on the host)
 expert matrix 550 MiB (the op-offload copy). *Measured 2026-11-09* by direct llama-server probes, image official-master, a 24 GiB test card, 23,028 MiB usable, with about 2,765 MiB in use by other programs: ctx 262144, q8_0 K and V, flash attention on, `-ngl 999`, 16 threads, the F16 projector,
 `parallel` unset (four slots over a unified cache). "Process" is the card's used memory less what other programs hold. The rows are in the table below, dated; "before" is the footprint without the
 indexer's cache and the scoring, "now" with them, and
-`offload/tests.rs::measured_qwen38_rows_are_covered` pins them. Now's terms: weights
+`offload/tests.rs::measured_qwen38_rows_load_and_the_oom_row_is_refused` pins what still holds of them. Now's terms: weights
 12894 / 10669 / 10963 (6144 of it the cache) / 7382 MiB at `--n-cpu-moe 41` / 43 / `--cpu-moe` /
 46; KV 4120 MiB in every row (3264 attention, 448 recurrent state, 408 the indexer's); compute 1958
 / 3366 / 6182 MiB at ubatch 512 / 1024 / 2048 (550 of it the op-offload copy).
@@ -1937,8 +2122,17 @@ the headroom, each loaded row is covered (by 217 to 1197 MiB) and the failing on
 CUDA context, the projector's buffer and the CUDA pool's temporaries (the top-k's), which the
 headroom covers. The slope between ubatch 1024 and 2048 is smaller than the scoring term says (the
 ubatch 2048 row is over-charged by 1.2 GiB), so either the image reuses more of those tensors than
-171e8846b's graph suggests or the desktop's share differed between probes: not measured yet with
+171e8846b's graph suggests or other programs' share differed between probes: not measured yet with
 `-lv 4` compute-buffer lines, which would settle it.
+Rev 2026-12-12: these processes ran an official-master image at llama.cpp
+caa8191 (b11909),
+not the 171e8846b graph the formula of that day was read at. b11909's selection is the k-pool one
+with the fused top-k mask, so they are charged the mask path: 20631 / 19513 / 19807 / 18440 MiB with
+the headroom (`--n-cpu-moe 41` / 43 / `--cpu-moe` / 46), each at or above what its process took (by
+1087 / 550 / 725 / 929 MiB), and the failing row 21728 MiB, still refused. The first row is charged
+368 MiB more than that card had free: the mask path's stacking is over on a unified cache of four
+slots (the b12623 loads above), not corrected yet. On 442cadf's row lists the same rows come to
+20014 / 18662 / 18956 / 17122 MiB, the figures a row on a b13156 or later CUDA image is charged.
 
 The ladder rung plan (`/api/ladder-rung-plan`) asks with the base row's `n_cpu_moe` and
 `moe_cache_mib`; it still leaves out the other shape fields (ubatch, slots, speculative types).
@@ -1961,9 +2155,15 @@ The ladder rung plan (`/api/ladder-rung-plan`) asks with the base row's `n_cpu_m
 | the same, `--cpu-moe --moe-cache-mib 6144`, ub 1024 (2026-11-09) | 16416 | 18450 | 19082 | 632 |
 | the same, `--n-cpu-moe 46`, ub 2048 (2026-11-09) | 13512 | 17684 | 17511 | -173 |
 | the same, `--n-cpu-moe 43`, ub 2048 (2026-11-09) | 16800 | 20972 | out of memory above 20263 | refused |
+| Qwen4-35B-A3B UD-IQ4_XS, `--n-cpu-moe 41`, draft-mtp, ctx 524288 (2026-12-12) | 15603 | 12545 | 12576 | 31 |
+| the same, ctx 655360 (2026-12-12) | 18829 | 14969 | 15000 | 31 |
 
 The 2026-11-09 rows are the "Sparse attention" paragraph's above; their "process" is the card's
-used memory less the desktop's, not `nvidia-smi`'s per-process figure.
+used memory less other programs', not `nvidia-smi`'s per-process figure, and their "now" is the
+formula of that day (read at 171e8846b; the processes ran caa8191, b11909). The 2026-12-12 rows' "process" is `nvidia-smi`'s
+per-process figure; their footprint is 410 MiB above llama.cpp's own buffer lines (the recurrent
+state's 243 and the MTP context's 176 MiB op-offload copy among it), which the CUDA context (about
+440 MiB) makes up.
 
 What remains is the CUDA context (about 400 to 450 MiB per process), a projector's buffer and,
 for Ling and LFM2, a recurrent state the header has no `ssm.*` keys to size (77 MiB and 0.3 MiB,

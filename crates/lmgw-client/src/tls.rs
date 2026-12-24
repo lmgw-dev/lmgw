@@ -314,7 +314,8 @@ impl fmt::Display for TlsRefusal {
             Self::Unproven => f.write_str(
                 "the handshake failed with a certificate_required alert before lmgw proved \
                  itself, so this says nothing about the pairing link: try again (if it keeps \
-                 failing, make a new link in lmgw under Usage → Keys & budgets)",
+                 failing, make a new link with Pair a device… in lmgw under Connect → Apps & \
+                 devices)",
             ),
             Self::AuthorityChanged => {
                 f.write_str("lmgw's device authority changed, or this is not your lmgw: pair again")

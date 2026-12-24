@@ -996,7 +996,8 @@ fn pptx_slide_paths(zip: &mut Zip<'_>, budget: &mut Budget) -> Result<Vec<String
     };
     let mut numbered: Vec<(u64, String)> = zip
         .file_names()
-        .filter_map(|n| number(n).map(|k| (k, n.to_string())))
+        .flatten()
+        .filter_map(|n| number(&n).map(|k| (k, n.into_owned())))
         .collect();
     numbered.sort();
     Ok(numbered.into_iter().map(|(_, n)| n).collect())
@@ -1470,13 +1471,20 @@ mod tests {
 
     #[test]
     fn a_lying_header_cannot_get_past_the_budget() {
-        // The header says 100 bytes; the entry inflates to 4 MiB.
+        // The header says 100 bytes; the entry inflates to 4 MiB. zip stops
+        // the read at the declared size itself (since zip 9), before the
+        // budget is reached; the error names the entry.
         let data = vec![b' '; 4 << 20];
         let bytes = tf::zip_lying_about_size("word/document.xml", &data, 100);
         let e = extract_within(OfficeFormat::Docx, &bytes, &mut Budget::with_limit(1 << 20))
             .unwrap_err();
-        assert!(matches!(e, OfficeError::TooLarge { .. }), "{e:?}");
-        assert!(e.to_string().contains("MAX_UNCOMPRESSED_BYTES"), "{e}");
+        assert!(matches!(e, OfficeError::Archive(..)), "{e:?}");
+        let words = e.to_string();
+        assert!(words.contains("word/document.xml"), "{words}");
+        assert!(
+            words.contains("larger than its declared uncompressed size"),
+            "{words}"
+        );
     }
 
     #[test]

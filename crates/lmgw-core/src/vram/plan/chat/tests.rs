@@ -217,6 +217,90 @@ fn a_draft_model_keeps_its_own_cache_unless_it_shares() {
     assert_eq!(separate.kv_cache_bytes - shared.kv_cache_bytes, draft_kv);
 }
 
+/// A draft model under draft-mtp runs in an MTP context (llama.cpp b12648,
+/// `common_speculative_init_result`, `llama_model::create_memory`): of
+/// Qwen3.8-Flash-Next's MTP file (49 layers, one of them MTP) it holds the
+/// MTP layer's f16 cache and its indexer's keys alone, no trunk cache and no
+/// recurrent state, and its input embeddings stay in host memory. Measured
+/// on 2026-11-24 with `-lv 4` (UD-Q4_K_XL and the Q8_0 MTP file, 98,304
+/// cells unified over four slots, ubatch 512, draft window 5): the main
+/// context's cache 1,224 MiB and its recurrent states 2,701.69 MiB (8.44
+/// MiB of them positions lmgw does not charge); the draft context's cache
+/// 192 MiB, no recurrent state and a 423.32 MiB compute buffer; the MTP
+/// file 3,291.18 MiB on the card and 644.14 MiB in host memory. Read as a
+/// whole model, the same file was charged 3.2 GiB more than the process
+/// held. The indexer's keys, 306 MiB for the main context and 48 MiB for
+/// the draft one: a pooled key beside each raw one ([`qsa`]).
+#[test]
+fn an_mtp_draft_model_keeps_its_mtp_layers_cache_alone() {
+    use crate::vram::compute::qsa::tests::qwen38_flash_next;
+    let drafter = ModelSummary {
+        block_count: Some(49),
+        nextn_predict_layers: Some(1),
+        host_input_bytes: 675_430_400,
+        ..qwen38_flash_next()
+    };
+    let files = |draft: Option<ModelSummary>| ChatFiles {
+        files: GgufFiles {
+            main_bytes: 10 * MIB,
+            companion_bytes: if draft.is_some() { 4_137_429_120 } else { 0 },
+            summary: Ok(qwen38_flash_next()),
+            missing: Vec::new(),
+        },
+        draft: draft.map(Ok),
+        projector: false,
+    };
+    let p = q8(LlamaParams {
+        ctx_size: Some(98_304),
+        spec_type: Some("draft-mtp".into()),
+        spec_draft_n_max: Some(5),
+        ..Default::default()
+    });
+    // The main context alone, with the same rollback snapshots and outputs:
+    // the weights have no MTP layers of their own.
+    // On the build it was measured on: b12648 takes the fused mask, its
+    // row lists came at b13156 ([`qsa::engine`]).
+    let shape = |p: &LlamaParams| Shape {
+        engine: qsa::Engine::llama_cpp(12_648, qsa::engine::Backend::Cuda),
+        ..Shape::of(p, &[])
+    };
+    let main = footprint(&files(None), "q.gguf", &shape(&p));
+    assert_eq!(mib(main.kv_cache_bytes), 1224.0 + 306.0 + 2693.25);
+    let with = |spec: &str| {
+        let p = LlamaParams {
+            draft_gguf_path: Some("mtp.gguf".into()),
+            spec_type: Some(spec.into()),
+            ..p.clone()
+        };
+        footprint(&files(Some(drafter.clone())), "q.gguf", &shape(&p))
+    };
+    let mtp = with("draft-mtp");
+    assert_eq!(mib(mtp.kv_cache_bytes - main.kv_cache_bytes), 192.0 + 48.0);
+    // The MTP context's buffer on the fused mask, 601.9 MiB for the 423.32
+    // b12648 reserved: not under it. The 178.5 MiB over is the mask path's
+    // stacking (the scores' slot beside the mask), fitted to separate
+    // streams on 442cadf, on a unified cache of four slots ([`qsa`]).
+    let compute = mib(mtp.compute_bytes - main.compute_bytes);
+    assert!((423.32..=602.0).contains(&compute), "{compute}");
+    // The file less its input embeddings: 3,301.6 MiB for the 3,291.18 the
+    // card's model buffer held.
+    assert_eq!(
+        mtp.weights_bytes - main.weights_bytes,
+        4_137_429_120 - 675_430_400
+    );
+    assert_eq!(mtp.note, None, "everything is sized");
+    // The same file as a plain draft model: its trunk's 12 full-attention
+    // layers, their indexer's keys left out, and 36 recurrent states.
+    let whole = with("draft-simple");
+    assert!(
+        whole.kv_cache_bytes - mtp.kv_cache_bytes > 11 * 192 * MIB,
+        "{} against {}",
+        mib(whole.kv_cache_bytes),
+        mib(mtp.kv_cache_bytes)
+    );
+    assert_eq!(whole.weights_bytes, mtp.weights_bytes);
+}
+
 /// A header that states its head sizes but not its widths still has its
 /// KV cache sized; the compute buffer it cannot size is named.
 #[test]

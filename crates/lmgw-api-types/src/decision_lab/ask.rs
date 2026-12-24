@@ -48,10 +48,10 @@ impl DecisionAsk {
     /// perturbation with an override.
     pub fn plan(&self) -> Result<Vec<LabCell>, String> {
         if self.models.is_empty() {
-            return Err("models: pick a model to ask".into());
+            return Err("A model to ask is needed".into());
         }
         if let Some(i) = self.models.iter().position(|m| m.trim().is_empty()) {
-            return Err(format!("models: model {} has no name", i + 1));
+            return Err(format!("Model {} has no name", i + 1));
         }
         let perturb = self.perturbations();
         if self.override_text.is_some() && !perturb.is_empty() {

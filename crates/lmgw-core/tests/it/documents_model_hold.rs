@@ -212,7 +212,7 @@ async fn under_the_hold_the_fallback_answers_and_the_answer_says_which_model() {
     assert_eq!(text, prompts::IMAGE_PROMPT);
     assert!(!bodies[0].to_string().contains("omitted"), "{}", bodies[0]);
 
-    // What Settings › Documents says beside the choice, before it happens:
+    // What Settings › Document conversion says beside the choice, before it happens:
     // the model is local, its fallback is outside, at a named service.
     let caps = lmgw_core::extract::convert::doc_tools(&g.state)
         .await
@@ -278,7 +278,7 @@ async fn a_fallback_that_cannot_see_is_sent_nothing_and_pages_keep_tier_0() {
         .contains("'blind-chat'"));
     assert!(g.cloud_bodies().await.is_empty());
 
-    // Settings › Documents says it before it happens.
+    // Settings › Document conversion says it before it happens.
     let caps = lmgw_core::extract::convert::doc_tools(&g.state)
         .await
         .unwrap();

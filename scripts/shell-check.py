@@ -131,7 +131,7 @@ from shell_check_voice import dictation_checks, popover_checks, realtime_checks 
 def preview_sandbox():
     """The chat's HTML preview frame's sandbox attribute, read from the page source."""
     src = (REPO / "crates/lmgw-chat-ui/src/chat_preview.rs").read_text()
-    m = re.search(r'class="preview-frame"\s*sandbox="([^"]*)"', src)
+    m = re.search(r'class="preview-frame(?: [^"]*)?"\s*sandbox="([^"]*)"', src)
     if not m:
         raise RuntimeError("the preview frame's sandbox attribute was not found in lmgw-chat-ui chat_preview.rs")
     return m.group(1)
@@ -540,7 +540,8 @@ def quit_check(shell, shell_log, port, res):
         code = "still running"
     took = round(time.monotonic() - t0, 2)
     text = shell_log.read_text(errors="replace")
-    steps = ["SIGTERM: quitting", "the server stops", "quit: the gateway has stopped"]
+    # The server's own line names the listener ("the plain listener stops: …", server/stop.rs).
+    steps = ["SIGTERM: quitting", "the plain listener stops", "quit: the gateway has stopped"]
     at = [text.find(s) for s in steps]
     in_order = all(i >= 0 for i in at) and at == sorted(at)
     res.check("SIGTERM quits the shell as Quit does: the server stops first and is waited for, "
@@ -591,6 +592,8 @@ READ_ONLY = {("ps",), ("inspect",), ("images",), ("version",), ("info",), ("logs
              ("image", "ls"), ("image", "list"), ("image", "inspect"), ("image", "exists"),
              ("system", "info"), ("system", "df")}
 LISTINGS = {("ps",), ("container", "ps"), ("container", "ls"), ("container", "list")}
+# The flags a call without a verb may carry: it reads podman itself, no container or image.
+NO_VERB = {"--version", "-v", "--help", "-h"}
 # Flags whose value is the next word, among those lmgw's podman calls use.
 VALUE_FLAGS = {"-t", "--time", "--timeout", "-s", "--signal", "--format", "--filter", "--label",
                "-l", "--name", "--condition"}
@@ -599,7 +602,8 @@ VALUE_FLAGS = {"-t", "--time", "--timeout", "-s", "--signal", "--format", "--fil
 def podman_call_flag(argv, prefix):
     """Why a recorded podman call is not scoped to this run's prefix, or None.
 
-    A listing must filter on the run's lmgw.instance label; another read-only
+    A call without a verb may only ask what podman is (--version, --help); a
+    listing must filter on the run's lmgw.instance label; another read-only
     verb may name only the run's containers (or nothing, as version/info do);
     every other verb — rm, rmi, image rm, volume rm, system prune, run, … —
     must name the run's prefix in every operand (run/create: its --name)."""
@@ -608,6 +612,9 @@ def podman_call_flag(argv, prefix):
         return "names another instance's label"
     words = [a for i, a in enumerate(argv)
              if not a.startswith("-") and not (i and argv[i - 1] in VALUE_FLAGS)]
+    if not words:
+        # No verb: what the installed podman is (--version, --help), asked of nothing.
+        return None if set(argv) <= NO_VERB else "a call without a verb"
     verb = tuple(words[:2]) if tuple(words[:2]) in READ_ONLY else tuple(words[:1])
     operands = [a for a in words[len(verb):] if a != own]
     if verb in LISTINGS:

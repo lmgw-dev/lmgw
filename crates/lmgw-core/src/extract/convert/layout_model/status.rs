@@ -1,4 +1,4 @@
-//! What Settings › Documents says of the layout model, and its download.
+//! What Settings › Document conversion says of the layout model, and its download.
 //!
 //! [`rows`] is the page's row: the same [`files::locate`] and the same
 //! [`super::choice`] a conversion reads, so the page and a conversion
@@ -130,7 +130,7 @@ pub fn can_switch_on(models_dir: &str) -> Result<(), String> {
         )),
         Located::Missing(_) => Err(format!(
             "the layout model cannot be switched on: its file is not here yet. Download it \
-             first (Settings → Documents, or doc_model_add id={}; {}, {})",
+             first (Settings → Document conversion, or doc_model_add id={}; {}, {})",
             HERON.id,
             hf::fmt_bytes(HERON.size_bytes),
             HERON.licence
@@ -167,7 +167,7 @@ pub async fn add(state: &SharedState, id: &str) -> Result<DocModelAddResult, Str
             true,
             false,
             format!(
-                "{} is already here ({}); switch it on under Settings → Documents",
+                "{} is already here ({}); switch it on under Settings → Document conversion",
                 model.label,
                 path.display()
             ),
@@ -234,7 +234,7 @@ pub async fn add(state: &SharedState, id: &str) -> Result<DocModelAddResult, Str
         false,
         format!(
             "queued {} ({}, {}) into {dest}; poll hf_downloads with ids [{row_id}] until it \
-             says 'done', then switch it on under Settings → Documents (settings_set \
+             says 'done', then switch it on under Settings → Document conversion (settings_set \
              documents_onnx_layout=true). The download loads nothing.",
             model.label,
             hf::fmt_bytes(model.size_bytes),

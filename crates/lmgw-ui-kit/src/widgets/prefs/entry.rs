@@ -7,10 +7,41 @@
 //! typed and not (yet) valid stays as typed, and the caller's `error` says
 //! why under the title. Rules: kit.css, "preference rows".
 
+use leptos::context::Provider;
 use leptos::prelude::*;
 
-use super::super::icon::{Ico, Icon};
-use super::{is_on, RowText, Spin};
+use super::super::field_fix;
+use super::super::required::{self, Required};
+use super::spin_input::{number_field, NumberParts};
+use super::{is_on, row_field, RowText, Spin};
+
+/// A text row's `required` part: registered while `required`, with its
+/// emptiness following `value`; `None` otherwise.
+fn required_of(required: bool, value: RwSignal<String>) -> Option<Required> {
+    if !required {
+        return None;
+    }
+    let r = required::register(value.with_untracked(|v| v.trim().is_empty()));
+    Effect::new(move |_| {
+        let empty = value.with(|v| v.trim().is_empty());
+        if r.empty.get_untracked() != empty {
+            r.empty.set(empty);
+        }
+    });
+    Some(r)
+}
+
+/// The caller's error, else "Needed" for a required row that is empty.
+fn row_error(
+    error: Option<Signal<Option<String>>>,
+    req: Option<Required>,
+) -> Signal<Option<String>> {
+    Signal::derive(move || {
+        error
+            .and_then(|e| e.get())
+            .or_else(|| req.and_then(Required::message))
+    })
+}
 
 /// A title and a one-line text field at the row's end (or, `wide`, under
 /// the title across the row: a path, a command). `children` sit after the
@@ -40,10 +71,23 @@ pub fn EntryRow(
     /// enough ("Device name" under "Name").
     #[prop(optional, into)]
     aria_label: Option<TextProp>,
+    /// Empty is not a value: once left (or when a Save is tried) the row
+    /// says "Needed", and its pane's save pill counts it as a field to fix.
+    #[prop(optional)]
+    required: bool,
+    /// The request field it edits, as `data-field`: a refused save about it
+    /// points here ([`super::SaveToast`]'s `error_field`).
+    #[prop(optional)]
+    field: Option<&'static str>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
-    let bad = move || error.is_some_and(|e| e.with(Option::is_some));
+    let req = required_of(required, value);
+    let fix = field_fix::register(field);
+    let error = row_error(field_fix::with_fix(error, fix), req);
+    let bad = move || error.with(Option::is_some);
     let label = aria_label.unwrap_or_else(|| title.clone());
+    let ctx = row_field(&title, Some(error));
+    let (id, described) = (ctx.id.clone(), ctx.described_by());
     view! {
         <div
             class="prow entry"
@@ -51,22 +95,40 @@ pub fn EntryRow(
             class:dirty=move || is_on(dirty)
             class:invalid=bad
             class:off=move || disabled.get()
+            data-req=req.map(|r| r.key.to_string())
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |_| fix.map_or((), field_fix::Fix::clear)
         >
-            <RowText title=title sub=sub err=error.unwrap_or_else(|| Signal::stored(None)) wire=wire/>
-            <div class="prow-end">
-                <input
-                    class="prow-entry"
-                    class:mono=mono
-                    spellcheck="false"
-                    aria-label=move || label.get().to_string()
-                    aria-invalid=move || bad().then_some("true")
-                    placeholder=move || placeholder.as_ref().map(|p| p.get().to_string())
-                    disabled=move || disabled.get()
-                    prop:value=move || value.get()
-                    on:input=move |ev| value.set(event_target_value(&ev))
-                />
-                {children.map(|c| c())}
-            </div>
+            <Provider value=ctx>
+                <RowText title=title sub=sub err=error wire=wire/>
+                <div class="prow-end">
+                    <input
+                        class="prow-entry"
+                        class:mono=mono
+                        id=id
+                        spellcheck="false"
+                        aria-label=move || label.get().to_string()
+                        aria-describedby=described
+                        aria-invalid=move || bad().then_some("true")
+                        aria-required=required.then_some("true")
+                        placeholder=move || placeholder.as_ref().map(|p| p.get().to_string())
+                        disabled=move || disabled.get()
+                        prop:value=move || value.get()
+                        on:input=move |ev| value.set(event_target_value(&ev))
+                        on:keydown=move |ev| {
+                            // Enter saves the pane's form; the value is in already.
+                            super::super::enter_saves::on_key(&ev, |_| {});
+                        }
+                        on:blur=move |_| {
+                            if let Some(r) = req {
+                                r.left();
+                            }
+                        }
+                    />
+                    {children.map(|c| c())}
+                </div>
+            </Provider>
         </div>
     }
 }
@@ -97,33 +159,69 @@ pub fn TextRow(
     /// The box's height in lines; unset, the box has its stylesheet's height.
     #[prop(optional, into)]
     rows: Option<Signal<u32>>,
+    /// Empty is not a value: "Needed" once left, as [`EntryRow`]'s.
+    #[prop(optional)]
+    required: bool,
+    /// The request field it edits, as `data-field` ([`EntryRow`]'s).
+    #[prop(optional)]
+    field: Option<&'static str>,
 ) -> impl IntoView {
-    let bad = move || error.is_some_and(|e| e.with(Option::is_some));
+    let req = required_of(required, value);
+    let fix = field_fix::register(field);
+    let error = row_error(field_fix::with_fix(error, fix), req);
+    let bad = move || error.with(Option::is_some);
     let label = title.clone();
+    let ctx = row_field(&title, Some(error));
+    let (id, described) = (ctx.id.clone(), ctx.described_by());
     view! {
-        <div class="prow entry stack" class:dirty=move || is_on(dirty) class:invalid=bad>
-            <RowText title=title sub=sub err=error.unwrap_or_else(|| Signal::stored(None)) wire=wire/>
-            {extra.map(|x| view! { <div class="prow-extra">{x.run()}</div> })}
-            <textarea
-                class="prow-area"
-                class:mono=mono
-                spellcheck="false"
-                rows=move || rows.map(|r| r.get().to_string())
-                aria-label=move || label.get().to_string()
-                placeholder=move || placeholder.as_ref().map(|p| p.get().to_string())
-                prop:value=move || value.get()
-                on:input=move |ev| value.set(event_target_value(&ev))
-            ></textarea>
-            {after.map(|x| view! { <div class="prow-extra prow-after">{x.run()}</div> })}
+        <div
+            class="prow entry stack"
+            class:dirty=move || is_on(dirty)
+            class:invalid=bad
+            data-req=req.map(|r| r.key.to_string())
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |_| fix.map_or((), field_fix::Fix::clear)
+        >
+            <Provider value=ctx>
+                <RowText title=title sub=sub err=error wire=wire/>
+                {extra.map(|x| view! { <div class="prow-extra">{x.run()}</div> })}
+                <textarea
+                    class="prow-area"
+                    class:mono=mono
+                    id=id
+                    spellcheck="false"
+                    rows=move || rows.map(|r| r.get().to_string())
+                    aria-label=move || label.get().to_string()
+                    aria-describedby=described
+                    aria-invalid=move || bad().then_some("true")
+                    aria-required=required.then_some("true")
+                    placeholder=move || placeholder.as_ref().map(|p| p.get().to_string())
+                    prop:value=move || value.get()
+                    on:input=move |ev| value.set(event_target_value(&ev))
+                    on:blur=move |_| {
+                        if let Some(r) = req {
+                            r.left();
+                        }
+                    }
+                ></textarea>
+                {after.map(|x| view! { <div class="prow-extra prow-after">{x.run()}</div> })}
+            </Provider>
         </div>
     }
 }
 
 /// What a [`NumberRow`] shows for `text`: a whole number grouped the
-/// spin's way, anything else as it is (a decimal as stored, typed text that
-/// is not a number yet).
+/// spin's way, an amount of money with its decimals ("7.00", as the app
+/// writes money), anything else as it is (a decimal as stored, typed text
+/// that is not a number yet).
 pub fn number_shown(spin: &Spin, text: &str) -> String {
     let t = text.trim();
+    if spin.money && !t.is_empty() {
+        if let Ok(v) = spin.read(t) {
+            return spin.show(v);
+        }
+    }
     match t.parse::<i64>() {
         Ok(n) if spin.digits == 0 => spin.show_whole(n),
         _ => t.to_string(),
@@ -174,11 +272,17 @@ pub fn number_typed(spin: &Spin, text: &str) -> String {
     }
 }
 
-/// What a [`NumberRow`]'s − (`up` false) or + makes of `text`: blank counts
-/// as 0, a whole number steps exactly (an `i64`, never through an `f64`),
-/// and text that is not a number, or a step past the `i64` range, does
-/// nothing (`None`).
+/// What a [`NumberRow`]'s − (`up` false) or + makes of `text`: one step
+/// of [`number_stepped_by`].
 pub fn number_stepped(spin: &Spin, text: &str, up: bool) -> Option<String> {
+    number_stepped_by(spin, text, if up { 1 } else { -1 })
+}
+
+/// What `steps` steps (negative is down) make of a [`NumberRow`]'s `text`:
+/// blank counts as 0, a whole number steps exactly (an `i64`, never through
+/// an `f64`), the result stops at the spin's bounds, and text that is not a
+/// number, or a step past the `i64` range, does nothing (`None`).
+pub fn number_stepped_by(spin: &Spin, text: &str, steps: i64) -> Option<String> {
     let t = text.trim();
     if spin.digits == 0 {
         let base = if t.is_empty() {
@@ -187,11 +291,13 @@ pub fn number_stepped(spin: &Spin, text: &str, up: bool) -> Option<String> {
             spin.read_whole(t).ok()?
         };
         let step = (spin.step.round() as i64).max(1);
-        let n = if up {
-            base.checked_add(step)
-        } else {
-            base.checked_sub(step)
-        }?;
+        let mut n = base.checked_add(step.checked_mul(steps)?)?;
+        if let Some(m) = spin.min.map(|m| m.ceil() as i64) {
+            n = n.max(m);
+        }
+        if let Some(m) = spin.max.map(|m| m.floor() as i64) {
+            n = n.min(m);
+        }
         return Some(n.to_string());
     }
     let base = if t.is_empty() {
@@ -199,21 +305,27 @@ pub fn number_stepped(spin: &Spin, text: &str, up: bool) -> Option<String> {
     } else {
         spin.read(t).ok()?
     };
-    let d = if up { spin.step } else { -spin.step };
-    Some(number_text(spin, base + d))
+    Some(number_text(
+        spin,
+        spin.clamp(base + steps as f64 * spin.step),
+    ))
 }
 
-/// A number field that may be left blank (the placeholder says what blank
-/// means: "llama.cpp default"), with − and + when `buttons`. The value is
-/// text: blank, a number, or what was typed and does not read as one, which
-/// stays for the caller's `error`. No bounds: the caller validates, and
-/// nothing typed is moved to a bound.
+/// A row with a [`super::NumberField`]: a number that may be left blank (the
+/// placeholder says what blank means: "llama.cpp default"), with − and +
+/// when `buttons`. The value is text: blank, a number, or what was typed and
+/// does not read as one, which stays for the caller's `error`. The spin's
+/// bounds stop the keys and the buttons; the caller checks typed text
+/// against them ([`super::number_error`]). It is a `spinbutton` named by the
+/// title: ↑/↓, PgUp/PgDn, − and + out of the Tab order, what is typed
+/// counted as it is typed and a number shown grouped once left
+/// ([`super::NumberField`]).
 #[component]
 pub fn NumberRow(
     #[prop(into)] title: TextProp,
     #[prop(optional, into)] sub: Option<TextProp>,
     value: RwSignal<String>,
-    /// How it reads and steps; `digits > 0` is a decimal field.
+    /// How it reads, steps and is bounded; `digits > 0` is a decimal field.
     #[prop(optional)]
     spin: Spin,
     #[prop(optional, into)] placeholder: Option<TextProp>,
@@ -226,56 +338,44 @@ pub fn NumberRow(
     /// The request field it sets, after the title.
     #[prop(optional)]
     wire: Option<&'static str>,
+    /// The request field it edits, as `data-field` ([`EntryRow`]'s).
+    #[prop(optional)]
+    field: Option<&'static str>,
 ) -> impl IntoView {
+    let fix = field_fix::register(field);
+    let error = field_fix::with_fix(error, fix);
     let bad = move || error.is_some_and(|e| e.with(Option::is_some));
-    let label = title.clone();
-    let step = move |up: bool| {
-        if let Some(v) = value.with_untracked(|now| number_stepped(&spin, now, up)) {
-            value.set(v);
-        }
-    };
+    let ctx = row_field(&title, error);
+    let err = error.unwrap_or_else(|| Signal::stored(None));
     view! {
-        <div class="prow" class:dirty=move || is_on(dirty) class:invalid=bad>
-            <RowText title=title sub=sub err=error.unwrap_or_else(|| Signal::stored(None)) wire=wire/>
-            <div class="spin" on:click=|ev| ev.stop_propagation()>
-                <input
-                    class="spin-field"
-                    class:invalid=bad
-                    inputmode="decimal"
-                    spellcheck="false"
-                    aria-label=move || label.get().to_string()
-                    aria-invalid=move || bad().then_some("true")
-                    placeholder=move || placeholder.as_ref().map(|p| p.get().to_string())
-                    prop:value=move || number_shown(&spin, &value.get())
-                    on:change=move |ev| {
-                        let typed = number_typed(&spin, &event_target_value(&ev));
-                        if typed == value.get_untracked() {
-                            // The same value typed another way: shown again.
-                            value.update(|_| {});
-                        } else {
-                            value.set(typed);
-                        }
-                    }
-                />
-                {unit.map(|u| view! { <span class="spin-unit">{move || u.get()}</span> })}
-                {buttons
-                    .then(|| {
-                        view! {
-                            <button type="button" class="spin-btn" title="Less" on:click=move |_| step(false)>
-                                <Icon ico=Ico::Minus/>
-                            </button>
-                            <button type="button" class="spin-btn" title="More" on:click=move |_| step(true)>
-                                <Icon ico=Ico::Plus/>
-                            </button>
-                        }
-                    })}
-            </div>
+        <div
+            class="prow"
+            class:dirty=move || is_on(dirty)
+            class:invalid=bad
+            data-field=field
+            data-fix=fix.map(|f| f.key.to_string())
+            on:input=move |_| fix.map_or((), field_fix::Fix::clear)
+        >
+            <Provider value=ctx>
+                <RowText title=title sub=sub err=err wire=wire/>
+                {number_field(NumberParts {
+                    value,
+                    spin,
+                    placeholder,
+                    unit,
+                    buttons,
+                    error: Some(err),
+                    disabled: Signal::derive(|| false),
+                    label: None,
+                })}
+            </Provider>
         </div>
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::number_error;
     use super::*;
 
     const WHOLE: Spin = Spin {
@@ -283,12 +383,14 @@ mod tests {
         min: None,
         max: None,
         digits: 0,
+        money: false,
     };
     const DEC: Spin = Spin {
         step: 0.05,
         min: None,
         max: None,
         digits: 2,
+        money: false,
     };
 
     #[test]
@@ -311,6 +413,12 @@ mod tests {
         assert_eq!(number_shown(&WHOLE, ""), "");
         assert_eq!(number_shown(&WHOLE, "abc"), "abc");
         assert_eq!(number_shown(&DEC, "0.15"), "0.15");
+        let money = Spin { money: true, ..DEC };
+        assert_eq!(number_shown(&money, "7.0"), "7.00");
+        assert_eq!(number_shown(&money, "7"), "7.00");
+        assert_eq!(number_shown(&money, "1234.5"), "1\u{2009}234.50");
+        assert_eq!(number_shown(&money, ""), "");
+        assert_eq!(number_shown(&money, "abc"), "abc");
     }
 
     #[test]
@@ -350,6 +458,57 @@ mod tests {
         assert_eq!(number_stepped(&WHOLE, "auto", true), None);
         assert_eq!(number_stepped(&DEC, "0.15", true).as_deref(), Some("0.2"));
         assert_eq!(number_stepped(&DEC, "", false).as_deref(), Some("-0.05"));
+    }
+
+    #[test]
+    fn a_bounded_number_row_steps_to_its_bounds_and_words_typed_text() {
+        let ctx = Spin {
+            step: 512.0,
+            min: Some(512.0),
+            max: Some(131_072.0),
+            digits: 0,
+            money: false,
+        };
+        let ratio = Spin {
+            step: 0.05,
+            min: Some(0.0),
+            max: Some(1.0),
+            digits: 2,
+            money: false,
+        };
+        // Page keys go ten steps and stop at the bound, from blank as well.
+        assert_eq!(
+            number_stepped_by(&ctx, "16384", 10).as_deref(),
+            Some("21504")
+        );
+        assert_eq!(
+            number_stepped_by(&ctx, "130000", 10).as_deref(),
+            Some("131072")
+        );
+        assert_eq!(number_stepped_by(&ctx, "1024", -10).as_deref(), Some("512"));
+        assert_eq!(number_stepped_by(&ctx, "", 1).as_deref(), Some("512"));
+        assert_eq!(number_stepped_by(&ratio, "0.98", 1).as_deref(), Some("1"));
+        assert_eq!(number_stepped_by(&ratio, "", -10).as_deref(), Some("0"));
+        // A value typed past a bound steps back inside it.
+        assert_eq!(
+            number_stepped_by(&ctx, "999999", 1).as_deref(),
+            Some("131072")
+        );
+        // Typed text is worded, never moved: blank and in range say nothing.
+        assert_eq!(number_error(&ctx, ""), None);
+        assert_eq!(number_error(&ctx, "16384"), None);
+        assert_eq!(number_error(&ctx, "1").as_deref(), Some("at least 512"));
+        assert_eq!(
+            number_error(&ctx, "200000").as_deref(),
+            Some("at most 131\u{2009}072")
+        );
+        assert_eq!(
+            number_error(&ctx, "1e4").as_deref(),
+            Some("\u{201c}1e4\u{201d} is not a number")
+        );
+        assert_eq!(number_error(&ctx, "16 384"), None);
+        assert_eq!(number_error(&ratio, "1.5").as_deref(), Some("at most 1.00"));
+        assert_eq!(number_error(&ratio, "0.25"), None);
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub mod rounds;
 pub mod save;
 /// The fixed sentence per language, and the owner's own.
 pub mod sentences;
+/// Who spoke a round's candidates.
+mod speaker;
 /// WAV reading: the duration, and trimming silence.
 pub mod wav;
 

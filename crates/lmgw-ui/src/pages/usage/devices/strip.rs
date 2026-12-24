@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::logic::{self, Tone};
 use super::*;
+use crate::fmt::count_of;
 use crate::widgets::{copy_secret, use_toasts, Modal, ModalFooter};
 
 /// What the strip reads from the keys list.
@@ -64,10 +65,10 @@ pub(in crate::pages::usage) fn LinkStrip(
             rotate_open.set(false);
             match res {
                 Ok(v) => {
-                    toasts.ok(v.message);
+                    toasts.ok_for("Rotating the CA", v.message);
                     refresh.update(|n| *n = n.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Rotating the CA", e),
             }
         });
     };
@@ -173,7 +174,7 @@ pub(in crate::pages::usage) fn LinkStrip(
             view! {
                 <span
                     class="chip warn"
-                    title="Paired with a link from before TLS: its old key opens nothing. New token… on its row pairs it again."
+                    title="Paired with a link from before TLS: its old key opens nothing. New key… on its row pairs it again."
                 >
                     {format!("{n} device{} need{} a new pairing", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })}
                 </span>
@@ -196,7 +197,10 @@ pub(in crate::pages::usage) fn LinkStrip(
                         p.counted_since,
                     )
                 >
-                    {format!("{} failed pairing(s) in the last hour{from}", p.failures_last_hour)}
+                    {format!(
+                        "{} in the last hour{from}",
+                        count_of(p.failures_last_hour as usize, "failed pairings")
+                    )}
                 </span>
             }
         })
@@ -206,7 +210,7 @@ pub(in crate::pages::usage) fn LinkStrip(
         (n > 0).then(|| {
             view! {
                 <span class="dim" title="Pairing codes alive: while any is, a device may open a connection without a certificate, for enrolment alone.">
-                    {format!("{n} pairing code(s) alive")}
+                    {format!("{} alive", count_of(n as usize, "pairing codes"))}
                 </span>
             }
         })
@@ -214,19 +218,19 @@ pub(in crate::pages::usage) fn LinkStrip(
 
     view! {
         <div class="dev-strip">{listener} {authority} {v1} {failures} {alive}</div>
-        <Modal open=rotate_open title="Rotate the device CA">
+        <Modal open=rotate_open title="Rotate device CA">
             {move || {
                 let names = paired.get().names;
                 let who = if names.is_empty() {
                     "No device holds a key yet.".to_string()
                 } else {
-                    format!("Every paired device ({}) stops connecting at once and must be paired again with a new token.", names.join(", "))
+                    format!("Every paired device ({}) stops connecting at once and must be paired again with a new link.", names.join(", "))
                 };
                 view! {
                     <p><b>"Replace lmgw's device CA?"</b></p>
                     <p class="notice warn">{who}</p>
                     <p class="dim">
-                        "Rotate only if lmgw's data directory, or its wallet, may have been copied. The old key is not kept; every pairing code alive ends, and what each device holds open closes. Server certificates are issued anew. Each device's policy and history stay; New token… on its row pairs it again."
+                        "Rotate only if lmgw's data directory, or its wallet, may have been copied. The old key is not kept; every pairing code alive ends, and what each device holds open closes. Server certificates are issued anew. Each device's policy and history stay; New key… on its row pairs it again."
                     </p>
                 }
             }}
@@ -235,7 +239,7 @@ pub(in crate::pages::usage) fn LinkStrip(
                     "Cancel"
                 </button>
                 <button class="btn danger" disabled=move || busy.get() on:click=rotate>
-                    "Rotate the CA"
+                    "Rotate CA"
                 </button>
             </ModalFooter>
         </Modal>

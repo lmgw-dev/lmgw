@@ -133,7 +133,7 @@ pub async fn agent_run(
 ) -> Result<WithNextStep<AgentRunStarted>, String> {
     if !matches!(phase, "list" | "classify") {
         return Err(format!(
-            "lmgw__agent_run starts 'list' or 'classify' only; '{phase}' writes or depends on a \
+            "The tool lmgw__agent_run starts 'list' or 'classify' only; '{phase}' writes or depends on a \
              review, and applying an agent's work is a human action on the dashboard"
         ));
     }

@@ -17,16 +17,17 @@ pub fn grouped(n: u64) -> String {
     out
 }
 
-/// Seconds → a short human age ("12s", "4m", "3h 12m", "2d 1h"). Shared by
+/// Seconds → a short human age ("12 s", "4 min", "3 h 12 min", "2 d 1 h"),
+/// a space before every unit as everywhere else ("3.4 s"). Shared by
 /// the gateway uptime and the per-model runtime table's started/last-used
 /// columns (per-model-containers §8) — ages are as of the last fetch/frame,
 /// not ticking live, same convention the gateway uptime already used.
 pub fn age(secs: u64) -> String {
     match secs {
-        s if s < 120 => format!("{s}s"),
-        s if s < 7200 => format!("{}m", s / 60),
-        s if s < 172_800 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
-        s => format!("{}d {}h", s / 86_400, (s % 86_400) / 3600),
+        s if s < 120 => format!("{s} s"),
+        s if s < 7200 => format!("{} min", s / 60),
+        s if s < 172_800 => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+        s => format!("{} d {} h", s / 86_400, (s % 86_400) / 3600),
     }
 }
 
@@ -145,8 +146,8 @@ pub fn per_mtok(per_token: &str) -> Option<f64> {
     Some((v * 1e6 * 1e9).round() / 1e9)
 }
 
-/// How long ago `unix_s` was, as of `now_s`: "just now", "40s ago", "4m ago",
-/// "3h ago", "2d ago"; a future time reads "in 5m".
+/// How long ago `unix_s` was, as of `now_s`: "just now", "40 s ago",
+/// "4 min ago", "3 h ago", "2 d ago"; a future time reads "in 5 min".
 pub fn rel_time_at(unix_s: f64, now_s: f64) -> String {
     let d = now_s - unix_s;
     let (secs, future) = (d.abs().round() as u64, d < 0.0);
@@ -154,10 +155,10 @@ pub fn rel_time_at(unix_s: f64, now_s: f64) -> String {
         return "just now".to_string();
     }
     let span = match secs {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m", s / 60),
-        s if s < 172_800 => format!("{}h", s / 3600),
-        s => format!("{}d", s / 86_400),
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s if s < 172_800 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
     };
     if future {
         format!("in {span}")
@@ -172,19 +173,157 @@ pub fn rel_time(unix_s: f64) -> String {
     rel_time_at(unix_s, js_sys::Date::now() / 1000.0)
 }
 
-/// `unix_s` as the reader's local date and time, "2026-09-24 14:03:07".
-#[allow(dead_code)]
+const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MON: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// A local time in the parts a reader is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Moment {
+    year: i32,
+    /// 0 = January.
+    month: u32,
+    day: u32,
+    /// 0 = Sunday.
+    weekday: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+}
+
+impl Moment {
+    fn of(d: &js_sys::Date) -> Self {
+        Self {
+            year: d.get_full_year() as i32,
+            month: d.get_month(),
+            day: d.get_date(),
+            weekday: d.get_day(),
+            hour: d.get_hours(),
+            minute: d.get_minutes(),
+            second: d.get_seconds(),
+        }
+    }
+
+    fn at(unix_s: f64) -> Self {
+        Self::of(&js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
+            unix_s * 1000.0,
+        )))
+    }
+
+    /// "Wed 25 Nov", with the year when it is not `this_year` ("Mon 29 Sep 2025").
+    fn day_label(self, this_year: i32) -> String {
+        let base = format!(
+            "{} {} {}",
+            DOW[(self.weekday as usize).min(6)],
+            self.day,
+            MON[(self.month as usize).min(11)]
+        );
+        if self.year == this_year {
+            base
+        } else {
+            format!("{base} {}", self.year)
+        }
+    }
+
+    /// "09:24:51".
+    fn clock(self) -> String {
+        format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+
+    /// "09:24".
+    fn clock_hm(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    /// "Wed 25 Nov, 09:24:51", the year added when it is not `this_year`.
+    fn for_people(self, this_year: i32) -> String {
+        format!("{}, {}", self.day_label(this_year), self.clock())
+    }
+
+    /// "2026-11-25 09:24:51".
+    fn iso(self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {}",
+            self.year,
+            self.month + 1,
+            self.day,
+            self.clock()
+        )
+    }
+}
+
+/// A rate (tokens per second) at the precision it is read at: whole and
+/// grouped from 100 ("12 202"), one decimal from 10 ("69.0"), else two with
+/// trailing zeros dropped ("1.66", "2"); "0" for none, "—" for a figure
+/// that is not one.
+pub fn rate(v: f64) -> String {
+    if !v.is_finite() {
+        return "—".into();
+    }
+    if v <= 0.0 {
+        return "0".into();
+    }
+    if v >= 100.0 {
+        grouped(v.round() as u64)
+    } else if v >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// The reader's local year now.
+fn this_year() -> i32 {
+    js_sys::Date::new_0().get_full_year() as i32
+}
+
+/// `unix_s` as a person reads a time, in their local time: "Wed 25 Nov,
+/// 09:24:51", and "Mon 29 Sep 2025, 22:45:56" when it is not this year.
+/// Exports, logs and tooltips take [`iso_datetime`].
 pub fn local_datetime(unix_s: f64) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix_s * 1000.0));
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        d.get_full_year(),
-        d.get_month() + 1,
-        d.get_date(),
-        d.get_hours(),
-        d.get_minutes(),
-        d.get_seconds()
-    )
+    Moment::at(unix_s).for_people(this_year())
+}
+
+/// A stored time (SQLite's "2026-01-02 09:30:00", UTC, or RFC 3339 with a
+/// zone) as a person reads a moment, [`local_datetime`] ("Fri 2 Jan,
+/// 10:30:00", local); what does not read stays as stored.
+pub fn stored_time(stored: &str) -> String {
+    let iso = if stored.contains('T') {
+        stored.to_string()
+    } else {
+        format!("{}Z", stored.replacen(' ', "T", 1))
+    };
+    let ms = js_sys::Date::parse(&iso);
+    if ms.is_nan() {
+        stored.to_string()
+    } else {
+        local_datetime(ms / 1000.0)
+    }
+}
+
+/// `unix_s` in local time for tooltips and exports: "2026-11-25 09:24:51".
+pub fn iso_datetime(unix_s: f64) -> String {
+    Moment::at(unix_s).iso()
+}
+
+/// The local day of `unix_s` as a person reads it, the date part of
+/// [`local_datetime`]: "Sun 7 Jun", and "Mon 29 Sep 2025" when it is not this
+/// year. Two times on the same local day give the same string.
+pub fn local_day(unix_s: f64) -> String {
+    Moment::at(unix_s).day_label(this_year())
+}
+
+/// The local clock time of `unix_s`, the time part of [`local_datetime`]:
+/// "09:24:51".
+pub fn local_clock(unix_s: f64) -> String {
+    Moment::at(unix_s).clock()
+}
+
+/// [`local_clock`] to the minute: "09:24".
+pub fn local_clock_hm(unix_s: f64) -> String {
+    Moment::at(unix_s).clock_hm()
 }
 
 /// A request-log timestamp in the reader's own time.
@@ -192,21 +331,20 @@ pub fn local_datetime(unix_s: f64) -> String {
 /// The log stores `YYYY-MM-DD HH:MM:SS` in UTC (SQLite's `datetime('now')`);
 /// printed raw, a row at 23:30 UTC sits under the wrong day for anyone east
 /// of Greenwich. `time` is the local clock time, `day` a sortable local day
-/// key and `day_label` the separator a list prints ("Thu 24 Sep").
+/// key, `day_label` the separator a list prints ("Thu 24 Sep", with the year
+/// when it is not this one) and `when` the whole time as a person reads it
+/// ("Thu 24 Sep, 14:03:07", as [`local_datetime`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogTime {
     pub time: String,
     pub day: String,
     pub day_label: String,
+    pub when: String,
     /// The stored value, said to be UTC, for a tooltip.
     pub utc: String,
 }
 
 pub fn log_time(ts: &str) -> LogTime {
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let utc = format!("{} UTC", ts.get(0..19).unwrap_or(ts));
     let zoned = ts.ends_with('Z') || ts.get(10..).is_some_and(|t| t.contains('+'));
     let iso = if zoned {
@@ -221,28 +359,17 @@ pub fn log_time(ts: &str) -> LogTime {
             time: ts.get(11..19).unwrap_or(ts).to_string(),
             day: ts.get(0..10).unwrap_or("").to_string(),
             day_label: ts.get(0..10).unwrap_or("").to_string(),
+            when: ts.get(0..19).unwrap_or(ts).to_string(),
             utc,
         };
     }
+    let m = Moment::of(&d);
+    let year = this_year();
     LogTime {
-        time: format!(
-            "{:02}:{:02}:{:02}",
-            d.get_hours(),
-            d.get_minutes(),
-            d.get_seconds()
-        ),
-        day: format!(
-            "{:04}-{:02}-{:02}",
-            d.get_full_year(),
-            d.get_month() + 1,
-            d.get_date()
-        ),
-        day_label: format!(
-            "{} {} {}",
-            DOW[(d.get_day() as usize).min(6)],
-            d.get_date(),
-            MON[(d.get_month() as usize).min(11)]
-        ),
+        time: m.clock(),
+        day: m.iso().get(0..10).unwrap_or("").to_string(),
+        day_label: m.day_label(year),
+        when: m.for_people(year),
         utc,
     }
 }
@@ -255,7 +382,7 @@ pub use rel_time_view::RelTime;
 mod rel_time_view {
     use leptos::prelude::*;
 
-    /// A relative time ("4m ago") with the absolute local time in its
+    /// A relative time ("4 min ago") with the absolute local time in its
     /// tooltip. As of when it was rendered — it does not tick, like
     /// [`super::age`].
     #[component]
@@ -264,7 +391,7 @@ mod rel_time_view {
         ts: f64,
     ) -> impl IntoView {
         view! {
-            <time class="rel-time" title=super::local_datetime(ts)>
+            <time class="rel-time" title=super::iso_datetime(ts)>
                 {super::rel_time(ts)}
             </time>
         }
@@ -273,6 +400,17 @@ mod rel_time_view {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rate_is_read_at_its_precision() {
+        assert_eq!(super::rate(12_202.1), "12\u{202F}202");
+        assert_eq!(super::rate(464.0), "464");
+        assert_eq!(super::rate(69.017), "69.0");
+        assert_eq!(super::rate(1.6635), "1.66");
+        assert_eq!(super::rate(2.0), "2");
+        assert_eq!(super::rate(0.0), "0");
+        assert_eq!(super::rate(f64::NAN), "—");
+    }
+
     use super::*;
 
     #[test]
@@ -329,13 +467,73 @@ mod tests {
         assert_eq!(per_mtok("free"), None);
     }
 
+    fn moment(year: i32, month: u32, day: u32, weekday: u32, hms: (u32, u32, u32)) -> Moment {
+        Moment {
+            year,
+            month,
+            day,
+            weekday,
+            hour: hms.0,
+            minute: hms.1,
+            second: hms.2,
+        }
+    }
+
+    #[test]
+    fn a_time_reads_with_its_weekday_and_the_year_only_when_it_is_another() {
+        let this = moment(2026, 10, 25, 3, (9, 24, 51));
+        assert_eq!(this.for_people(2026), "Wed 25 Nov, 09:24:51");
+        assert_eq!(this.iso(), "2026-11-25 09:24:51");
+        let last = moment(2025, 8, 29, 1, (22, 45, 56));
+        assert_eq!(last.for_people(2026), "Mon 29 Sep 2025, 22:45:56");
+        assert_eq!(last.day_label(2026), "Mon 29 Sep 2025");
+        // Midnight is the start of its day, written out.
+        let midnight = moment(2026, 0, 1, 4, (0, 0, 0));
+        assert_eq!(midnight.for_people(2026), "Thu 1 Jan, 00:00:00");
+        assert_eq!(midnight.iso(), "2026-01-01 00:00:00");
+        // A leap day, in a year that is not this one.
+        let leap = moment(2028, 1, 29, 2, (12, 5, 9));
+        assert_eq!(leap.for_people(2026), "Tue 29 Feb 2028, 12:05:09");
+        assert_eq!(leap.iso(), "2028-02-29 12:05:09");
+    }
+
+    #[test]
+    fn a_day_and_a_clock_are_the_parts_of_a_time() {
+        // Single- and double-digit days, no padding.
+        let june = moment(2026, 5, 7, 0, (9, 4, 5));
+        assert_eq!(june.day_label(2026), "Sun 7 Jun");
+        assert_eq!(june.clock(), "09:04:05");
+        assert_eq!(june.clock_hm(), "09:04");
+        let aug = moment(2026, 7, 28, 5, (21, 50, 0));
+        assert_eq!(aug.day_label(2026), "Fri 28 Aug");
+        assert_eq!(aug.clock_hm(), "21:50");
+        // Across a year boundary: the old year's last second carries its
+        // year once the new one has begun, the new year's first does not.
+        let last = moment(2026, 11, 31, 4, (23, 59, 59));
+        let first = moment(2027, 0, 1, 5, (0, 0, 0));
+        assert_eq!(last.day_label(2027), "Thu 31 Dec 2026");
+        assert_eq!(first.day_label(2027), "Fri 1 Jan");
+        assert_eq!(last.day_label(2026), "Thu 31 Dec");
+        assert_eq!(first.day_label(2026), "Fri 1 Jan 2027");
+        assert_ne!(last.day_label(2027), first.day_label(2027));
+        // Midnight is the start of its day, written out.
+        assert_eq!(first.clock(), "00:00:00");
+        assert_eq!(first.clock_hm(), "00:00");
+        assert_eq!(last.clock_hm(), "23:59");
+        // The parts are what the whole is made of.
+        assert_eq!(
+            aug.for_people(2026),
+            format!("{}, {}", aug.day_label(2026), aug.clock())
+        );
+    }
+
     #[test]
     fn relative_times_read_like_speech() {
         assert_eq!(rel_time_at(1000.0, 1003.0), "just now");
-        assert_eq!(rel_time_at(1000.0, 1040.0), "40s ago");
-        assert_eq!(rel_time_at(1000.0, 1000.0 + 4.0 * 60.0), "4m ago");
-        assert_eq!(rel_time_at(1000.0, 1000.0 + 3.0 * 3600.0), "3h ago");
-        assert_eq!(rel_time_at(1000.0, 1000.0 + 3.0 * 86_400.0), "3d ago");
-        assert_eq!(rel_time_at(1000.0 + 300.0, 1000.0), "in 5m");
+        assert_eq!(rel_time_at(1000.0, 1040.0), "40 s ago");
+        assert_eq!(rel_time_at(1000.0, 1000.0 + 4.0 * 60.0), "4 min ago");
+        assert_eq!(rel_time_at(1000.0, 1000.0 + 3.0 * 3600.0), "3 h ago");
+        assert_eq!(rel_time_at(1000.0, 1000.0 + 3.0 * 86_400.0), "3 d ago");
+        assert_eq!(rel_time_at(1000.0 + 300.0, 1000.0), "in 5 min");
     }
 }

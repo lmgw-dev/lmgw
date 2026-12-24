@@ -277,7 +277,7 @@ async fn a_download_says_how_to_go_on_and_a_refresh_does_not() {
             json!({"action": "download", "family": "pocket_tts"}),
         )
         .await;
-    assert!(failed && said.contains("pass family and package"), "{said}");
+    assert!(failed && said.contains("Pass family and package"), "{said}");
 }
 
 #[tokio::test]

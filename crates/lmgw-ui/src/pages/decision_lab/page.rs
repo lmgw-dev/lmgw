@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use lmgw_api_types::decision_lab::{DecisionLabModel, DecisionLabModels, Variant};
 use lmgw_api_types::lab_store::{LabGroupView, LabKind};
 
-use super::super::lab_frame::{LabFrame, LabView};
+use super::super::lab_frame::{on_reconnect, LabFrame, LabView};
 use super::super::lab_history::{ExportMenu, HistoryList, LabHistory};
 use super::ask::{self, CheckIn};
 use super::batch_list::{self, Runs};
@@ -282,6 +282,11 @@ pub fn DecisionLab() -> impl IntoView {
     lab.reload_models();
     sets::reload(lab);
     batch_list::reload(lab);
+    on_reconnect(move || {
+        lab.reload_models();
+        sets::reload(lab);
+        batch_list::reload(lab);
+    });
     batch_list::follow(lab);
     gauge::auto_count(lab);
     on_cleanup(move || {
@@ -297,6 +302,9 @@ pub fn DecisionLab() -> impl IntoView {
     let usage = Signal::derive(move || lab.history.usage.get());
     let card = Callback::new(move |id: i64| view! { <GroupCard lab=lab id=id/> }.into_any());
 
+    // A form that differs from the one last loaded (a typed state, an
+    // edited question, a picked image): "Sign in again" keeps the page.
+    crate::session::use_unsaved_input(Signal::derive(move || lab.form.dirty()));
     view! {
         <LabFrame
             title="Decision lab"
@@ -327,12 +335,14 @@ pub fn DecisionLab() -> impl IntoView {
             }
             results=move || view! { <HistoryList history=lab.history card=card/> }
             results_n=Signal::derive(move || lab.history.total.get() as usize)
+            results_read=lab.history.read()
             check=check
             run_label=Signal::derive(|| "Ask".to_string())
             running=lab.running
             on_run=Callback::new(move |()| ask::ask(lab))
             on_stop=Callback::new(move |()| ask::stop(lab))
             on_clear=Callback::new(move |()| lab.history.clear())
+            clear=lab.history.clearing
             view=lab.view
             kept=usage
             results_tools=move || view! { <ExportMenu history=lab.history models=filter_models/> }

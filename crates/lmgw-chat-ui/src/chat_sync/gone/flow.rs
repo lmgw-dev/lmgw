@@ -453,7 +453,7 @@ mod tests {
             Opened::of(&Err(lmgw_ui_kit::http::Error::Transport("reset".into()))),
             Opened::Failed {
                 gone: false,
-                error: "connection failed: reset".into()
+                error: "lmgw did not answer (reset)".into()
             },
             "a connection that failed is no delete"
         );

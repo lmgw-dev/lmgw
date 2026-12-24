@@ -7,6 +7,7 @@ use leptos::prelude::*;
 use lmgw_api_types::audio_lab::{LabVoice, LabVoiceKind, LabVoices, LabVoicesSource};
 
 use super::{Lab, VoiceList};
+use crate::widgets::Loading;
 
 /// The picker's options: an empty value (the model's default voice), then
 /// the model's own voices. The default one is marked, never preselected.
@@ -52,7 +53,10 @@ pub(super) fn no_built_in(v: &LabVoices) -> bool {
 #[component]
 pub(super) fn VoiceListNote(lab: Lab) -> impl IntoView {
     move || match lab.voice_list.get() {
-        VoiceList::Loading => view! { <p class="dim mini-note">"Loading voices…"</p> }.into_any(),
+        VoiceList::Loading => view! {
+            <Loading what="the voice list" retry=Callback::new(move |()| lab.load_voices())/>
+        }
+        .into_any(),
         VoiceList::Failed(e) => view! {
             <div class="notice err" style="margin-top:8px">
                 {format!("Voice list: {e}")}

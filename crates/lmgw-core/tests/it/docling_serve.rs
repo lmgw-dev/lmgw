@@ -28,7 +28,9 @@ fn part(name: &str, bytes: Vec<u8>) -> reqwest::multipart::Part {
 
 fn zip_names(bytes: &[u8]) -> Vec<String> {
     let z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
-    z.file_names().map(String::from).collect::<Vec<_>>()
+    z.file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect::<Vec<_>>()
 }
 
 fn zip_text(bytes: &[u8], name: &str) -> String {

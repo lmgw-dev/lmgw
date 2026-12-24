@@ -28,7 +28,7 @@ pub(super) fn PasswordForm(
     let save = move || {
         let (pa, pb) = (a.get_untracked(), b.get_untracked());
         if pa != pb {
-            toasts.err("the two passwords differ".to_string());
+            toasts.err("The two passwords differ".to_string());
             return;
         }
         let mut args = json!({ "id": id, "password": pa });
@@ -42,12 +42,12 @@ pub(super) fn PasswordForm(
         spawn_local(async move {
             match super::op::<AccountDone>("account_password_set", args).await {
                 Ok(d) => {
-                    toasts.ok(d.message);
+                    toasts.ok_for("Setting the password", d.message);
                     a.set(String::new());
                     b.set(String::new());
                     refresh.run(());
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Setting the password", e),
             }
         });
     };

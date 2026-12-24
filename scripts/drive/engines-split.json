@@ -17,7 +17,7 @@
   "label": "the list has the three builds and Local images"
  },
  {
-  "expect": "document.querySelector('.engines-split .mdetail-pane .detail-hero h1').textContent === 'Engines' && [...document.querySelectorAll('.mdetail-pane .pref-head h2')].some(h => h.textContent === 'Start a build')",
+  "expect": "document.querySelector('.engines-split .mdetail-pane .detail-hero h2').textContent === 'Engines' && [...document.querySelectorAll('.mdetail-pane .pref-head h2')].some(h => h.textContent === 'Start a build')",
   "label": "nothing selected: the overview with where to start a build"
  },
  {
@@ -31,7 +31,7 @@
   "click": ".engines-split .mlist .lrow[data-key=\"/backends/builds/1\"]"
  },
  {
-  "until": "document.location.pathname === '/backends/builds/1' && document.querySelector('.mdetail-pane .detail-hero h1').textContent === 'Official master' && document.querySelectorAll('.mdetail-pane table.bk-runs tbody tr').length === 2",
+  "until": "document.location.pathname === '/backends/builds/1' && document.querySelector('.mdetail-pane .detail-hero h2').textContent === 'Official master' && document.querySelectorAll('.mdetail-pane table.bk-runs tbody tr').length === 2",
   "timeout": 10,
   "label": "a click selects the build: its hero and its two runs"
  },
@@ -78,7 +78,7 @@
   "label": "End selects Local images: the four images as rows in boxed groups"
  },
  {
-  "expect": "[...document.querySelectorAll('.mdetail-pane .bk-img-group .pref-head h2')].map(h => h.textContent).join('|') === 'llama.cpp|audio.cpp' && document.querySelector('.mdetail-pane .bk-img-group .bk-img-count').textContent.startsWith('3 images · ')",
+  "expect": "[...document.querySelectorAll('.mdetail-pane .bk-img-group .pref-head h2')].map(h => h.textContent).join('|') === 'llama.cpp|audio.cpp' && document.querySelector('.mdetail-pane .bk-img-group .bk-img-count').textContent.startsWith('3 images \u00b7 ')",
   "label": "a group per engine, its heading with how many and their size"
  },
  {
@@ -90,7 +90,7 @@
   "label": "the used-by chips sit on the entry's sub-line, under the facts, with the run's state"
  },
  {
-  "expect": "(() => { const rows = [...document.querySelectorAll('.mdetail-pane .prow.bk-img-row')]; const upd = rows.find(r => r.querySelector('.bk-img-name').textContent.includes('audio.cpp:v1-demo')); const hand = rows.find(r => r.querySelector('.bk-img-name').textContent.includes('ik-main-demo-build')); return upd && upd.querySelector('.bk-img-state .chip.warn').textContent.includes('update') && upd.querySelector('.prow-end').textContent.includes('Pull update') && upd.querySelector('.bk-img-sub').textContent.includes('pulled from a registry') && hand && hand.querySelector('.bk-img-state .dim').textContent === 'unused' && hand.querySelector('.bk-img-sub').textContent.includes('external') && rows.every(r => r.querySelector('.prow-end .row-acts .btn') && r.querySelector('.prow-end .row-acts .row-menu, .prow-end .row-acts button[aria-haspopup]')); })()",
+  "expect": "(() => { const rows = [...document.querySelectorAll('.mdetail-pane .prow.bk-img-row')]; const upd = rows.find(r => r.querySelector('.bk-img-name').textContent.includes('audio.cpp:v1-demo')); const hand = rows.find(r => r.querySelector('.bk-img-name').textContent.includes('ik-main-demo-build')); return upd && upd.querySelector('.bk-img-state .chip.warn').textContent.includes('Update') && upd.querySelector('.prow-end').textContent.includes('Pull update') && upd.querySelector('.bk-img-sub').textContent.includes('pulled from a registry') && hand && hand.querySelector('.bk-img-state .dim').textContent === 'Unused' && hand.querySelector('.bk-img-sub').textContent.includes('external') && rows.every(r => r.querySelector('.prow-end .row-acts .btn') && r.querySelector('.prow-end .row-acts .row-menu, .prow-end .row-acts button[aria-haspopup]')); })()",
   "label": "the registry image has its update chip and Pull update; an unused one says so quietly; every row has Delete and its menu"
  },
  {
@@ -112,7 +112,7 @@
   "nav": "/backends/builds/3"
  },
  {
-  "until": "document.querySelector('.mdetail-pane .detail-hero h1') && document.querySelector('.mdetail-pane .detail-hero h1').textContent === 'sd-demo' && document.querySelector('.engines-split .mlist .lrow[data-key=\"/backends/builds/3\"]').classList.contains('sel')",
+  "until": "document.querySelector('.mdetail-pane .detail-hero h2') && document.querySelector('.mdetail-pane .detail-hero h2').textContent === 'sd-demo' && document.querySelector('.engines-split .mlist .lrow[data-key=\"/backends/builds/3\"]').classList.contains('sel')",
   "timeout": 20,
   "label": "a deep link selects its row; an unnamed build is called by its slug"
  },
@@ -124,7 +124,7 @@
   "nav": "/backends/builds/999"
  },
  {
-  "until": "document.querySelector('.mdetail-empty') && document.querySelector('.mdetail-empty').textContent.includes('not on this gateway')",
+  "until": "document.querySelector('.mdetail-pane .status-page') && document.querySelector('.mdetail-pane .status-page').textContent.includes('not on this gateway')",
   "timeout": 20,
   "label": "a link to a build that is not there says so"
  },
@@ -250,6 +250,13 @@
   "label": "the failed and updatable files need attention; Stop is an icon"
  },
  {
+  "js": "(() => { const bad = []; for (const n of document.querySelectorAll('.dl-name')) { const row = n.closest('.prow'); const end = row.querySelector('.prow-end'); const r = n.getBoundingClientRect(); if (row.scrollWidth > row.clientWidth + 1 || (end && r.right > end.getBoundingClientRect().left + 1)) bad.push(n.textContent.slice(0, 24) + ' right ' + Math.round(r.right) + ', its row end starts at ' + Math.round(end && end.getBoundingClientRect().left)); } return bad.length ? bad.join('; ') : 'no name past its row end'; })()"
+ },
+ {
+  "expect": "(() => { if (![...document.querySelectorAll('.dl-name')].some((n) => /9f86d081/.test(n.textContent))) return false; const bad = []; for (const n of document.querySelectorAll('.dl-name')) { const row = n.closest('.prow'); const end = row.querySelector('.prow-end'); const r = n.getBoundingClientRect(); if (row.scrollWidth > row.clientWidth + 1 || (end && r.right > end.getBoundingClientRect().left + 1)) bad.push(n.textContent.slice(0, 24) + ' right ' + Math.round(r.right) + ', its row end starts at ' + Math.round(end && end.getBoundingClientRect().left)); } return bad.length === 0; })()",
+  "label": "every file name stays left of its row's status, size and buttons, the blob name with no separator too"
+ },
+ {
   "shot": "downloads-light"
  },
  {
@@ -286,5 +293,25 @@
  },
  {
   "js": "localStorage.removeItem('lmgw.ui.engines.list.width'); 'done'"
+ },
+ {
+  "size": "800x600"
+ },
+ {
+  "nav": "/downloads"
+ },
+ {
+  "until": "document.querySelectorAll('.dl-group').length >= 4",
+  "timeout": 20
+ },
+ {
+  "js": "(() => { const bad = []; for (const n of document.querySelectorAll('.dl-name')) { const row = n.closest('.prow'); const end = row.querySelector('.prow-end'); const r = n.getBoundingClientRect(); if (row.scrollWidth > row.clientWidth + 1 || (end && r.right > end.getBoundingClientRect().left + 1)) bad.push(n.textContent.slice(0, 24) + ' right ' + Math.round(r.right) + ', its row end starts at ' + Math.round(end && end.getBoundingClientRect().left)); } return bad.length ? bad.join('; ') : 'no name past its row end'; })()"
+ },
+ {
+  "expect": "(() => { if (![...document.querySelectorAll('.dl-name')].some((n) => /9f86d081/.test(n.textContent))) return false; const bad = []; for (const n of document.querySelectorAll('.dl-name')) { const row = n.closest('.prow'); const end = row.querySelector('.prow-end'); const r = n.getBoundingClientRect(); if (row.scrollWidth > row.clientWidth + 1 || (end && r.right > end.getBoundingClientRect().left + 1)) bad.push(n.textContent.slice(0, 24) + ' right ' + Math.round(r.right) + ', its row end starts at ' + Math.round(end && end.getBoundingClientRect().left)); } return bad.length === 0; })()",
+  "label": "at 800x600 too: every file name stays left of its row's status, size and buttons, the blob name with no separator too"
+ },
+ {
+  "shot": "downloads-narrow"
  }
 ]

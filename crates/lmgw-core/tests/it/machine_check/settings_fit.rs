@@ -175,31 +175,34 @@ async fn an_amd_card_with_nvidia_settings_is_offered_the_switch() {
     assert_eq!(
         fields(changes),
         [
-            "Settings → Runtimes → Chat → Image",
-            "Settings → Runtimes → Chat → Extra podman run args",
-            "Settings → Runtimes → Aux → Image",
-            "Settings → Runtimes → Aux → Extra podman run args",
-            "Settings → Runtimes → Audio → Image",
-            "Settings → Runtimes → Audio → Extra podman run args",
-            "Settings → Runtimes → Audio → Backend",
-            "Settings → Runtimes → Image → Image",
-            "Settings → Runtimes → Image → Extra podman run args",
+            "Settings → Model containers → Chat → Image",
+            "Settings → Model containers → Chat → Extra podman run args",
+            "Settings → Model containers → Embeddings, rerank and decisions → Image",
+            "Settings → Model containers → Embeddings, rerank and decisions → Extra podman run args",
+            "Settings → Model containers → Audio → Image",
+            "Settings → Model containers → Audio → Extra podman run args",
+            "Settings → Model containers → Audio → Backend",
+            "Settings → Model containers → Image → Image",
+            "Settings → Model containers → Image → Extra podman run args",
         ]
     );
     let by = |field: &str| changes.iter().find(|c| c.field == field).unwrap();
-    let image = by("Settings → Runtimes → Chat → Image");
+    let image = by("Settings → Model containers → Chat → Image");
     assert_eq!((&image.from, &image.to), (&t(CUDA), &t(VULKAN)));
-    let args = by("Settings → Runtimes → Chat → Extra podman run args");
+    let args = by("Settings → Model containers → Chat → Extra podman run args");
     assert_eq!((&args.from, &args.to), (&a(&NVIDIA_ARGS), &a(&AMD_ARGS)));
-    let backend = by("Settings → Runtimes → Audio → Backend");
+    let backend = by("Settings → Model containers → Audio → Backend");
     assert_eq!((&backend.from, &backend.to), (&t("cuda"), &t("vulkan")));
-    assert_eq!(by("Settings → Runtimes → Image → Image").to, t(SD_VULKAN));
+    assert_eq!(
+        by("Settings → Model containers → Image → Image").to,
+        t(SD_VULKAN)
+    );
     // The detail says the same, by the same labels, and no longer sends the
     // person to a document.
     assert!(
         fit.detail
             .iter()
-            .any(|l| l == &format!("Settings → Runtimes → Chat → Image: {CUDA} → {VULKAN}")),
+            .any(|l| l == &format!("Settings → Model containers → Chat → Image: {CUDA} → {VULKAN}")),
         "{:?}",
         fit.detail
     );
@@ -508,8 +511,8 @@ async fn an_nvidia_card_with_amd_settings_is_offered_the_way_back() {
     assert_eq!(
         fields(&changes),
         [
-            "Settings → Runtimes → Chat → Image",
-            "Settings → Runtimes → Chat → Extra podman run args"
+            "Settings → Model containers → Chat → Image",
+            "Settings → Model containers → Chat → Extra podman run args"
         ]
     );
 
@@ -592,7 +595,7 @@ async fn a_class_on_the_processor_is_left_as_it_is() {
     assert_eq!(left.len(), 1, "{left:#?}");
     assert_eq!(
         left[0].field,
-        "Settings → Runtimes → Audio → Extra podman run args"
+        "Settings → Model containers → Audio → Extra podman run args"
     );
     assert!(
         left[0].why.contains("run on the processor"),

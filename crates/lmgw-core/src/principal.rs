@@ -253,7 +253,7 @@ impl Principal {
                 agent_id,
                 ..
             } => format!(
-                "an agent token (agent '{}')",
+                "an agent key (agent '{}')",
                 agent_id.as_deref().unwrap_or("?")
             ),
             Self::Key {
@@ -288,15 +288,40 @@ pub struct Refusal {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// The request body's key the refusal is about ([`dto::ApiError::field`]).
+    pub field: Option<String>,
 }
 
 impl Refusal {
+    /// `400 invalid_input` about one input key: `field` is the request body's
+    /// key as the request wrote it, `message` a whole sentence that also
+    /// reads well without it.
+    pub fn invalid(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_input",
+            message: message.into(),
+            field: Some(field.into()),
+        }
+    }
+
+    /// `400 name_taken`: the name in `field` is another row's already.
+    pub fn taken(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "name_taken",
+            message: message.into(),
+            field: Some(field.into()),
+        }
+    }
+
     /// `404 not_found` — an id the caller named has no row. Ops answer it as a
     /// `Refusal` (the way the agent and credential ops answer theirs), so the
     /// HTTP layer can tell it from the flat `400 op_failed`.
     pub fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
+            field: None,
             code: "not_found",
             message: message.into(),
         }
@@ -306,6 +331,7 @@ impl Refusal {
     pub fn session_required() -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "session_required",
             message: "open the login link printed in the process log, or use the lmgw window"
                 .into(),
@@ -317,6 +343,7 @@ impl Refusal {
     pub fn agent_disabled(agent_id: &str) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "agent_disabled",
             message: format!(
                 "agent '{agent_id}' is disabled, so its token authenticates nothing — enable it \
@@ -331,9 +358,10 @@ impl Refusal {
     pub fn owner_key_disabled(name: &str) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "owner_key_disabled",
             message: format!(
-                "owner key '{}' is disabled — enable it on Usage → Keys",
+                "Owner key '{}' is disabled: enable it on Usage → Keys & budgets",
                 owner_label(name)
             ),
         }
@@ -343,14 +371,17 @@ impl Refusal {
     ///
     /// Same rule as the two above, and for the same reason (§3.3): a matched
     /// disabled row is never a fall-through. Without it a key the owner had
-    /// switched off read as `missing or invalid gateway API key` — the wording
+    /// switched off read as `missing or invalid client key` — the wording
     /// for a typo — and the one person who could fix it was told to check the
     /// string rather than the switch.
     pub fn key_disabled(name: &str) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "key_disabled",
-            message: format!("client key '{name}' is disabled — enable it on Usage → Keys"),
+            message: format!(
+                "Client key '{name}' is disabled: enable it on Usage → Keys & budgets"
+            ),
         }
     }
 
@@ -360,9 +391,11 @@ impl Refusal {
     pub fn device_disabled(name: &str) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "device_disabled",
             message: format!(
-                "device '{}' is disabled — enable it on Usage → Keys",
+                "Device '{}' is disabled: enable it on its page under Devices in Usage → Keys \
+                 & budgets",
                 crate::devices::short_name(name)
             ),
         }
@@ -378,6 +411,7 @@ impl Refusal {
     pub fn device_key_unknown() -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "device_key_unknown",
             message: "this device's key is no longer valid (re-paired or deleted) — pair the \
                       device again"
@@ -390,10 +424,12 @@ impl Refusal {
     pub fn device_paired_before_tls(name: &str) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "device_key_unknown",
             message: format!(
-                "device '{}' was paired with a link from before TLS, which this lmgw no longer \
-                 accepts — pair it again on Usage → Keys → Devices",
+                "Device '{}' was paired with a link from before TLS, which this lmgw no longer \
+                 accepts: pair it again with Pair a device… in lmgw under Connect → Apps & \
+                 devices",
                 crate::devices::short_name(name)
             ),
         }
@@ -408,6 +444,7 @@ impl Refusal {
         let who = key.described();
         Self {
             status: StatusCode::UNAUTHORIZED,
+            field: None,
             code: "key_expired",
             message: format!("{who} expired on {expired_at}"),
         }
@@ -421,6 +458,7 @@ impl Refusal {
     pub fn cross_origin_refused(what: &str) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
+            field: None,
             code: "cross_origin_refused",
             message: format!(
                 "the session cookie is only honoured from this gateway's own origin, and this \
@@ -438,6 +476,7 @@ impl Refusal {
         if cap == Cap::Transfer {
             return Self {
                 status: StatusCode::FORBIDDEN,
+                field: None,
                 code: lmgw_api_types::transfer::code::TRANSFER_DEVICE_ONLY,
                 message: format!(
                     "only paired devices send and receive transfers; the request presented {}",
@@ -447,6 +486,7 @@ impl Refusal {
         }
         Self {
             status: StatusCode::FORBIDDEN,
+            field: None,
             code: "forbidden",
             message: format!(
                 "this route needs {}; the request presented {}",
@@ -474,6 +514,7 @@ impl From<String> for Refusal {
     fn from(message: String) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
+            field: None,
             code: "op_failed",
             message,
         }
@@ -487,10 +528,38 @@ impl IntoResponse for Refusal {
             Json(dto::ApiError {
                 code: self.code.into(),
                 message: self.message,
+                field: self.field,
                 ..Default::default()
             }),
         )
             .into_response()
+    }
+}
+
+/// The sentence alone, for the string-typed callers of an op that refuses
+/// with a [`Refusal`] (the self-admin tools, which say the key in words).
+impl Refusal {
+    /// The refusal as one line of text: `field: message` when it is about one
+    /// key, else the message alone — what a caller that has only text gets
+    /// (the self-admin tools' answers, a plain-text op error), so the key it
+    /// is about is still said.
+    pub fn keyed(&self) -> String {
+        match &self.field {
+            Some(f) => format!("{f}: {}", self.message),
+            None => self.message.clone(),
+        }
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(r: Refusal) -> Self {
+        r.keyed()
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
 }
 
@@ -856,8 +925,8 @@ mod tests {
         );
         assert_eq!(
             e.message,
-            "device 'phone' was paired with a link from before TLS, which this lmgw no longer \
-             accepts — pair it again on Usage → Keys → Devices"
+            "Device 'phone' was paired with a link from before TLS, which this lmgw no longer \
+             accepts: pair it again with Pair a device… in lmgw under Connect → Apps & devices"
         );
         // A row whose hash were the bearer's own still opens nothing: no
         // bearer is compared with a device row.
@@ -894,7 +963,7 @@ mod tests {
 
         let e = resolve(&with_bearer("lmgw-owner-dash"), &s, Scheme::Http).unwrap_err();
         assert_eq!(e.code, "owner_key_disabled");
-        assert!(e.message.contains("owner key 'dashboard'"), "{}", e.message);
+        assert!(e.message.contains("Owner key 'dashboard'"), "{}", e.message);
 
         // The cookie is the same credential by another door.
         let e = resolve(&with_cookie("lmgw-owner-dash"), &s, Scheme::Http).unwrap_err();
@@ -906,12 +975,13 @@ mod tests {
         let e = resolve(&with_bearer("lmgw-client"), &s, Scheme::Http).unwrap_err();
         assert_eq!(e.code, "key_disabled");
         assert_eq!(e.status, StatusCode::UNAUTHORIZED);
-        assert!(e.message.contains("client key 'laptop'"), "{}", e.message);
+        assert!(e.message.contains("Client key 'laptop'"), "{}", e.message);
 
         // A device says it is a device, by the name its card shows.
         assert_eq!(
             Refusal::device_disabled("device:phone").message,
-            "device 'phone' is disabled — enable it on Usage → Keys"
+            "Device 'phone' is disabled: enable it on its page under Devices in Usage → Keys & \
+             budgets"
         );
 
         // A key that matches *nothing* still falls through, which is what
@@ -1116,7 +1186,7 @@ mod tests {
         assert_eq!(r.status, StatusCode::FORBIDDEN);
         assert_eq!(
             r.message,
-            "this route needs admin; the request presented an agent token (agent 'board')"
+            "this route needs admin; the request presented an agent key (agent 'board')"
         );
         assert_eq!(
             Refusal::forbidden(Cap::Admin, &Principal::Anonymous).message,

@@ -83,7 +83,7 @@ pub struct RepoPicks {
 pub struct RepoFile {
     pub file: String,
     /// Filename heuristic, in the vocabulary of the target that was listed:
-    /// `weights | mmproj | drafter | other` for chat/aux/audio, and
+    /// `weights | mmproj | drafter | imatrix | other` for chat/aux/audio, and
     /// `diffusion | checkpoint | vae | text_encoder | lora | upscaler | other`
     /// for `image`. A string, not an enum, on
     /// both sides of the wire — the image roles are guesses the editor lets

@@ -11,7 +11,7 @@
   -webkit-user-select: none; user-select: none; }
 
 /* The Chat's own change feed stopped (chat_live::FeedStopped). */
-.type-badge.feed-stopped-badge { color: var(--amber); border-color: var(--amber); }
+.type-badge.feed-stopped-badge { color: var(--amber-text); border-color: var(--amber); }
 
 /* Under a tool's stage line: as wide as a picture, not the transcript. */
 .media-live-text .dl-bar { max-width: 360px; margin: 2px 0 4px; }
@@ -38,7 +38,7 @@
 .chat-shell > .dock.left > .dock-side > .dock-head { height: var(--head-h);
   padding: 0 4px 0 14px; gap: 4px; }
 .chat-shell > .dock.left > .dock-side > .dock-head .dock-title {
-  font: 600 14.5px var(--sans); color: var(--text); }
+  font: 600 var(--fs-title) var(--sans); color: var(--text); }
 .chat-shell > .dock.left > .dock-side > .dock-head .dock-actions .icon-btn {
   width: 28px; height: 28px; }
 .chat-shell > .dock.left > .dock-side > .dock-head .dock-fold { width: 26px; }
@@ -53,13 +53,15 @@
 .thread-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-tools { flex: none; display: flex; flex-direction: column; gap: 8px;
   padding: 2px 10px 8px; }
-.thread-search { display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0;
+.thread-search { display: flex; align-items: center; gap: 8px; height: 34px; min-width: 0;
   padding: 0 6px 0 10px; border-radius: var(--r-item); background: var(--field);
   color: var(--text-2); cursor: text; }
 .thread-search:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
 .thread-q { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0;
-  background: none; outline: none; color: var(--text); font: 400 13.5px var(--sans); }
-.thread-q::placeholder { color: var(--text-3); }
+  background: none; outline: none; color: var(--text); font: 400 var(--fs) var(--sans); }
+/* In the light theme --text-2 on the field's fill reads 4.07:1: a
+   placeholder token that clears 4.5 there is not in the kit yet. */
+.thread-q::placeholder { color: var(--text-2); }
 .thread-q::-webkit-search-cancel-button { display: none; }
 .thread-q-clear { flex: none; width: 22px; height: 22px; padding: 0; border: 0;
   border-radius: 50%; display: grid; place-items: center; background: none;
@@ -71,59 +73,87 @@
 .thread-view .seg-btn .count { margin-left: 6px; }
 .thread-list { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;
   display: flex; flex-direction: column; padding: 0 8px 12px; outline: none; }
+/* A filter no title matches while messages do (or their search is still
+   out): one quiet line over the Messages section. */
+.thread-note { padding: 10px 10px 4px; color: var(--text-3); font-size: var(--fs-sm); }
+/* A read of the list that failed, above the rows it keeps (not while the
+   host says lmgw is not answering: chat::list). */
+.thread-list > .thread-load-error { flex: none; margin: 4px 2px 8px; }
 .thread-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center;
   gap: 6px; padding: 12px 10px 5px; background: var(--bg0);
   font: 600 12px var(--sans); color: var(--text-3); }
 .thread-group .count { margin-left: 0; padding: 0; background: none; letter-spacing: 0;
-  text-transform: none; font-weight: 400; color: var(--text-3); }
+  text-transform: none; font-weight: 400; color: var(--text-2); }
 /* A row is the kit's two-line list row (ListRow): the title, the facts under
    it, the menu at the end; the open one in the selection's tone, the
-   accent's tint while the list has the focus. */
-.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px;
-  row-gap: 1px; align-items: center; padding: 7px 4px 8px 10px;
-  border-radius: var(--r-item); cursor: pointer; color: var(--text); font-size: 13.5px;
+   accent's tint while the list has the focus. The menu is the row's sibling
+   in its item (a link holds no button), laid over the column the row keeps
+   free for it. */
+.thread-item { position: relative; }
+.thread-item > .thread-row-menu { position: absolute; top: 0; bottom: 0; right: 4px;
+  display: flex; align-items: center; }
+.thread-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 26px;
+  column-gap: 6px; row-gap: 1px; align-items: center; padding: 8px 4px 9px 10px;
+  border-radius: var(--r-item); cursor: pointer; color: var(--text); font-size: var(--fs-row);
   outline: none; }
-.thread-row:hover { background: var(--hover); }
+.thread-row:hover, .thread-item:hover > .thread-row { background: var(--hover); }
 .thread-row.open { background: var(--select); }
-.thread-list:focus-within .thread-row.open { background: var(--accent-soft); }
+.thread-list:focus-within .thread-row.open { background: var(--accent-bg); }
 .thread-row:focus-visible, .thread-folder:focus-visible {
   outline: 2px solid var(--focus); outline-offset: -2px; }
 .thread-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-weight: 500; }
+  font-weight: 500; unicode-bidi: plaintext; }
+/* Before the title, in the row's padding (a nested row's in its indent,
+   under the folder's chevron), so the title does not move: the page's own
+   reply streams into it (pulsing), or a reply ended there while another
+   conversation was open (still) until it is opened; red for one that
+   failed or broke off, a ring for one that was stopped. */
+.thread-dot { position: absolute; left: 2px; top: 16px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--accent); }
+.thread-row.nested .thread-dot { left: -10px; }
+.thread-dot.failed { background: var(--err); }
+.thread-dot.stopped { background: none; box-shadow: inset 0 0 0 1.5px var(--text-2); }
+.thread-dot.live { animation: thread-dot-pulse 1.4s ease-in-out infinite; }
+@keyframes thread-dot-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(.55); } }
+@media (prefers-reduced-motion: reduce) { .thread-dot.live { animation: none; } }
 /* Wraps rather than clips: at the panel's floor the trailing spans (agent,
    folder, purge countdown) would otherwise vanish with their titles. The
    model keeps its ellipsis and a span that is wider than the line alone
    ellipsizes too. */
 .thread-meta { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0;
-  font: 400 12px var(--sans); color: var(--text-2); white-space: nowrap; }
+  font: 400 var(--fs-sm) var(--sans); color: var(--text-2); white-space: nowrap; }
 .thread-meta > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .thread-model { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  font: 400 11.5px var(--mono); line-height: 16px; }
+  font: 400 var(--fs-xs) var(--mono); line-height: 16px; }
 .thread-kind { color: var(--text-2); }
 /* An ongoing folder's current thread (client-apps §3.6): an accent bar on
    its row and on its folder's header, beside the words "current" and
    "ongoing", so the colour is never the only cue (chat-plane §9.10). */
-.thread-current { color: var(--accent); font-weight: 600; }
+.thread-current { color: var(--accent-text); font-weight: 600; }
 .thread-row.ongoing-current, .thread-folder.ongoing { position: relative; }
 .thread-row.ongoing-current::before, .thread-folder.ongoing::before { content: ""; position: absolute;
   left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: var(--accent); }
-.folder-ongoing { flex: none; font-size: 11px; font-weight: 400; color: var(--accent); }
-.thread-row > .thread-row-menu { grid-column: 2; grid-row: 1 / span 2; }
+.folder-ongoing { flex: none; font-size: 11px; font-weight: 400; color: var(--accent-text); }
 .thread-row-menu .row-menu-btn { width: 26px; height: 26px; padding: 0; justify-content: center;
   font-size: 12px; color: var(--text-3); border-radius: 7px; }
 .thread-row-menu .row-menu-btn:hover { color: var(--text); background: var(--hover); }
+/* A temporary conversation's discard: the menu button's size and place. */
+.thread-row-menu .thread-x { width: 26px; height: 26px; padding: 0; display: grid;
+  place-items: center; border-radius: 7px; }
+.thread-row-menu .thread-x:hover { background: var(--hover); }
 .pin-mark { margin-right: 4px; font-size: 11px; color: var(--text-3); }
 .pin-mark svg { width: 11px; height: 11px; stroke: currentColor; fill: none;
   stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: -1px; }
 .thread-purge { color: var(--text-3); }
 .thread-folder-name { color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Folders (chat-complete §5): a header line, its threads indented under it. */
-.thread-folder { display: flex; align-items: center; gap: 6px; padding: 6px 4px 6px 8px;
-  margin-top: 4px; border-radius: var(--r-item); cursor: pointer; outline: none;
-  font-size: 13.5px; font-weight: 600; color: var(--text); }
-.thread-folder:hover { background: var(--hover); }
+.thread-item.folder-item { margin-top: 4px; }
+.thread-folder { display: flex; align-items: center; gap: 6px; padding: 6px 36px 6px 8px;
+  min-height: 38px; box-sizing: border-box;
+  border-radius: var(--r-item); cursor: pointer; outline: none;
+  font-size: var(--fs); font-weight: 600; color: var(--text); }
+.thread-folder:hover, .thread-item:hover > .thread-folder { background: var(--hover); }
 .thread-folder .count { margin-left: 0; }
-.thread-folder .thread-row-menu { margin-left: auto; }
 .folder-chev { flex: none; width: 12px; font-size: 10px; color: var(--text-3);
   transition: transform .12s; display: inline-flex; }
 .folder-chev svg { width: 12px; height: 12px; }
@@ -162,7 +192,7 @@
    actions and the window's buttons at the end. A head too narrow for one
    line wraps its marks, the title and the buttons keeping the first. */
 .chat-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
-  min-height: var(--head-h); padding: 0 8px 0 16px; min-width: 0; position: relative;
+  min-height: var(--head-h); padding: 0 8px 0 18px; min-width: 0; position: relative;
   z-index: 3; background: var(--bg1); box-shadow: 0 1px 0 var(--divider); }
 .chat-head > * { flex: none; white-space: nowrap; }
 .chat-head:has(> .chat-wstart > .wctl) { padding-left: 6px; }
@@ -173,22 +203,26 @@
 .chat-shell > .dock.left:not(.peek) > .dock-side ~ .dock-main .chat-wstart { display: none; }
 .chat-title { flex: 0 1 auto; min-width: 7rem; display: grid; gap: 1px; padding: 4px 0;
   line-height: 1.2; }
-.chat-title h1 { margin: 0; min-width: 0; font-size: 15px; font-weight: 600;
+.chat-title h1 { margin: 0; min-width: 0; font-size: var(--fs-title); font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The model is the subtitle: the picker as a quiet line under the title,
    the alias, where it is served from and the arrow (libadwaita's subtitle
    with a dropdown). It gives way first, ellipsized. */
-.chat-title .model-picker { display: block; min-width: 0; max-width: 100%; }
-.chat-title .mp-btn { display: inline-flex; width: auto; max-width: 100%; height: 20px;
-  padding: 0 4px 0 0; gap: 4px; border: 0; border-radius: 5px; background: none;
+.chat-title .model-picker { display: flex; min-width: 0; max-width: 100%; }
+/* The picker's line is the subtitle's 15 px (a page head's `.sub`), so the
+   title and the subtitle sit where every header bar has them; the button
+   reaches 2 px past it on each side to keep its hit area. */
+.chat-title .mp-btn { display: inline-flex; width: auto; max-width: 100%; height: 19px;
+  box-sizing: border-box; line-height: 15px; padding: 2px 4px 2px 0; margin-block: -2px;
+  gap: 4px; border: 0; border-radius: 5px; background: none;
   color: var(--text-2); font: 400 12px var(--sans); justify-content: flex-start; }
 .chat-title .mp-btn:hover:not(:disabled) { background: none; color: var(--text); }
 .chat-title .mp-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .chat-title .mp-val { font: 400 12px var(--mono); color: inherit; gap: 5px; }
-.chat-title .mp-dot { width: 7px; height: 7px; border-radius: 50%; }
+.chat-title .mp-dot { width: 8px; height: 8px; border-radius: 3px; }
 .chat-title .mp-src { font: 400 12px var(--sans); color: var(--text-3); }
 .chat-title .select-arrow { width: 12px; height: 12px; color: inherit; }
-.chat-head > .type-badge { font: 500 11.5px var(--sans); padding: 2px 9px;
+.chat-head > .type-badge { font: 500 var(--fs-xs) var(--sans); padding: 2px 9px;
   border-radius: 999px; background: var(--ctl); color: var(--text-2); border: 0; }
 .chat-head > .type-badge.mcp-badge { display: inline-flex; align-items: center; gap: 4px; }
 .type-badge svg.i { width: 12px; height: 12px; }
@@ -196,22 +230,33 @@
 .chat-head-end .export-menu .icon-btn { color: var(--text); }
 .chat-head .wctl.end { margin-left: 8px; padding-right: 2px; }
 .chat-settings .input.mono::placeholder { font-family: var(--sans); }
-.chat-settings { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px 0; }
+.chat-settings { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px 0;
+  outline: none; }
 .chat-settings .field + .field { margin-top: 0; }
-.chat-settings-save { position: sticky; bottom: 0; display: flex; justify-content: flex-end;
-  align-items: center; gap: 8px; padding: 8px 0 12px; background: var(--pane);
-  box-shadow: 0 -1px 0 var(--divider); }
+/* Under a setting's box while it holds a value of its own: "changed ·
+   Reset" (chat_sampling::ResetMark); the fields of a row stay top-aligned,
+   so a pair's labels and boxes stay on one line. */
+.chat-settings .field-grid { align-items: start; }
+.field-changed { display: block; margin-top: 3px; font-size: var(--fs-xs); color: var(--text-3);
+  white-space: nowrap; }
+.field-changed .link-btn { font-size: inherit; }
+/* The dock's save pill stands at the bottom of the dock, over its
+   scroller; the fields leave room under them for it while it shows. */
+.chat-main > .dock.right:not(.peek) > .dock-side { position: relative; }
+.chat-settings:has(> .save-toast.show) { padding-bottom: 76px; }
+/* While it shows, a field scrolled into view (the one being typed in when it
+   comes, chat::drawer) stops above it. */
+.dock-body:has(.chat-settings > .save-toast.show) { scroll-padding-bottom: 96px; }
+/* The dock is narrow: the pill wraps its message and buttons rather than
+   running past the dock's edge. */
+.chat-settings > .save-toast { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px;
+  max-width: calc(100% - 24px); white-space: normal; border-radius: 18px; }
+.chat-settings > .save-toast > .save-toast-text { flex: 1 1 auto; min-width: 0; }
 
-/* No conversation open: a status page (libadwaita's), the glyph, the
-   sentence and New chat. */
+/* No conversation open: the kit's status page (StatusPage), centred in the
+   Chat's own box. */
 .chat-empty-main > .chat-empty { flex: 1 1 auto; min-height: 0; }
 .chat-empty { flex: 1; display: grid; place-items: center; }
-.chat-empty .empty { display: flex; flex-direction: column; align-items: center; gap: 8px;
-  color: var(--text-2); }
-svg.i.chat-empty-glyph { width: 56px; height: 56px; color: var(--text-3); stroke-width: 1.4;
-  margin-bottom: 6px; }
-.chat-empty-title { font-size: 20px; font-weight: 600; color: var(--text); }
-.chat-empty-sub { font-size: 14px; color: var(--text-2); margin-bottom: 8px; }
 /* The host's machine check above the empty state (machine-check design
    D173): the empty state becomes a column that scrolls under it, the one
    scroller there; the host's card fills the Chat's own box. */
@@ -220,7 +265,6 @@ svg.i.chat-empty-glyph { width: 56px; height: 56px; color: var(--text-3); stroke
   padding: 18px 22px; --mc-stick-gap: 18px; }
 .chat-empty-machine { flex: none; width: 100%; max-width: 110ch; }
 .chat-empty-machine:empty { display: none; }
-.chat-empty:has(> .chat-empty-machine > *) > .empty { flex: none; }
 /* The transcript's top padding, for the sticky head of a setup's run that
    the host's check under a gpu_setup card shows. */
 .chat-scroll { --mc-stick-gap: 18px; }
@@ -257,6 +301,13 @@ svg.i.chat-empty-glyph { width: 56px; height: 56px; color: var(--text-3); stroke
 .chat-col { max-width: var(--chat-col); display: flex; flex-direction: column; gap: 14px; }
 /* their own sides around the same column */
 .stats-row, .composer-wrap, .chip-row { max-width: calc(var(--chat-col) + 2 * var(--chat-side)); }
+/* A wide pane reads in a wider column at 15 px (about 85 characters a
+   line); the composer and the strips keep to the same column. */
+.chat-body { container: chatbody / inline-size; }
+@container chatbody (width > 1000px) {
+  .chat-body > *, .composer-area > * { --chat-col: 820px; }
+  .chat-col, .chat-col :is(.msg-assistant, .msg-user) { font-size: var(--fs-title); }
+}
 /* A classic scrollbar takes 10px off the transcript's width: the strips under it
    are 10px narrower and sit 5px left, so they centre on the same width as the column. */
 html.tauri .chat-scroll { overflow-y: scroll; }
@@ -270,18 +321,43 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
   flex-direction: column; gap: 6px; background: var(--ctl); color: var(--text);
   border-radius: 18px 18px 6px 18px; padding: 9px 14px; font-size: 14px; line-height: 1.5; }
 .msg-user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A long message folds to twelve of its lines (chat/user_text.rs). */
+.msg-user-text.folded { max-height: calc(12 * 1.5em); max-height: calc(12 * 1lh);
+  overflow: hidden; }
+.msg-fold { align-self: flex-start; padding: 0; border: 0; background: none;
+  font: inherit; font-size: var(--fs-xs); color: var(--accent-text); cursor: pointer; }
+.msg-fold:hover { text-decoration: underline; }
+.msg-fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px;
+  border-radius: 3px; }
+/* "->" and "*" as typed: no contextual alternates drawing them as an arrow
+   or an operator. */
+.msg-user-text, .md { font-variant-ligatures: no-contextual; }
 .msg-assistant { min-width: 0; font-size: 14px; line-height: 1.6; }
 .chat-col .md > :is(pre, .code-wrap) { width: max-content; min-width: 100%;
   max-width: calc(100% + (100cqi - 100%) / 2); }
 .chat-col .md > table { display: block; overflow-x: auto; width: max-content;
   max-width: calc(100% + (100cqi - 100%) / 2); }
-.md h1 { font-size: 19px; margin: 18px 0 8px; line-height: 1.3; }
-.md h2 { font-size: 17px; margin: 16px 0 6px; line-height: 1.3; }
-.md :is(h3, h4, h5, h6) { font-size: 15px; margin: 14px 0 6px; }
+/* Headings follow the column's text size (the wide column's is larger). */
+.md h1 { font-size: 1.36em; margin: 18px 0 8px; line-height: 1.3; }
+.md h2 { font-size: 1.21em; margin: 16px 0 6px; line-height: 1.3; }
+.md h3 { font-size: 1.07em; margin: 14px 0 6px; }
+.md :is(h4, h5, h6) { font-size: 1em; font-weight: 600; color: var(--text-2); margin: 12px 0 4px; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p { margin: 8px 0; }
+.md p { margin: 0 0 12px; }
+/* A long unbroken token wraps rather than widening the column. */
+.md :is(p, li, blockquote, td, th, h1, h2, h3, h4, h5, h6) { overflow-wrap: anywhere; }
 .md :is(ul, ol) { margin: 8px 0; padding-left: 24px; }
+/* Two- and three-digit numbers stay inside the column. */
+.md ol { padding-left: 2.2em; }
+/* Nested lists indent less, so a deep one never squeezes its items to
+   nothing: at most 4 % of the width a level, from the sixth level 12 px. */
+.md :is(ul, ol) :is(ul, ol) { padding-left: min(24px, 4%); }
+.md :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) { padding-left: 12px; }
+/* A picture never wider than the column; alone in its paragraph it is a
+   block of its own, beside text it sits on the line. */
+.md img { max-width: 100%; height: auto; border-radius: 8px; vertical-align: middle; }
+.md p > img:only-child { display: block; }
 .md li + li { margin-top: 3px; }
 .md blockquote { margin: 10px 0; padding: 2px 0 2px 14px; color: var(--text-2);
   box-shadow: inset 3px 0 0 var(--ctl-hover); }
@@ -312,7 +388,21 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 .md .code-tools { position: absolute; top: 0; left: 0; right: 0; height: 32px;
   display: flex; align-items: center; gap: 2px; padding: 0 5px 0 14px; }
 .md .code-tools .lang { margin-right: auto; font: 500 11.5px var(--mono);
-  color: var(--text-3); }
+  color: var(--text-3); min-width: 0; max-width: 24ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+/* In the transcript the band sticks to the top of the view while a long
+   block scrolls through it, its language and Copy in reach: the band leads
+   the block (codeblocks.js puts it before the code) and draws its own
+   background, the well is the box's. Band and padding are as tall as the
+   padding they replace, so nothing moves when the tools arrive. */
+.chat-col .md .code-wrap.tools:not(.mermaid-src) { border-radius: 10px;
+  background: var(--well); box-shadow: 0 0 0 1px var(--card-line); }
+.chat-col .md .code-wrap.tools:not(.mermaid-src) > .code-tools { position: sticky;
+  top: -22px; /* the transcript's top padding: it sticks to the pane's very edge */
+  z-index: 1; border-radius: 10px 10px 0 0;
+  background: linear-gradient(var(--hover), var(--hover)), var(--well); }
+.chat-col .md .code-wrap.tools:not(.mermaid-src) > pre { padding-top: 10px;
+  background: none; box-shadow: none; border-radius: 0 0 10px 10px; }
 .md .code-tools > button:first-child { margin-left: auto; }
 .md .code-tools button { display: inline-flex; align-items: center; gap: 5px; height: 24px;
   padding: 0 8px; border: 0; border-radius: 6px; background: none;
@@ -374,6 +464,10 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
   border-radius: 10px; box-shadow: 0 0 0 1px var(--card-line); }
 .md th, .md td { padding: 6px 12px; font-size: 13px; text-align: left;
   border-bottom: 1px solid var(--divider); }
+/* No column squeezed to a word a line: each keeps 7em and breaks a long
+   token, and a header stays on one line (the table scrolls sideways). */
+.md :is(th, td) { min-width: 7em; overflow-wrap: anywhere; }
+.md th { white-space: nowrap; }
 .md tr:last-child > td { border-bottom: 0; }
 .md th { font-weight: 600; background: var(--hover); }
 /* Reasoning, tool calls, a task's result: cards in the transcript (the
@@ -394,10 +488,17 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
   outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   :is(.reasoning, .tool-card) > summary::before { transition: none; } }
-.reasoning-body { margin: 0; padding: 2px 14px 12px 32px; font-size: 13px; line-height: 1.55;
-  color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The reasoning reads as quiet markdown in a box at most half the window
+   high, scrolling inside (chat/reasoning_view.rs). */
+.reasoning-body { margin: 0; padding: 2px 14px 12px 32px; max-height: 50vh; overflow-y: auto;
+  overflow-wrap: anywhere; }
+.md.md-quiet { font-size: var(--fs-sm); line-height: 1.55; color: var(--text-2); }
 .tool-card.err { box-shadow: 0 0 0 1px color-mix(in srgb, var(--err) 55%, transparent); }
 .tool-card summary .mono-sm { color: var(--text); }
+/* An MCP tool's server beside the tool's name, quiet. */
+.tool-card summary .tool-server { display: inline-flex; align-items: center; height: 18px;
+  padding: 0 7px; border-radius: 999px; background: var(--hover); color: var(--text-2);
+  font-size: var(--fs-xs); }
 .tool-io { padding: 0 12px 12px 32px; }
 .tool-io pre.preset { margin: 2px 0 6px; padding: 8px 10px; border-radius: 8px;
   background: var(--well); font: 400 12px/1.5 var(--mono); white-space: pre-wrap;
@@ -417,7 +518,7 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
   box-shadow: 0 0 0 1px var(--card-line); background: var(--surface); }
 .media-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .media-pic { padding: 0; font: inherit; color: inherit; cursor: zoom-in; }
-.media-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.media-pic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .media-live { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
 .media-live-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .media-stage { display: flex; align-items: center; gap: 6px; font-size: 13px;
@@ -426,14 +527,14 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 .media-live-actions { margin-top: 4px; }
 .media-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
   padding: 6px 10px; border: 1px solid var(--amber); border-radius: var(--r-item);
-  background: var(--amber-bg); font-size: 12.5px; max-width: 448px; }
+  background: var(--amber-bg); font-size: var(--fs-sm); max-width: 448px; }
 .media-confirm-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 .media-spinner { width: 22px; height: 22px; border-radius: 50%;
   border: 2px solid var(--border-strong); border-top-color: var(--accent);
   animation: media-spin .9s linear infinite; }
 .media-spinner.sm { width: 12px; height: 12px; flex: none; }
 @keyframes media-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .media-spinner { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .media-spinner { animation: none; } }
 /* A card action's run sits beside the strip (not in its list): a thumbnail
    beside its words. */
 .media-strip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
@@ -454,12 +555,12 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
   cursor: pointer; }
 .media-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .media-thumb[aria-selected="true"] { border-color: var(--accent); }
-.media-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.media-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .media-facts { font-size: 12px; max-width: 448px; overflow-wrap: anywhere; }
 .media-facts.mini-note { margin-top: 0; }
 .media-fallback { display: inline-block; margin-left: .5ch; color: var(--amber); }
 .media-facts > .media-fallback::before { content: "· "; color: var(--text-3); }
-.media-prompt { max-width: 448px; font-size: 12.5px; color: var(--text-2);
+.media-prompt { max-width: 448px; font-size: var(--fs-sm); color: var(--text-2);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; }
 .media-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
@@ -467,27 +568,75 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 .media-actions-gap { flex: 1 1 0; min-width: 0; }
 .media-form { display: flex; flex-direction: column; gap: 6px; max-width: 448px;
   padding: 10px 12px; border-radius: var(--r-box); background: var(--surface);
-  box-shadow: 0 0 0 1px var(--card-line), var(--card-shadow); font-size: 12.5px; }
+  box-shadow: 0 0 0 1px var(--card-line), var(--card-shadow); font-size: var(--fs-sm); }
 .media-form .field { display: flex; flex-direction: column; gap: 3px; margin: 0; }
 .media-form .field > span { color: var(--text-2); font-size: 12px; }
 .media-form .input.ta { min-height: 0; resize: vertical; }
 .media-strength .input { max-width: 180px; }
 .media-form-note { color: var(--text-2); }
 .media-form-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-.media-notice { max-width: 448px; padding: 4px 0 4px 8px; font-size: 12.5px;
+.media-notice { max-width: 448px; padding: 4px 0 4px 8px; font-size: var(--fs-sm);
   border-left: 2px solid var(--amber); color: var(--text); overflow-wrap: anywhere; }
 .media-audio { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
 .media-player { width: min(100%, 420px); height: 36px; }
 
+/* An empty conversation shows its model (chat/empty.rs): the kit's status
+   page centred in the transcript, its capabilities as quiet chips. */
+.chat-col:has(> .chat-new-model) { height: 100%; }
+.chat-new-model { flex: 1; display: grid; place-items: center; }
+.chat-new-model .sp-actions { gap: 6px; flex-wrap: wrap; justify-content: center; }
+.chat-cap { display: inline-flex; align-items: center; height: 22px; padding: 0 9px;
+  border-radius: 999px; background: var(--hover); color: var(--text-2);
+  font-size: var(--fs-xs); }
+.composer-held .mini-note { color: var(--text-2); }
+/* "Jump to the latest message" (chat/jump.rs): round, centred 12 px over
+   the transcript's bottom edge, wherever the composer under it ends; shown
+   and hidden at once (no opacity transition: WebKitGTK), sliding up a little
+   where motion is welcome. */
+.jump-anchor { position: relative; height: 0; flex: none; z-index: 2; }
+.jump-latest { position: absolute; bottom: 12px; left: 50%; width: 32px; height: 32px;
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+  transform: translateX(-50%); background: var(--surface-hi); color: var(--text);
+  box-shadow: 0 0 0 1px var(--card-line), var(--card-shadow); cursor: pointer;
+  animation: jump-in .12s ease-out; }
+.jump-latest:hover { background: var(--ctl-hover); }
+.jump-latest:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.jump-latest svg.i { width: 16px; height: 16px; }
+.jump-dot { position: absolute; top: 1px; right: 1px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--accent); }
+@keyframes jump-in { from { transform: translate(-50%, 6px); } }
+@media (prefers-reduced-motion: reduce) { .jump-latest { animation: none; } }
 .stats-row { flex: none; display: flex; align-items: center; gap: 12px;
   padding: 4px var(--chat-side) 0; min-height: 26px; }
 .stats-row .mono-sm { font-size: 11.5px; }
 .stats-row.live .mono-sm { color: var(--amber); }
+/* A figure never parts from its unit: the line breaks between its parts. */
+.stats-row .stat { white-space: nowrap; }
+/* The streaming caret, at the end of the reply's text as it grows (its last
+   block, or a list's last item), in the accent; the standalone one
+   (`.caret`) only while the reply has no text yet. Its own keyframes: a
+   host without the dashboard's stylesheet draws it too. */
+.caret, .msg-assistant.streaming > .md > :not(ul, ol):last-child::after,
+.msg-assistant.streaming > .md > :is(ul, ol):last-child > li:last-child::after {
+  content: ""; display: inline-block; width: 7px; height: 14px; margin-left: 2px;
+  background: var(--accent); vertical-align: text-bottom;
+  animation: chat-caret 1s steps(2) infinite; }
+@keyframes chat-caret { 50% { opacity: .35; } }
 .stats-row .fallback-badge { flex: none; white-space: nowrap; margin-left: 0; }
-.ctx-bar { width: 120px; height: 5px; border-radius: 999px; margin-left: auto;
+/* The context the latest reply used: its bar and its figure, amber from
+   80 %, red when full. */
+.stats-row .ctx { display: inline-flex; align-items: center; gap: 8px; margin-left: auto;
+  flex: none; }
+.ctx-bar { width: 120px; height: 5px; border-radius: 999px;
   background: var(--ctl); overflow: hidden; display: inline-block; }
 .ctx-bar i { display: block; height: 100%; background: var(--accent);
   border-radius: 999px; }
+.ctx-bar.warn i { background: var(--amber); }
+.ctx-bar.full i { background: var(--err); }
+.stats-row .ctx-fig { font-family: var(--mono); font-size: var(--fs-xs); color: var(--text-3);
+  white-space: nowrap; }
+.stats-row .ctx-fig.warn { color: var(--amber-text); }
+.stats-row .ctx-fig.full { color: var(--err-text); }
 /* The composer is one bubble, as chat apps draw it: the draft's chips, the
    text, and a toolbar row under the text, attach and knowledge at its left,
    Answer, the voice group and Send at its right. A row of separate controls
@@ -534,6 +683,11 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 @keyframes composer-hint-still { from, to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .composer-hint { animation-name: composer-hint-still; } }
+/* Nobody looking (another window has the focus, or the page is hidden,
+   chat/idle.rs): the hint stands still, fully shown, and the window draws
+   nothing for it. */
+.chat-shell:is(.window-inactive, .page-hidden) .composer-hint {
+  animation-name: composer-hint-still; animation-play-state: paused; }
 .composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .composer-tools, .composer-actions { flex: none; display: flex; align-items: center;
   gap: 2px; }
@@ -564,26 +718,65 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 .msg-item-user { align-self: flex-end; max-width: 80%; display: flex;
   flex-direction: column; align-items: flex-end; }
 .msg-item-user > .msg-user { max-width: 100%; }
-.msg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 4px; }
-.msg-actions > :not(.msg-meta) { opacity: 0; transition: opacity .12s; }
+.msg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 4px;
+  user-select: none; -webkit-user-select: none; }
+/* Shown and hidden at once: an opacity transition that ends blanks the
+   element for a frame in WebKitGTK. */
+.msg-actions > :not(.msg-meta, .msg-pager) { opacity: 0; }
 .msg-item:hover .msg-actions > *, .msg-item:focus-within .msg-actions > * { opacity: 1; }
-@container transcript (width < 640px) { .msg-actions > * { opacity: 1; } }
+/* A narrow transcript shows them always (the same selector as the rule that
+   hides them, so it outweighs it): the pager stays beside the buttons. */
+@container transcript (width < 640px) { .msg-actions > :not(.msg-meta, .msg-pager) { opacity: 1; } }
 /* The reply's tokens and its model: always shown, at the row's right end,
    under the buttons when the pane is too narrow for both. */
 .msg-actions .msg-meta { margin-left: auto; padding-left: 8px; font-size: 11.5px;
   color: var(--text-3); overflow-wrap: anywhere; }
+/* The latest reply's token count opens its timings in the stats row. */
+.msg-meta .msg-tokens { padding: 0 2px; border: 0; border-radius: 4px; background: none;
+  font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted;
+  text-underline-offset: 3px; }
+.msg-meta .msg-tokens:hover { color: var(--text); }
+.msg-meta .msg-tokens:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* An answer given more than once (chat/variants.rs): "‹ 2 / 3 ›" before the
+   meta, always shown, so the earlier answers do not hide behind a hover. An
+   arrow at an end is off but keeps the focus (aria-disabled). */
+.msg-actions > .msg-pager { display: inline-flex; align-items: center; }
+.msg-pager-n { min-width: 3.4em; text-align: center; font-size: var(--fs-xs);
+  color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg-actions .msg-pager-btn[aria-disabled="true"] { opacity: .4; cursor: default; }
+.msg-actions .msg-pager-btn[aria-disabled="true"]:hover { color: var(--text-2); background: none; }
 .msg-actions .msg-act, .msg-actions .confirm .msg-act { display: inline-flex;
   align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
   border: 0; border-radius: var(--r-item); background: none; color: var(--text-2);
   cursor: pointer; }
 .msg-actions .msg-act:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .msg-actions .msg-act:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
-.msg-actions .msg-act:disabled { opacity: .4; cursor: default; }
-.msg-actions .msg-act svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
-  stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.msg-actions .msg-act:disabled { cursor: default; }
+/* Dim only where the row shows: a hidden row keeps its disabled buttons
+   hidden too (a reply streaming disables them all). */
+.msg-item:is(:hover, :focus-within) .msg-actions .msg-act:disabled { opacity: .4; }
+@container transcript (width < 640px) { .msg-actions .msg-act:disabled { opacity: .4; } }
+.msg-actions .msg-act svg.i { width: 15px; height: 15px; }
 .msg-actions .confirm { display: inline-flex; align-items: center; gap: 4px; }
 .msg-editor { display: flex; flex-direction: column; gap: 6px; min-width: min(60ch, 100%); }
-.msg-edit-ta { width: 100%; min-height: 6em; resize: vertical; font: inherit; }
+/* A user message being edited takes the column's width, its bubble too. */
+.msg-item-user:has(.msg-editor) { align-self: stretch; max-width: 100%; }
+.msg-item-user:has(.msg-editor) > .msg-user { align-self: stretch; }
+/* As tall as its text (chat_actions.rs fits it) up to the cap, then it
+   scrolls. */
+.msg-edit-ta { width: 100%; min-height: 6em; max-height: min(60vh, 600px); resize: vertical;
+  font: inherit; }
+/* How a reply ended when it was not the whole answer (chat/msg_end.rs): a
+   failure's block, a dim note with its one button. */
+.msg-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  margin: 4px 0 0; max-width: none; font-size: 13px; line-height: 1.45;
+  overflow-wrap: anywhere; }
+.msg-failed > .msg-end-text { flex: 1 1 16rem; min-width: 0; }
+.msg-end-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  color: var(--text-2); }
+.msg-end-btn { flex: none; }
+/* The graphics card's setup card says the failure; its button under it. */
+.msg-end-row { display: flex; margin-top: 6px; }
 .msg-edit-note { margin-top: 0; }
 .msg-edit-btns { display: flex; gap: 6px; justify-content: flex-end; }
 
@@ -604,16 +797,13 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
    from another one. The name gives way first. */
 .chat-head > .chat-back { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 4px;
   min-width: 0; max-width: 16rem; color: var(--accent); border-radius: 999px; }
-.chat-back svg { flex: none; width: 14px; height: 14px; stroke: currentColor; fill: none;
-  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.chat-back svg.i { width: 14px; height: 14px; }
 .chat-back-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Where a user message was written, as its app said (§9.10): one line under
    the bubble, the whole sentence on hover. */
 .msg-origin { max-width: 100%; margin-top: 3px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--text-3); }
-.export-all { flex: none; }
-.thread-x { border: 0; background: none; color: var(--text-3); cursor: pointer;
-  padding: 0 5px; font-size: 11px; }
+.thread-x { border: 0; background: none; color: var(--text-3); cursor: pointer; }
 .thread-x:hover { color: var(--text); }
 .thread-x svg.i { width: 12px; height: 12px; stroke-width: 2.2; }
 
@@ -653,6 +843,11 @@ html.tauri :is(.chat-body, .composer-area) > .archive-strip {
 .chip-warn-mark { color: var(--amber); }
 .chip-dot-pending { width: 8px; height: 8px; border-radius: 50%; flex: none;
   background: var(--text-3); animation: blink 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .chip-dot-pending, .job-dot.live, .caret,
+  .msg-assistant.streaming > .md > :not(ul, ol):last-child::after,
+  .msg-assistant.streaming > .md > :is(ul, ol):last-child > li:last-child::after {
+    animation: none; } }
 .attach-modal-img { max-width: 100%; display: block; border-radius: 8px; }
 /* A picture whose bytes did not come through the Chat's transport
    (chat_bytes::ChatImg): a marked box in its place, the reason in its
@@ -709,14 +904,13 @@ mark.kb-hl { background: var(--amber-bg); color: var(--text);
 .kb-mode { margin: 8px 0 10px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .kb-chip { background: var(--accent-bg); color: var(--text); }
 .kb-chip.warn { background: var(--amber-bg); color: var(--amber); }
-.kb-chip-tag { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .04em;
-  color: var(--accent); padding: 0 3px; }
+.kb-chip-tag { font: 600 11px var(--mono); color: var(--accent); padding: 0 3px; }
 .kb-chip.warn .kb-chip-tag { color: var(--amber); }
 .msg-editor .kb-chips { padding: 6px 0 0; }
 .composer-kb svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
   stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .kb-pop .mp-row { cursor: pointer; }
-.kb-ctx { margin-bottom: 6px; font-size: 12.5px; }
+.kb-ctx { margin-bottom: 6px; font-size: var(--fs-sm); }
 .kb-ctx summary { cursor: pointer; font-size: 12px; overflow-wrap: anywhere; }
 .kb-ctx-sum { margin-right: 6px; }
 .kb-ctx.empty summary { color: var(--amber); }
@@ -821,7 +1015,7 @@ mark.kb-hl { background: var(--amber-bg); color: var(--text);
    transcript away; the head counts them all. */
 .job-strip { flex: none; width: 100%; max-width: calc(var(--chat-col) + 2 * var(--chat-side));
   margin: 6px auto 0; padding: 0 var(--chat-side); display: flex; flex-direction: column; gap: 4px; max-height: 35vh;
-  overflow-y: auto; font-size: 12.5px; }
+  overflow-y: auto; font-size: var(--fs-sm); }
 .job-strip-head { display: flex; align-items: baseline; justify-content: space-between;
   flex-wrap: wrap; gap: 2px 12px; color: var(--text-2); }
 .job-strip-head .job-count { font-weight: 500; }
@@ -844,7 +1038,7 @@ mark.kb-hl { background: var(--amber-bg); color: var(--text);
 /* A refused Answer: the gateway's reason, until dismissed or the thread changes. */
 .job-said { flex: none; width: 100%; max-width: calc(var(--chat-col) + 2 * var(--chat-side));
   margin: 6px auto 0; padding: 0 var(--chat-side); display: flex; align-items: baseline; justify-content: space-between;
-  gap: 10px; font-size: 12.5px; color: var(--amber); }
+  gap: 10px; font-size: var(--fs-sm); color: var(--amber); }
 .answer-btn { flex: none; background: var(--accent-bg); color: var(--accent); }
 .answer-btn:hover:not(:disabled) { background: var(--accent-bg); }
 
@@ -856,8 +1050,6 @@ mark.kb-hl { background: var(--amber-bg); color: var(--text);
    sidebar opens at 338. */
 .chat-drawer-btn { flex: none; display: inline-flex; align-items: center; justify-content: center;
   gap: 4px; height: 32px; min-width: 32px; padding: 0 6px; border-radius: var(--r-item); }
-.chat-drawer-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none;
-  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .chat-drawer-btn .count { margin: 0; }
 .chat-drawer-btn[aria-expanded="true"] { background: var(--select); }
 .chat-shell.narrow { --chat-side: 10px; }
@@ -882,6 +1074,10 @@ mark.kb-hl { background: var(--amber-bg); color: var(--text);
 .chat-shell.narrow .composer-wrap { padding-bottom: 10px; }
 .chat-shell.narrow .stats-row { flex-wrap: wrap; row-gap: 2px; }
 .chat-shell.narrow :is(.msg-user, .msg-item-user) { max-width: 90%; }
-.chat-shell.narrow .chat-empty .empty { padding: 0 16px; text-align: center; }
+/* No conversation open (the kit's status page, chat/page.rs): off the
+   narrow pane's edges, and under the host's machine check at its own
+   height. */
+.chat-shell.narrow .chat-empty .status-page { padding: 0 16px; }
+.chat-empty:has(> .chat-empty-machine > *) > .status-page { flex: none; margin: 0 auto; }
 .chat-shell.narrow .chat-empty:has(> .chat-empty-machine > *) { padding: 12px 10px;
   --mc-stick-gap: 12px; }

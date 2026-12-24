@@ -48,7 +48,10 @@ pub(super) fn facts(m: &DecisionLabModel) -> Vec<Fact> {
                 });
             }
             if let Some(t) = &f.decision_type {
-                out.push(fact(t.clone(), "decision.type, from the GGUF header"));
+                out.push(fact(
+                    t.clone(),
+                    "The decision type its GGUF header declares",
+                ));
             }
             if let Some(s) = f.shape {
                 out.push(fact(
@@ -61,10 +64,12 @@ pub(super) fn facts(m: &DecisionLabModel) -> Vec<Fact> {
                     format!("ctx {n}"),
                     "One slot's context, as the running server's /props says",
                 )),
-                (None, Some(n)) => out.push(fact(format!("ctx {n}"), "The row's ctx_size")),
+                (None, Some(n)) => {
+                    out.push(fact(format!("ctx {n}"), "The context size its row sets"))
+                }
                 (None, None) => out.push(fact(
                     "ctx default",
-                    "The row sets no ctx_size: llama-server's default applies",
+                    "Its row sets no context size: llama-server's default applies",
                 )),
             }
             out.push(fact(
@@ -79,27 +84,32 @@ pub(super) fn facts(m: &DecisionLabModel) -> Vec<Fact> {
             if let Some(h) = f.max_head_tokens {
                 out.push(fact(
                     format!("head {h}"),
-                    "decision.max_head_tokens, from the header: past it llama.cpp truncates a question and its options",
+                    "The most tokens a question and its options may take, from the GGUF header: past it llama.cpp truncates them",
                 ));
             }
             out.push(match (f.backend, f.threads_in_effect) {
                 (DecisionBackend::Cpu, Some(t)) => fact(
                     format!("CPU, {t} threads"),
-                    format!("backend cpu; threads {}", f.threads_source.label()),
+                    format!("Runs on the CPU; {}", threads_words(f.threads_source)),
                 ),
                 (DecisionBackend::Cpu, None) => {
-                    fact("CPU", "backend cpu; llama-server picks the threads")
+                    fact("CPU", "Runs on the CPU; llama-server picks the threads")
                 }
-                (DecisionBackend::Gpu, _) => fact("GPU", "backend gpu: the GPU hold pauses it"),
+                (DecisionBackend::Gpu, _) => {
+                    fact("GPU", "Runs on the graphics card: the GPU hold pauses it")
+                }
             });
         }
         None if !m.local => {
             out.push(fact(
                 format!("cloud · {}", m.owner),
-                "A cloud alias or catalog entry of task decision",
+                "A cloud alias or catalog entry that answers decisions",
             ));
             if let Some(c) = m.context_length {
-                out.push(fact(format!("ctx {c}"), "The catalog's context_length"));
+                out.push(fact(
+                    format!("ctx {c}"),
+                    "The context length the catalog names",
+                ));
             }
         }
         None => {}
@@ -127,6 +137,18 @@ pub(super) fn facts(m: &DecisionLabModel) -> Vec<Fact> {
         });
     }
     out
+}
+
+/// Where a CPU row's thread count comes from, as the facts tooltip says it.
+fn threads_words(source: lmgw_api_types::aux_engine::AuxThreadsSource) -> &'static str {
+    use lmgw_api_types::aux_engine::AuxThreadsSource as S;
+    match source {
+        S::Row => "its threads as its row sets them",
+        S::Args => "its threads as its row's extra args set them",
+        S::Cores => "one thread per physical core",
+        S::LogicalCpus => "one thread per logical CPU (the core topology did not read)",
+        S::LlamaServer => "llama-server picks the threads",
+    }
 }
 
 /// The container state's chip: (class, words).
@@ -316,6 +338,18 @@ mod tests {
                 "text only"
             ]
         );
+    }
+
+    /// The tooltips say in words what the pills abbreviate: no key name.
+    #[test]
+    fn the_tooltips_name_no_keys() {
+        let f = facts(&laya());
+        for t in f.iter().map(|f| &f.title) {
+            assert!(!t.contains('_') && !t.contains("decision."), "{t}");
+        }
+        assert!(f
+            .iter()
+            .any(|f| f.title == "Runs on the CPU; one thread per physical core"));
     }
 
     #[test]

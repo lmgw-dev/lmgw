@@ -15,7 +15,7 @@ mod nav;
 mod view;
 
 pub use logic::{query_keeping, query_without};
-pub use nav::{ListNav, ListRefs, Nav};
+pub use nav::{Deleting, ListNav, ListRefs, Nav};
 pub use view::{GroupHead, ListBox, ListEmpty, ListHead, ListNotice, ListSearch};
 
 /// A path segment: what would end or split it is escaped.

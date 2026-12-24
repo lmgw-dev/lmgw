@@ -198,6 +198,9 @@ struct ChatRunner {
     /// What the turn's content lost to the thread's own model before any
     /// route was taken (`Turn::degraded`), for every call's row.
     turn_degraded: Option<String>,
+    /// Whom every call's row is charged to, and the thread it is a turn of
+    /// (`Turn::key`).
+    key: crate::proxy::KeyRef,
     /// What the last model call went out as: the overrides its route
     /// dropped, and who answered — for the `done` event and the saved reply.
     answering: Mutex<Answering>,
@@ -209,6 +212,11 @@ struct Answering {
     answered_by: Option<String>,
     /// The last model call went to a llama-server (`SentAs::llama_server`).
     llama_server: bool,
+    /// The route the last model call went out on, and why a fallback
+    /// answered on it: what the title its first reply may earn is asked of
+    /// (`chat::model_title`).
+    route: Option<Route>,
+    fallback: Option<crate::gate::FallbackReason>,
     /// How the last model call's reasoning off went out, and whether it
     /// reasoned anyway (model-capabilities design §5.6).
     fitted: Option<proxy::reasoning_fit::Fitted>,
@@ -307,6 +315,8 @@ impl PerRoute for ChatRunner {
                 ignored: fit.ignored,
                 answered_by,
                 llama_server: route.upstream.kind == crate::config::UpstreamKind::LlamaServer,
+                route: Some(route.clone()),
+                fallback: headers.fallback_reason(),
                 fitted: None,
                 degraded,
             };
@@ -377,7 +387,7 @@ impl TurnRunner for ChatRunner {
                         opened.headers.fallback_reason(),
                         ir,
                         self.proto,
-                        self.caller.key(),
+                        self.key.clone(),
                         deadline.saturating_sub(started.elapsed()),
                         sink,
                         Some((self, Some(&opened.headers))),
@@ -391,7 +401,7 @@ impl TurnRunner for ChatRunner {
                     let fallback = if r.gate { r.fallback } else { self.fallback };
                     refused::record(
                         &self.state,
-                        (self.caller.key(), &ir.model_alias),
+                        (self.key.clone(), &ir.model_alias),
                         self.proto,
                         route,
                         fallback,
@@ -414,7 +424,7 @@ impl TurnRunner for ChatRunner {
                 self.fallback,
                 ir,
                 self.proto,
-                self.caller.key(),
+                self.key.clone(),
                 deadline.saturating_sub(started.elapsed()),
                 sink,
                 Some((self, None)),
@@ -632,21 +642,6 @@ pub(super) async fn run_send(
     let resume = turn.take_resume();
     let started = Instant::now();
     let snap = state.snapshot();
-    // A refusal that is no gateway error (a thread with no usable tool):
-    // its message alone. A gateway error's goes with its code
-    // (`chat_turn::refuse`).
-    let refuse = |message: String| {
-        let tx = tx.clone();
-        async move {
-            let error = frames::ErrorFrame {
-                message,
-                ..Default::default()
-            };
-            let _ = tx.send(TurnFrame::of("error", &error)).await;
-            let done = frames::DoneFrame::aborted();
-            let _ = tx.send(TurnFrame::of("done", &done)).await;
-        }
-    };
     // A device's turn passes its key's scope and budget for the thread's
     // model before anything is resolved or admitted (review W3-2): the GPU
     // admission below may load the model and evict others, and a key that
@@ -660,7 +655,7 @@ pub(super) async fn run_send(
     ))
     .await
     {
-        return chat_turn::refuse(&tx, &e).await;
+        return turn.fail(&state, &tx, &e, None).await;
     }
     // The gate's routing stages — the GPU hold's re-route/refusal, like every
     // other interactive path (gpu-hold design §2). The runner below carries
@@ -683,7 +678,7 @@ pub(super) async fn run_send(
         Ok(Err(f)) => {
             // `held` for the GPU hold or a benchmark, as the plain path says.
             super::chat_voice::held_at_resolve(&tx, &ir.model_alias, &f.error).await;
-            return chat_turn::refuse(&tx, &f.error).await;
+            return turn.fail(&state, &tx, &f.error, None).await;
         }
         Err(why) => return turn.report_stop(why, &tx).await,
     };
@@ -827,7 +822,13 @@ pub(super) async fn run_send(
             "none of this thread's MCP servers offered a usable tool — check \
              them on the MCP page, or detach them under thread settings"
         };
-        return refuse(msg.to_string()).await;
+        // A refusal that is no gateway error: its message alone.
+        let error = frames::ErrorFrame {
+            message: msg.to_string(),
+            ..Default::default()
+        };
+        let frame = TurnFrame::of("error", &error);
+        return turn.fail_with(&state, &tx, frame, msg.to_string()).await;
     }
 
     // GPU admission (§9b), held for the whole loop. A refusal is reported to
@@ -876,7 +877,7 @@ pub(super) async fn run_send(
                 .await;
             }
             let sent = chat_turn::SentAs::of(chat_turn::answered_by(&snap, &f.headers), &ir);
-            return chat_turn::refuse_sent(&tx, &f.error, sent).await;
+            return turn.fail(&state, &tx, &f.error, Some(sent)).await;
         }
         Err(why) => return turn.report_stop(why, &tx).await,
     };
@@ -912,7 +913,7 @@ pub(super) async fn run_send(
             )
             .await;
             let sent = chat_turn::SentAs::of(chat_turn::answered_by(&snap, &headers), &ir);
-            return chat_turn::refuse_sent(&tx, &e, sent).await;
+            return turn.fail(&state, &tx, &e, Some(sent)).await;
         }
     };
     let llama_server = route.upstream.kind == crate::config::UpstreamKind::LlamaServer;
@@ -944,12 +945,15 @@ pub(super) async fn run_send(
             ignored: first.ignored,
             answered_by: admitted_as,
             llama_server,
+            route: None,
+            fallback: None,
             fitted: None,
             degraded: None,
         }),
         admitted: headers.clone(),
         blind: std::sync::Arc::clone(turn.blind()),
         turn_degraded: turn.degraded(),
+        key: turn.key(),
     };
     // One executor for both planes, always: with no `lmgw__*` tools attached
     // the admin half simply never matches, which is cheaper than two code
@@ -1076,8 +1080,13 @@ pub(super) async fn run_send(
     };
     // The calls a gated stop waits on (client-apps design §6.2).
     let mut waiting = None;
+    // The model's own finish, when the loop ended on one.
+    let mut finish = None;
     let (mut messages, err) = match result {
         Ok(r) => {
+            if let StopReason::Done(f) = &r.reason {
+                finish = Some(f.clone());
+            }
             if r.reason == StopReason::Approval {
                 waiting = Some(gated::pending_of(r.pending, turn.starter()));
             }
@@ -1158,6 +1167,18 @@ pub(super) async fn run_send(
     );
     let ir_json = record.and_then(|record| serde_json::to_string(&record).ok());
     let wrote_nothing = sink.text.is_empty() && sink.reasoning.is_empty() && ir_json.is_none();
+    // How it ended (`chat_turn::ends`): a loop that ended on a gated call,
+    // a client tool or a spent budget is no end of these yet.
+    let (end, end_error) = match (&stopped, &err) {
+        (Some(_), _) => chat_turn::ends::of(true, None, true, None),
+        (None, Some(e)) => chat_turn::ends::of(false, Some(&e.to_string()), !wrote_nothing, None),
+        (None, None) => match &finish {
+            Some(f @ crate::ir::FinishReason::Length) => {
+                chat_turn::ends::of(false, None, true, Some(f))
+            }
+            _ => (None, None),
+        },
+    };
     let saved = Box::pin(turn.persist(
         &state,
         Reply {
@@ -1172,19 +1193,34 @@ pub(super) async fn run_send(
             failed: err.is_some(),
             pending: waiting.clone(),
             tool_files: media_files.stored(),
+            end,
+            error: end_error.clone(),
+            error_code: None,
+            error_facts: None,
         },
     ))
     .await;
+    super::chat::model_title::after_reply(
+        &state,
+        &turn,
+        super::chat::model_title::Answered {
+            reply_id: saved.id,
+            end,
+            route: answering.route.clone(),
+            fallback: answering.fallback,
+        },
+    );
 
     // A caller that raised its own stop still reads: it gets `done`, which
     // names the partial turn just saved.
     if let Some(why) = stopped.filter(|w| *w != Stopped::Interrupted) {
         return turn.report_stop(why, &tx).await;
     }
-    // A turn that failed before it said or ran anything saves nothing, and
-    // says so as the plain path does: `done {aborted}`, no message id. Its
+    // A turn that failed before it said or ran anything saves a reply row
+    // marked failed, which later turns leave out of what they send: its
     // user message stays owed, and the next send merges with it (§7.4).
-    if err.is_some() && wrote_nothing {
+    // When even that row was not saved, `done {aborted}` with no message id.
+    if err.is_some() && wrote_nothing && !saved.saved() {
         sink.say(TurnFrame::of("done", &frames::DoneFrame::aborted()))
             .await;
         return;
@@ -1232,6 +1268,8 @@ pub(super) async fn run_send(
             // said only when it did, as on the plain path.
             images_note: turn.blind().note(),
             pending_approvals,
+            end: end.filter(|_| saved.saved()),
+            error: end_error.filter(|_| saved.saved()),
         }),
     };
     sink.say(TurnFrame::of("done", &done)).await;

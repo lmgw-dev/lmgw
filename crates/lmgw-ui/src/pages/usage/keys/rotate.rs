@@ -53,10 +53,12 @@ pub(super) fn rotate_dialogs(refresh: RwSignal<u32>) -> (Callback<KeyRow>, impl 
                             // durable as the page under it: the key is on
                             // screen, and the login card is holding it too.
                             crate::session::carry_key(&key);
-                            toasts.err(format!("key rotated, but this tab did not re-log-in: {e}"));
+                            toasts.err(format!(
+                                "Key rotated, but this tab did not sign in again: {e}"
+                            ));
                         }
                     }
-                    toasts.ok(msg);
+                    toasts.ok_for("Rotating the key", msg);
                     // A refetch on a dead cookie answers 401, which raises the
                     // gate and takes this modal — and the readable copy of the
                     // key — down with it. Signing back in re-runs the page
@@ -65,7 +67,7 @@ pub(super) fn rotate_dialogs(refresh: RwSignal<u32>) -> (Callback<KeyRow>, impl 
                         refresh.update(|v| *v = v.wrapping_add(1));
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Rotating the key", e),
             }
         });
     };
@@ -78,7 +80,7 @@ pub(super) fn rotate_dialogs(refresh: RwSignal<u32>) -> (Callback<KeyRow>, impl 
         // What rotating this particular key costs, before the click: the
         // dashboard key is every browser's session, the others are
         // whatever config presents them.
-        <Modal open=rotate_open title="Rotate this owner key">
+        <Modal open=rotate_open title="Rotate owner key">
             <p class="dim">
                 "The key is replaced in one write — there is no grace window. Anything "
                 "holding the old one is locked out at once."
@@ -112,7 +114,7 @@ pub(super) fn rotate_dialogs(refresh: RwSignal<u32>) -> (Callback<KeyRow>, impl 
                     "Cancel"
                 </button>
                 <button class="btn danger" on:click=rotate>
-                    "Rotate the key"
+                    "Rotate key"
                 </button>
             </ModalFooter>
         </Modal>

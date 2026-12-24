@@ -693,10 +693,13 @@ pub(crate) async fn send_built(
     send_with(rb, timeout, false).await
 }
 
-/// [`send_built`], and with `cloud` a connect that failed is
-/// [`GatewayError::Unreachable`]: nothing reached the upstream (openai
-/// egress design §14.4). A local container's stays `Transport`, which the
-/// dead-container recovery reads.
+/// [`send_built`], and with `cloud` a connect that failed, or a redirect
+/// the upstream client did not follow ([`crate::redirect`]), is
+/// [`GatewayError::Unreachable`]: nothing ran upstream and nothing reached
+/// the client (openai egress design §14.4). A local container's stays
+/// `Transport`, which the dead-container recovery reads. A redirect the
+/// client handed back unjudged (an upload's, [`crate::redirect::handed_back`])
+/// fails the send in the same words, `Unreachable` with `cloud`.
 async fn send_with(
     rb: reqwest::RequestBuilder,
     timeout: Option<Duration>,
@@ -708,13 +711,32 @@ async fn send_with(
             .map_err(|_| GatewayError::Timeout)?,
         None => rb.send().await,
     };
-    sent.map_err(|e| {
-        if cloud && e.is_connect() && !e.is_timeout() {
-            GatewayError::Unreachable(e.to_string())
+    let resp = sent.map_err(|e| {
+        if cloud && unreached(&e) {
+            GatewayError::Unreachable(crate::redirect::describe(&e))
         } else {
             GatewayError::from(e)
         }
-    })
+    })?;
+    // A redirect of an upload, handed back unjudged: said in the words of a
+    // refused one; nothing ran upstream either.
+    match crate::redirect::handed_back(&resp) {
+        Some(redirect) if cloud => Err(GatewayError::Unreachable(redirect.to_string())),
+        Some(redirect) => Err(GatewayError::Upstream {
+            status: resp.status().as_u16(),
+            provider_type: None,
+            message: redirect.to_string(),
+        }),
+        None => Ok(resp),
+    }
+}
+
+/// Whether a cloud send's `e` means the upstream was not reached: the
+/// connect failed, or it answered a redirect the upstream client did not
+/// follow. Either way nothing ran upstream.
+pub(crate) fn unreached(e: &reqwest::Error) -> bool {
+    (e.is_connect() && !e.is_timeout())
+        || crate::redirect::refused_in(e, std::error::Error::source).is_some()
 }
 
 impl std::fmt::Debug for LocalHold {

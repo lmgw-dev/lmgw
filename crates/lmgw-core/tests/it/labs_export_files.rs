@@ -146,7 +146,7 @@ fn unzip(body: Vec<u8>) -> (Vec<(String, Vec<u8>)>, Vec<LabFilesManifestLine>) {
         let mut f = zip.by_index(i).unwrap();
         let mut bytes = Vec::new();
         f.read_to_end(&mut bytes).unwrap();
-        files.push((f.name().to_string(), bytes));
+        files.push((f.name().unwrap().into_owned(), bytes));
     }
     let manifest = files
         .iter()

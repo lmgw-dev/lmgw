@@ -16,6 +16,8 @@ use super::chat_approvals::merge_cards;
 /// counts and tool record):
 /// - its text, reasoning, voice, origin, token counts, model and the alias
 ///   that answered, the images note, its notices, its attachments;
+/// - how it ended (its end, error, code and facts) and which of its
+///   message's answers it is (its `variants`, the pager's);
 /// - a user message's knowledge picks, and an answer's retrieval, which is
 ///   the stored one of the user message before it;
 /// - the tool record: cleared when the row has none, made (by `make`, under
@@ -71,6 +73,37 @@ pub(super) fn patch(
     );
     take(m.task.with_untracked(|t| *t != r.task), &|| {
         m.task.set(r.task.clone())
+    });
+    take(m.following.get_untracked() != r.following, &|| {
+        m.following.set(r.following)
+    });
+    take(
+        m.resend_deletes.get_untracked() != r.resend_deletes,
+        &|| m.resend_deletes.set(r.resend_deletes),
+    );
+    // How it ended: a reply continued or edited elsewhere ends anew.
+    take(m.end.get_untracked() != r.end, &|| m.end.set(r.end));
+    take(m.error.with_untracked(|e| *e != r.error), &|| {
+        m.error.set(r.error.clone())
+    });
+    take(m.error_code.with_untracked(|c| *c != r.error_code), &|| {
+        m.error_code.set(r.error_code.clone())
+    });
+    take(
+        m.error_facts.with_untracked(|f| *f != r.error_facts),
+        &|| m.error_facts.set(r.error_facts.clone()),
+    );
+    // Which of its message's answers it is: a regenerate or a delete
+    // elsewhere adds or takes one.
+    take(m.variants.with_untracked(|v| *v != r.variants), &|| {
+        m.variants.set(r.variants.clone())
+    });
+    let gpu_setup = r
+        .error
+        .clone()
+        .filter(|_| r.error_code.as_deref() == Some(crate::chat_machine::GPU_SETUP));
+    take(m.gpu_setup.with_untracked(|g| *g != gpu_setup), &|| {
+        m.gpu_setup.set(gpu_setup.clone())
     });
     let at = Some(r.created_at.clone()).filter(|a| !a.is_empty());
     take(m.created_at.with_untracked(|a| *a != at), &|| {
@@ -286,6 +319,36 @@ mod tests {
         assert!(patch(&m, &rows, 1, make));
         assert_eq!(m.tools.with_untracked(Vec::len), 1);
         assert_eq!(m.context.get_untracked(), Some(retrieved));
+    }
+
+    /// Another window answered the message again or deleted an answer: the
+    /// pager follows the stored numbers, and goes with the last other answer.
+    #[test]
+    fn the_answers_a_message_has_follow_the_stored_row() {
+        use lmgw_api_types::chat_threads::Variants;
+        let m = new_msg(1, "assistant", "answer".into());
+        let two = Variants {
+            index: 2,
+            count: 2,
+            ids: vec![2, 5],
+        };
+        let rows = |v: Option<Variants>| {
+            vec![MsgRow {
+                id: 5,
+                role: "assistant".into(),
+                content: "answer".into(),
+                variants: v,
+                ..Default::default()
+            }]
+        };
+        assert!(patch(&m, &rows(Some(two.clone())), 0, no_make()));
+        assert_eq!(m.variants.get_untracked(), Some(two.clone()));
+        assert!(
+            !patch(&m, &rows(Some(two)), 0, no_make()),
+            "the same: nothing moves"
+        );
+        assert!(patch(&m, &rows(None), 0, no_make()));
+        assert_eq!(m.variants.get_untracked(), None);
     }
 
     /// A late MCP task result (MCP Tasks design §6): its task facts and its

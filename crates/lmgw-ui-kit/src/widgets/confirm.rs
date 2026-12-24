@@ -8,6 +8,10 @@
 //! is a one-click delete waiting for a stray click. And the second click of
 //! a double-click is not an answer: it lands on the armed button that just
 //! took the first one's place ([`is_second_press`]).
+//!
+//! Where it asks: only in a row of a data table, or in a row of a list
+//! inside a popover (where a dialog would close the popover). Every other
+//! delete asks with the dialog, [`super::ConfirmDelete`].
 
 use std::time::Duration;
 
@@ -42,11 +46,22 @@ pub fn ConfirmButton(
     #[prop(optional)]
     class: Option<&'static str>,
     #[prop(into, default = false.into())] disabled: Signal<bool>,
+    /// What it confirmed runs: the resting button keeps the focus (it is
+    /// `aria-disabled` and `aria-busy`, not `disabled`, [`super::Busy`]), so
+    /// a keyboard user is still on it when the answer is a refusal, and a
+    /// press does nothing.
+    #[prop(into, default = false.into())]
+    busy: Signal<bool>,
     #[prop(optional, into)] title: Option<TextProp>,
     /// Drawn before the label on the resting button (an icon-only button has
     /// an empty label and says what it does in `title`).
     #[prop(optional, into)]
     icon: Option<ViewFn>,
+    /// Arms the button again each time it moves (never at its first value):
+    /// an action the server refused because what it acts on changed asks
+    /// again, with the question as it reads now.
+    #[prop(optional, into)]
+    ask_again: Option<Signal<u32>>,
 ) -> impl IntoView {
     let class = class.unwrap_or("btn ghost sm");
     let has = |c: &str| class.split_whitespace().any(|x| x == c);
@@ -61,14 +76,20 @@ pub fn ConfirmButton(
         "btn ghost confirm-cancel"
     };
 
+    let busy = super::Busy::new(busy);
     let armed = RwSignal::new(false);
     let armed_at = StoredValue::new(0.0_f64);
     let timer = StoredValue::new(None::<TimeoutHandle>);
     // A press that started inside: the focus move it causes is not "left".
     let pressing = StoredValue::new(false);
     // Hand focus back to the resting button once it is mounted again (Esc,
-    // ✕): a keyboard user stays on the row instead of landing on <body>.
+    // ✕, and the confirm itself): a keyboard user stays on the row instead
+    // of landing on <body>.
     let refocus = StoredValue::new(false);
+    // The confirm's: what it does may take the row away later (a delete, once
+    // its list is read again), and the focus goes on to the same button in
+    // the row that took its place ([`super::focus::follow`]).
+    let confirmed = StoredValue::new(false);
     let wrap: NodeRef<html::Span> = NodeRef::new();
     let rest_btn: NodeRef<html::Button> = NodeRef::new();
     let armed_btn: NodeRef<html::Button> = NodeRef::new();
@@ -103,6 +124,15 @@ pub fn ConfirmButton(
             h.clear();
         }
     });
+    if let Some(again) = ask_again {
+        Effect::new(move |seen: Option<u32>| {
+            let now = again.get();
+            if seen.is_some_and(|s| s != now) && !disabled.get_untracked() && !busy.is_busy() {
+                arm();
+            }
+            now
+        });
+    }
     // The armed button takes focus as it appears, so Esc and focus-out mean
     // something from the first moment. The pair is wider than the button it
     // replaced, and in a table card that scrolls sideways the question could
@@ -123,7 +153,11 @@ pub fn ConfirmButton(
             if refocus.get_value() {
                 refocus.set_value(false);
                 let _ = b.focus();
+                if confirmed.get_value() && !super::focus::focus_lost() {
+                    super::focus::follow(&b);
+                }
             }
+            confirmed.set_value(false);
         }
     });
 
@@ -146,7 +180,11 @@ pub fn ConfirmButton(
                 }
             }
             on:focusout=move |ev| {
-                if !armed.get_untracked() || pressing.get_value() {
+                // Also fired as the pair is taken out of the document with
+                // the focus on it, after its owner went: then nothing.
+                if armed.try_get_untracked() != Some(true)
+                    || pressing.try_get_value().unwrap_or(true)
+                {
                     return;
                 }
                 // Only focus leaving the armed pair counts. The resting button
@@ -184,9 +222,11 @@ pub fn ConfirmButton(
                             node_ref=rest_btn
                             title=tip
                             disabled=move || disabled.get()
+                            aria-disabled=busy.aria_disabled()
+                            aria-busy=busy.aria_busy()
                             on:click=move |_| {
                                 pressing.set_value(false);
-                                if !disabled.get_untracked() {
+                                if !disabled.get_untracked() && !busy.is_busy() {
                                     arm();
                                 }
                             }
@@ -209,7 +249,8 @@ pub fn ConfirmButton(
                         if is_second_press(ev.detail(), since) {
                             return;
                         }
-                        disarm(false);
+                        confirmed.set_value(true);
+                        disarm(focus_inside());
                         on_confirm.run(());
                     }
                 >

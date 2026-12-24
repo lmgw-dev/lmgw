@@ -47,7 +47,7 @@ use crate::runtime::Class;
 /// Which setting a reached model or upstream serves, and through what.
 #[derive(Debug, Clone)]
 struct Why {
-    /// The setting, as Settings › Documents names it.
+    /// The setting, as Settings › Document conversion names it.
     setting: &'static str,
     /// The model it names.
     model: String,
@@ -333,7 +333,7 @@ pub(in crate::mcp::selfadmin) fn refusal(
     };
     Some(format!(
         "{name} cannot change this through lmgw's admin tools: it would change where {} \
-         '{}', chosen on Settings › Documents, sends callers' documents{via}{free}. The owner \
+         '{}', chosen on Settings › Document conversion, sends callers' documents{via}{free}. The owner \
          changes it in the dashboard. Nothing was changed",
         hit.setting, hit.model
     ))

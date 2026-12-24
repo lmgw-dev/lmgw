@@ -445,7 +445,7 @@ impl ToolScope {
         if selfadmin::owns(name) && !self.self_admin {
             return format!(
                 "{name} — the lmgw__* self-admin tools need an owner credential or a device \
-                 the owner allowed lmgw's admin tools; a client key, an agent token or any \
+                 the owner allowed lmgw's admin tools; a client key, an agent key or any \
                  other device does not reach the gateway's configuration"
             );
         }

@@ -46,6 +46,10 @@ mod credential_move;
 pub use credential_move::RowWriter;
 mod upstream_settle;
 pub use upstream_settle::*;
+/// The plain sentences a row's save answers for a missing field, an address
+/// that is not one and a name another row holds.
+mod row_words;
+pub(crate) use row_words::*;
 pub(crate) mod ladder_checks;
 pub use ladder_checks::*;
 mod local_model;
@@ -79,9 +83,16 @@ pub use mcp_server::*;
 mod hold;
 mod model_find;
 pub use hold::*;
-pub use model_find::model_find;
+pub use model_find::{model_find, LiveHeaders};
 mod container_actions;
 pub use container_actions::*;
+/// The local models whose last start failed, until their next start.
+mod failed_starts;
+pub use failed_starts::FailedStarts;
+mod stopped_by_itself;
+pub use stopped_by_itself::StoppedByItself;
+/// What a save or delete that dropped a row's container says of it.
+mod dropped_words;
 mod settings_patch;
 pub use settings_patch::*;
 mod chat_voice_settings;

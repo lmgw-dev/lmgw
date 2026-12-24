@@ -9,7 +9,9 @@
 use leptos::prelude::*;
 
 /// `<section class="sec">` → `.sec-head` (caret + eyebrow title, `.count`,
-/// `.sec-summary` while closed, `.sec-actions`) and `.sec-body`.
+/// `.sec-summary` while closed, `.sec-actions`) and `.sec-body`. The toggle
+/// sits inside a heading (`<h2>` unless `level` says otherwise: 3 or 4), so a
+/// reader's heading list holds the page's sections.
 ///
 /// The body is hidden with the `hidden` attribute, not unmounted, so a form
 /// inside keeps what was typed into it when the section folds. `lazy` defers
@@ -35,6 +37,9 @@ pub fn Section(
     open: Option<RwSignal<bool>>,
     #[prop(optional, into)] force_open: Option<Signal<bool>>,
     #[prop(optional)] lazy: bool,
+    /// The heading level of the title: 2 (the default), 3 or 4.
+    #[prop(default = 2)]
+    level: u8,
     /// Right-aligned controls in the head; they stay usable while folded.
     #[prop(optional, into)]
     actions: Option<ViewFn>,
@@ -55,20 +60,29 @@ pub fn Section(
     });
     let tip = move || forced().then_some("Held open while a filter is active");
 
+    let toggle = view! {
+        <button
+            type="button"
+            class="sec-toggle"
+            aria-expanded=move || shown().to_string()
+            disabled=forced
+            title=tip
+            on:click=move |_| open.update(|o| *o = !*o)
+        >
+            <span class="caret-icon" aria-hidden="true">"▸"</span>
+            <span class="sec-title">{move || title.get()}</span>
+        </button>
+    };
+    let heading = match level {
+        3 => view! { <h3 class="sec-h">{toggle}</h3> }.into_any(),
+        4 => view! { <h4 class="sec-h">{toggle}</h4> }.into_any(),
+        _ => view! { <h2 class="sec-h">{toggle}</h2> }.into_any(),
+    };
+
     view! {
         <section class="sec" class:closed=move || !shown()>
             <div class="sec-head">
-                <button
-                    type="button"
-                    class="sec-toggle"
-                    aria-expanded=move || shown().to_string()
-                    disabled=forced
-                    title=tip
-                    on:click=move |_| open.update(|o| *o = !*o)
-                >
-                    <span class="caret-icon" aria-hidden="true">"▸"</span>
-                    <span class="sec-title">{move || title.get()}</span>
-                </button>
+                {heading}
                 {count.map(|c| view! { <span class="count">{move || c.get()}</span> })}
                 {summary
                     .map(|s| {

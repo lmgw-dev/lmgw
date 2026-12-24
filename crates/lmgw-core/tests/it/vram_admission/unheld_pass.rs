@@ -1,9 +1,11 @@
 //! What the reconciliation pass after boot must leave alone, and how it
 //! behaves when it cannot finish (`registry/unheld.rs`): a start in flight;
-//! a benchmark's, an agent's, another lmgw's and an owner-less container; a
+//! a benchmark's, an agent's, an MCP server's, another lmgw's and an
+//! owner-less container (and the boot's reconciliation an MCP server's); a
 //! container still loading; two passes at once; a container it cannot remove;
 //! a stop landing on one of its removals.
 
+use lmgw_core::mcp::container::LABEL_MCP;
 use lmgw_core::runtime::argv::OWNER_LABEL;
 use lmgw_core::runtime::registry::RuntimeState;
 use lmgw_core::runtime::Class;
@@ -27,6 +29,44 @@ fn row(name: &str, labels: &[(&str, &str)]) -> Value {
         all.insert(k.to_string(), v.to_string());
     }
     json!({"Names": [name], "Labels": all, "State": "running", "Created": 0})
+}
+
+/// A `podman ps` row of an isolated MCP server's container under the
+/// fixture's prefix, running: the labels `mcp::container` gives it, and no
+/// model's.
+fn mcp_row(name: &str) -> Value {
+    json!({"Names": [name], "State": "running", "Created": 0, "Labels": {
+        "lmgw.instance": "lmgw",
+        LABEL_MCP: "4",
+    }})
+}
+
+/// The boot's reconciliation leaves an isolated MCP server's container
+/// alone, created (between its `podman create` and its `podman start`, as
+/// the boot's own connects make it beside this pass) or running: neither is
+/// adopted, removed or named. It removed the created one as "not running"
+/// and the running one for its missing `lmgw.class`, so the server's first
+/// connect after a boot failed.
+#[tokio::test]
+async fn the_boot_reconciliation_leaves_mcp_server_containers_alone() {
+    let f = fixture(16 * GIB, 6 * GIB, 3 * GIB, 512).await;
+    {
+        let mut created = mcp_row("mcp-files-2");
+        created["State"] = json!("created");
+        f.world().extra_ps = vec![mcp_row("mcp-files-1"), created];
+    }
+    let report = f.state.runtime().reconcile("lmgw", &[]).await;
+    assert!(report.listed, "{report:?}");
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert!(report.adopted.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    for name in ["mcp-files-1", "mcp-files-2"] {
+        assert!(
+            touched(&f, name).is_empty(),
+            "{name}: {:?}",
+            touched(&f, name)
+        );
+    }
 }
 
 /// The calls that named `name` beyond the listing itself.
@@ -68,7 +108,7 @@ async fn a_start_in_flight_is_left_to_finish() {
 }
 
 #[tokio::test]
-async fn benchmark_agent_foreign_and_ownerless_containers_are_left_alone() {
+async fn benchmark_agent_mcp_foreign_and_ownerless_containers_are_left_alone() {
     let f = fixture(16 * GIB, 6 * GIB, 3 * GIB, 512).await;
     f.world().reports = true;
     let me = f.state.builds.instance_id().to_string();
@@ -94,6 +134,9 @@ async fn benchmark_agent_foreign_and_ownerless_containers_are_left_alone() {
             ),
             row("lmgw-chat-theirs-1", &[(OWNER_LABEL, "0ther0")]),
             row("lmgw-chat-old-1", &[]),
+            // An isolated MCP server's container: it carries no owner label
+            // and is no model's, and its session owns it.
+            mcp_row("mcp-files-1"),
         ];
     }
 
@@ -107,6 +150,7 @@ async fn benchmark_agent_foreign_and_ownerless_containers_are_left_alone() {
         "lmgw-agent-x-1",
         "lmgw-chat-theirs-1",
         "lmgw-chat-old-1",
+        "mcp-files-1",
     ] {
         assert!(
             touched(&f, name).is_empty(),

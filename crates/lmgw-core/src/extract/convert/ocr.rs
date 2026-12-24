@@ -133,7 +133,7 @@ pub struct Setup {
     /// What tesseract may reach where it runs confined
     /// (`confine::tesseract`, its language data's directory from the probe).
     /// `None`: it runs with its limits alone (the reason is in the log and
-    /// on Settings › Documents).
+    /// on Settings › Document conversion).
     pub rules: Option<std::sync::Arc<lmgw_doc_reader::sandbox::Confine>>,
 }
 

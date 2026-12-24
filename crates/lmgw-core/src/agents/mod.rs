@@ -629,8 +629,10 @@ pub async fn runtime_warnings(
                 out.push(AgentWarning::new(
                     "image_absent_pull_never",
                     format!(
-                        "The image '{image}' is not on this box and run.pull is 'never', so Start \
-                         would fail rather than download it. Pull it, or set run.pull."
+                        "The image '{image}' is not on this machine and this agent never \
+                         downloads its image, so Start would fail. Pull image on the agent's \
+                         page pulls it once; a manifest whose pull policy is 'missing' pulls it \
+                         whenever it is not here."
                     ),
                     true,
                 ));

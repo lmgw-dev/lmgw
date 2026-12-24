@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-folders.json --token <token> --base http://127.0.0.1:8899. Wipes every chat thread and folder of that instance first.'"
+  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-folders.json --token <token> --base http://127.0.0.1:8899. Wipes every chat thread and folder of that instance first.'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=await j('/chat/api/folders');for(const x of f.folders)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});return 'clean'})()"
@@ -33,13 +33,13 @@
   "label": "the folder is named Projects"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -95,13 +95,13 @@
   "label": "defaults stored: model, prompt, top_k; the rest unset"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 0
  },
  {
@@ -142,7 +142,8 @@
   "wait": 0.6
  },
  {
-  "click": ".chat-col .msg-actions .btn.danger"
+  "expect": "!document.querySelector('.chat-col .msg-actions .confirm .btn.danger')",
+  "label": "Regenerate asks nothing first"
  },
  {
   "wait": 1.6
@@ -223,23 +224,23 @@
   "label": "dropped on No folder: it left the folder"
  },
  {
-  "click": ".thread-row:not(.nested) .row-menu-btn"
+  "click": ".thread-row:not(.nested) + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "js": "[...document.querySelectorAll('.thread-row:not(.nested) .menu-pop .menu-item')].map(e=>e.textContent).join('|')"
+  "js": "[...document.querySelectorAll('.thread-row:not(.nested) + .thread-row-menu .menu-pop .menu-item')].map(e=>e.textContent).join('|')"
  },
  {
-  "expect": "[...document.querySelectorAll('.thread-row:not(.nested) .menu-pop .menu-item')].some(e=>e.textContent==='Move to…')",
+  "expect": "[...document.querySelectorAll('.thread-row:not(.nested) + .thread-row-menu .menu-pop .menu-item')].some(e=>e.textContent==='Move to…')",
   "label": "the row menu has Move to…"
  },
  {
-  "js": "[...document.querySelectorAll('.thread-row:not(.nested) .menu-pop .menu-item')].find(e=>e.textContent==='Move to…').getBoundingClientRect().top>0"
+  "js": "[...document.querySelectorAll('.thread-row:not(.nested) + .thread-row-menu .menu-pop .menu-item')].find(e=>e.textContent==='Move to…').getBoundingClientRect().top>0"
  },
  {
-  "click": ".thread-row:not(.nested) .menu-pop .menu-item",
+  "click": ".thread-row:not(.nested) + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -321,13 +322,13 @@
   "wait": 1.2
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 5
  },
  {
@@ -337,11 +338,15 @@
   "shot": "chat-folders-delete"
  },
  {
-  "expect": "[...document.querySelectorAll('dialog[open] .btn')].some(b=>b.textContent.includes('keep the chats'))",
+  "expect": "[...document.querySelectorAll('dialog[open] .btn')].some(b=>b.textContent.includes('keep the conversations'))",
   "label": "the delete dialog offers keeping the chats"
  },
  {
-  "click": "dialog[open] .modal-foot .btn:not(.ghost):not(.danger)"
+  "expect": "document.activeElement&&document.activeElement.textContent.trim()==='Keep it'&&!document.querySelector('dialog[open] .modal-foot .btn.ghost')",
+  "label": "the delete asks once, its safe answer focused"
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn[title^='The conversations stay']"
  },
  {
   "wait": 1.2
@@ -364,29 +369,21 @@
   "wait": 1.2
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 5
  },
  {
   "wait": 0.6
  },
  {
-  "click": "dialog[open] .modal-foot .btn.danger"
- },
- {
-  "wait": 0.6
- },
- {
-  "js": "[...document.querySelectorAll('dialog[open] .modal-foot .btn')].map(b=>b.textContent).join('|')"
- },
- {
-  "wait": 0.6
+  "expect": "[...document.querySelectorAll('dialog[open] .modal-foot .btn')].map(b=>b.textContent.trim()).join('|')==='Keep it|Delete folder, keep the conversations|Delete folder and its 1 conversation'",
+  "label": "one question: Keep it, keep the conversations, or delete it with its 1 conversation"
  },
  {
   "click": "dialog[open] .modal-foot .btn.danger"
@@ -401,5 +398,656 @@
  {
   "expect": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const t=(await j('/chat/api/threads?archived=all')).threads;return t.length===2})()",
   "label": "its thread was deleted with it, the others stay"
+ },
+ {
+  "js": "'Deleting the last conversation of a folder hands the focus to the one before it in that folder, not to the next folder: the row the page opens when the deleted one was the open one.'"
+ },
+ {
+  "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const a=await j('/chat/api/folders',{name:'Next A'});const b=await j('/chat/api/folders',{name:'Next B'});const ids={};for(const [n,f] of [['a1',a.id],['a2',a.id],['b1',b.id]]){const t=await j('/chat/api/threads',{folder_id:f});ids[n]=t.id;await j('/chat/api/threads/'+t.id+'/title',{title:'Next '+n});await new Promise(r=>setTimeout(r,1100))}sessionStorage.setItem('next-ids',JSON.stringify(ids));return JSON.stringify(ids)})()"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "until": "document.querySelector('.thread-row[data-thread=\"'+JSON.parse(sessionStorage.getItem('next-ids')).a1+'\"]')&&document.querySelector('.thread-row[data-thread=\"'+JSON.parse(sessionStorage.getItem('next-ids')).b1+'\"]')",
+  "timeout": 10
+ },
+ {
+  "js": "document.querySelector('.thread-row[data-thread=\"'+JSON.parse(sessionStorage.getItem('next-ids')).a1+'\"]').focus(), true"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "[...document.querySelectorAll(':popover-open .menu-item')].find(e=>e.textContent.trim()==='Delete…').click(), true"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!document.querySelector('.thread-row[data-thread=\"'+JSON.parse(sessionStorage.getItem('next-ids')).a1+'\"]')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "document.activeElement===document.querySelector('.thread-row[data-thread=\"'+JSON.parse(sessionStorage.getItem('next-ids')).a2+'\"]')",
+  "label": "the last conversation of a folder deleted: the one before it in the folder takes the focus"
+ },
+ {
+  "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=(await j('/chat/api/folders')).folders.filter(x=>x.name.startsWith('Next '));for(const x of f)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});sessionStorage.removeItem('next-ids');return 'cleaned'})()"
+ },
+ {
+  "js": "'What opens after a delete: the open conversation deleted from its menu opens the row that takes the focus (the next shown row, else the one before, in its own folder); none: the page says no conversation is open and the focus is on the search. A conversation that is not open leaves the open one alone; a failed delete changes nothing. scripts/drive/chat-delete-next.js names the conversations.'"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"r1\", null], [\"r2\", null], [\"r3\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "until": "!!__dn.row(\"r3\")",
+  "timeout": 10
+ },
+ {
+  "expect": "__dn.open('r2').then(r=>r==='r2')",
+  "label": "'Del r2' opens"
+ },
+ {
+  "js": "__dn.focusRow('r2')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('r2')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"r1\",\"current\":\"r1\",\"focus\":\"r1\"}'",
+  "label": "the open conversation deleted: the next row opens and has the focus"
+ },
+ {
+  "expect": "__dn.open('r1').then(r=>r==='r1')",
+  "label": "'Del r1' opens"
+ },
+ {
+  "js": "__dn.focusRow('r1')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('r1')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"r3\",\"current\":\"r3\",\"focus\":\"r3\"}'",
+  "label": "the last row deleted while open: the one before it opens and has the focus"
+ },
+ {
+  "expect": "__dn.open('r3').then(r=>r==='r3')",
+  "label": "'Del r3' opens"
+ },
+ {
+  "js": "__dn.focusRow('r3')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('r3')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"none\",\"current\":null,\"focus\":\"search\"}'",
+  "label": "the only row deleted while open: none opens, the focus is on the search"
+ },
+ {
+  "expect": "location.search===''&&document.querySelector('.status-page .sp-title')?.textContent.trim()==='No conversation open'",
+  "label": "and the page says no conversation is open, at bare /chat"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"f1\", \"F\"], [\"f2\", \"F\"], [\"o1\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "until": "!!__dn.row(\"o1\")",
+  "timeout": 10
+ },
+ {
+  "expect": "__dn.open('f1').then(r=>r==='f1')",
+  "label": "'Del f1' opens"
+ },
+ {
+  "js": "__dn.focusRow('f1')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('f1')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"f2\",\"current\":\"f2\",\"focus\":\"f2\"}'",
+  "label": "in a folder: the other conversation of that folder opens, not the one outside it"
+ },
+ {
+  "expect": "__dn.open('o1').then(r=>r==='o1')",
+  "label": "'Del o1' opens"
+ },
+ {
+  "js": "__dn.focusRow('f2')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('f2')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"o1\",\"current\":\"o1\",\"focus\":\"o1\"}'",
+  "label": "a conversation that is not open deleted: the open one stays open, nothing else opens"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"k1\", \"ongoing:Kai\"], [\"o1\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "until": "!!__dn.row(\"o1\")",
+  "timeout": 10
+ },
+ {
+  "expect": "__dn.open('k1').then(r=>r==='k1')",
+  "label": "'Del k1' opens"
+ },
+ {
+  "js": "__dn.focusRow('k1')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "expect": "document.querySelector('dialog[open]').textContent.includes(\"It is the current conversation of the ongoing chat 'Kai'\")",
+  "label": "the ongoing chat's current conversation: the dialog says so"
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('k1')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"none\",\"current\":null,\"focus\":\"o1\"}'",
+  "label": "deleted while open, alone in its folder: none opens (never one outside the folder), the focus on the row beside it"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"keepA\", null], [\"skip\", null], [\"keepB\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "until": "!!__dn.row(\"keepB\")",
+  "timeout": 10
+ },
+ {
+  "expect": "__dn.open('keepB').then(r=>r==='keepB')",
+  "label": "'Del keepB' opens"
+ },
+ {
+  "focus": ".dock-side input[type=search]"
+ },
+ {
+  "type": "keep"
+ },
+ {
+  "until": "!__dn.row('skip')&&!!__dn.row('keepA')",
+  "timeout": 5,
+  "label": "the search shows only 'Del keepB' and 'Del keepA'"
+ },
+ {
+  "js": "__dn.focusRow('keepB')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('keepB')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"keepA\",\"current\":\"keepA\",\"focus\":\"keepA\"}'",
+  "label": "with the search on, the next SHOWN row opens, not the one the search hides between them"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"r1\", null], [\"r2\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "until": "!!__dn.row(\"r2\")",
+  "timeout": 10
+ },
+ {
+  "expect": "__dn.open('r2').then(r=>r==='r2')",
+  "label": "'Del r2' opens"
+ },
+ {
+  "js": "__dn.failDeletes(true)"
+ },
+ {
+  "js": "__dn.focusRow('r2')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "(document.querySelector('dialog[open]')?.textContent||'').includes('Deleting the conversation failed')",
+  "timeout": 10,
+  "label": "a failed delete is said in the dialog"
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"r2\",\"current\":\"r2\",\"focus\":\"button\"}'&&!!__dn.row('r2')",
+  "label": "and nothing changes: the conversation stays open and listed"
+ },
+ {
+  "key": "Escape"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.failDeletes(false)"
+ },
+ {
+  "size": "800x600"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"r1\", null], [\"r2\", null], [\"r3\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "js": "location.href='/chat?t='+__dn.ids()['r2'], true"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "until": "!!document.querySelector('textarea.composer-input')",
+  "timeout": 10
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "click": ".chat-shell > .dock.left .dock-rail"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "__dn.focusRow('r2')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('r2')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"r1\",\"current\":null,\"focus\":\"composer\"}'",
+  "label": "at 800 px, from the list's drawer: the next row opens, the drawer goes and its composer has the focus"
+ },
+ {
+  "expect": "!document.querySelector('.chat-shell > .dock.left.peek')",
+  "label": "the drawer is closed"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "js": "__dn.setup([[\"r1\", null]])"
+ },
+ {
+  "nav": "/chat"
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "wait": 1.5
+ },
+ {
+  "js": "location.href='/chat?t='+__dn.ids()['r1'], true"
+ },
+ {
+  "wait": 1
+ },
+ {
+  "until": "!!document.querySelector('textarea.composer-input')",
+  "timeout": 10
+ },
+ {
+  "script": "scripts/drive/chat-delete-next.js"
+ },
+ {
+  "click": ".chat-shell > .dock.left .dock-rail"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "js": "__dn.focusRow('r1')"
+ },
+ {
+  "keydown": "ShiftLeft"
+ },
+ {
+  "key": "F10"
+ },
+ {
+  "keyup": "ShiftLeft"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "js": "__dn.pressDelete()"
+ },
+ {
+  "wait": 0.6
+ },
+ {
+  "click": "dialog[open] .modal-foot .btn.danger"
+ },
+ {
+  "until": "!__dn.row('r1')",
+  "timeout": 10
+ },
+ {
+  "wait": 0.8
+ },
+ {
+  "expect": "__dn.state()==='{\"open\":\"none\",\"current\":null,\"focus\":\"search\"}'",
+  "label": "at 800 px, the only row deleted: none opens, the drawer stays with the focus on its search"
+ },
+ {
+  "expect": "!!document.querySelector('.chat-shell > .dock.left.peek')",
+  "label": "the drawer is still open"
+ },
+ {
+  "size": "1440x900"
+ },
+ {
+  "js": "(async()=>{const f=await __dn.j('/chat/api/folders');for(const x of f.folders)await __dn.j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await __dn.j('/chat/api/threads?archived=all');for(const x of t.threads)await __dn.j('/chat/api/threads/'+x.id+'/delete',{});sessionStorage.removeItem('dn-ids');return 'cleaned'})()"
  }
 ]

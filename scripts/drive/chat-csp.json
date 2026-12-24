@@ -4,6 +4,7 @@
  {"wait": 1},
  {"expect": "document.body.dataset.ran === undefined", "label": "canary: an inline script is refused under the policy"},
  {"js": "localStorage.removeItem('lmgw-test-host'); 'dashboard host'"},
+ {"js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"},
  {"nav": "/chat"},
  {"script": "scripts/csp-check/drive-helpers.js"},
  {"js": "__csp.open('fake-vision')"},

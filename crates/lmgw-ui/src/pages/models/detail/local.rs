@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 use super::super::route::Sel;
 use super::super::split::SaveKey;
 use super::super::{bump, Class, PageCtx, Row};
-use super::{container_items, DetailHead, Hero, RunButton};
+use super::{
+    container_items, unshown, unshown_title, DetailHead, FailureNote, Hero, RunButton, UnshownError,
+};
 use crate::pages::fallback_field::Saves;
 use crate::pages::local_test::{
     not_tested, run_load_test, test_key, LoadTestCard, Outcome, UnsavedTestModal,
@@ -63,6 +65,8 @@ pub(super) fn LocalDetail(
     let loaded = RwSignal::new(create_mode);
     let saving = RwSignal::new(false);
     let save_error = RwSignal::new(None::<String>);
+    // The request field the refusal in `save_error` names, if one.
+    let save_error_field = RwSignal::new(None::<String>);
     let reload = RwSignal::new(0u32);
     let created = RwSignal::new(None::<i64>);
     // Test (local_test.rs): the load test on the row as saved, its answer
@@ -139,7 +143,7 @@ pub(super) fn LocalDetail(
         let mut args = match form.collect() {
             Ok(a) => a,
             Err(e) => {
-                toasts.err(format!("Not saved: {e}"));
+                save_error_field.set(None);
                 save_error.set(Some(e));
                 return;
             }
@@ -161,6 +165,7 @@ pub(super) fn LocalDetail(
         }
         saving.set(true);
         save_error.set(None);
+        save_error_field.set(None);
         save_notes.set((Vec::new(), Vec::new()));
         spawn_local(async move {
             let res = crate::api::post::<LocalModelSaved, _>(
@@ -218,9 +223,9 @@ pub(super) fn LocalDetail(
                     }
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        toasts.err(format!("Not saved: {e}"));
+                        save_error_field.set(e.field().map(str::to_string));
+                        let e = e.to_string();
                         save_error.set(Some(e));
                     }
                 }
@@ -247,6 +252,7 @@ pub(super) fn LocalDetail(
     let on_discard = Callback::new(move |()| {
         form.discard();
         save_error.set(None);
+        save_error_field.set(None);
     });
     SaveKey::install(on_save);
 
@@ -279,12 +285,12 @@ pub(super) fn LocalDetail(
                             if form.model_id.get_untracked().trim().is_empty() {
                                 form.model_id.set(plan.model_id.clone());
                             }
-                            toasts.ok("form filled from the plan — review and save");
+                            toasts.ok("Form filled from the plan — review and save");
                         }
-                        Err(e) => toasts.err(format!("plan did not parse: {e}")),
+                        Err(e) => toasts.err(format!("The plan did not parse: {e}")),
                     }
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Fill from plan", e),
             }
         });
     };
@@ -292,6 +298,17 @@ pub(super) fn LocalDetail(
     // The row as saved: what the test loads, whatever the form says now.
     let saved_row = move || saved.get().map(|d| (d.model_id, d.enabled));
     let saved_mid = Signal::derive(move || saved_row().map(|(m, _)| m).unwrap_or_default());
+    // Whether the list has the row enabled: what Start says while the row's
+    // own read is still out ("Enable it first" only of a disabled row).
+    let listed_enabled = move || {
+        page.data.full.with(|f| {
+            f.as_ref()?
+                .local
+                .iter()
+                .find(|v| Some(v.model.id) == id)
+                .map(|v| v.model.enabled)
+        })
+    };
     let testing =
         Signal::derive(move || saved_row().is_some_and(|(mid, _)| ops.busy(&test_key(&mid))));
     let test_saved = Callback::new(move |()| {
@@ -304,6 +321,9 @@ pub(super) fn LocalDetail(
         on_save.run(());
     });
     let on_test = move |_| {
+        if testing.get_untracked() {
+            return;
+        }
         if dirty_count.get_untracked() > 0 {
             test_ask.set(true);
         } else {
@@ -339,12 +359,13 @@ pub(super) fn LocalDetail(
         ));
         v.push(
             MenuItem::new("Duplicate", move || {
-                page.op(
+                page.op_making(
                     "local_model_set",
                     json!({ "action": "duplicate", "id": id }),
+                    Class::Chat,
                 )
             })
-            .title("Clone under a fresh id — same GGUF, params, args and flags"),
+            .title("Clone under a fresh id — same GGUF, parameters, arguments and flags"),
         );
         // Benchmark design §8.2: the New benchmark modal, this row picked.
         let bench = StoredValue::new(mid);
@@ -359,11 +380,23 @@ pub(super) fn LocalDetail(
         v
     });
 
+    // A saved row's name comes from the list; until the list is there, its
+    // own read names it, else the path's id says which one is coming (or
+    // could not be shown). "New local model" is only the create page's.
     let title = Signal::derive(move || {
-        row.get()
-            .map(|r| r.name)
-            .or_else(|| Some(form.model_id.get()).filter(|m| !m.trim().is_empty()))
-            .unwrap_or_else(|| "New local model".into())
+        if let Some(r) = row.get() {
+            return r.name;
+        }
+        match id {
+            None => Some(form.model_id.get())
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| "New local model".into()),
+            Some(id) => saved
+                .get()
+                .map(|d| d.model_id)
+                .or_else(|| unshown(page).map(|u| unshown_title(Class::Chat, id, &u)))
+                .unwrap_or_default(),
+        }
     });
     let gguf_path = Signal::derive(move || {
         saved
@@ -374,10 +407,12 @@ pub(super) fn LocalDetail(
     let sub_plain = Signal::derive(move || gguf_path.get().trim().is_empty());
     let sub = Signal::derive(move || {
         let p = gguf_path.get();
-        if p.trim().is_empty() {
+        if !p.trim().is_empty() {
+            p
+        } else if create_mode {
             "No GGUF file yet".to_string()
         } else {
-            p
+            String::new()
         }
     });
     let own_name = Signal::derive(move || {
@@ -416,24 +451,28 @@ pub(super) fn LocalDetail(
                         page=page
                         class=Class::Chat
                         model_id=saved_mid
-                        enabled=Signal::derive(move || saved_row().is_some_and(|(_, e)| e))
+                        enabled=Signal::derive(move || {
+                            saved_row().map(|(_, e)| e).or_else(listed_enabled).unwrap_or(false)
+                        })
+                        problems=Signal::derive(move || saved.get().map(|d| d.problems).unwrap_or_default())
                     />
                     <button
                         type="button"
-                        class="btn flat"
+                        class="btn"
                         disabled=move || {
-                            testing.get() || saving.get() || !saved_row().is_some_and(|(_, e)| e)
+                            !testing.get() && (saving.get() || !saved_row().is_some_and(|(_, e)| e))
                         }
+                        aria-disabled=move || testing.get().then_some("true")
+                        aria-busy=move || testing.get().then_some("true")
                         title=move || {
                             if saved_row().is_some_and(|(_, e)| !e) {
                                 "Enable it and save first: a disabled model is not served, so there is nothing to test"
                             } else {
-                                "Load test on the saved model: starts its container if it is not running (which may evict others under the VRAM ledger), then generates one token"
+                                "Load test on the saved model: starts this model if it is not running (other models may be unloaded to make room), then generates one token"
                             }
                         }
                         on:click=on_test
                     >
-                        <Icon ico=Ico::Check/>
                         {move || if testing.get() { "Testing…" } else { "Test" }}
                     </button>
                 }
@@ -448,7 +487,31 @@ pub(super) fn LocalDetail(
         >
             <div class="detail-flow">
                 <Hero class=Class::Chat name=title sub=sub row=row sub_plain=sub_plain/>
-                <Show when=move || loaded.get() fallback=|| view! { <div class="mdetail-empty">"Loading…"</div> }>
+                <FailureNote page=page class=Class::Chat row=row/>
+                // The list's failure, while the row's own read has not
+                // shown the row either.
+                {id.map(|id| {
+                    move || {
+                        saved
+                            .with(Option::is_none)
+                            .then(|| view! { <UnshownError page=page class=Class::Chat id=id/> })
+                    }
+                })}
+                <Show
+                    when=move || loaded.get()
+                    fallback=move || {
+                        // The list's failure says it already, with Retry.
+                        (!matches!(unshown(page), Some(super::Unshown::Failed(_))))
+                            .then(|| {
+                                view! {
+                                    <crate::widgets::Loading
+                                        what=id.map_or_else(|| "the model".to_string(), |id| format!("model {id}"))
+                                        retry=Callback::new(move |()| detail.refetch())
+                                    />
+                                }
+                            })
+                    }
+                >
                     {move || {
                         let problems = saved.get().map(|d| d.problems).unwrap_or_default();
                         (!problems.is_empty())
@@ -519,7 +582,7 @@ pub(super) fn LocalDetail(
                                 <PrefGroup>
                                     <ActionRow
                                         title="Delete model…"
-                                        sub="Removes it from the gateway config and stops its container; the files on disk stay"
+                                        sub="Deletes it from lmgw and stops its container; the files on disk stay"
                                         danger=true
                                         on_click=Callback::new(move |()| {
                                             let name = row.get_untracked().map(|r| r.name).unwrap_or_default();
@@ -537,6 +600,7 @@ pub(super) fn LocalDetail(
             invalid=invalid
             saving=saving
             error=save_error
+            error_field=save_error_field
             on_save=on_save
             on_discard=on_discard
             save_label=move || if create_mode && created.get().is_none() { "Create model" } else { "Save" }
@@ -560,6 +624,6 @@ pub(super) fn delete_item(page: PageCtx, id: i64, row: Signal<Option<Row>>) -> M
             page.deleting.set(Some((r.class, id, r.name)));
         }
     })
-    .title("Remove it from the gateway config and stop its container; the files on disk stay")
+    .title("Delete it from lmgw and stop its container; the files on disk stay")
     .destructive()
 }

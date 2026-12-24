@@ -52,8 +52,10 @@ pub(super) fn PreviewPane(
 ) -> impl IntoView {
     match crate::host::use_chat_host().preview {
         PreviewFrame::Srcdoc => view! {
+            // `fill-pane`: the one part of the full dialog's body that takes
+            // its height (the kit's `.modal-body.fill`).
             <iframe
-                class="preview-frame"
+                class="preview-frame fill-pane"
                 sandbox="allow-scripts allow-modals allow-forms allow-popups allow-pointer-lock"
                 srcdoc=move || code.get()
             ></iframe>
@@ -89,7 +91,7 @@ pub(super) fn PreviewPane(
             });
             view! {
                 <iframe
-                    class="preview-frame"
+                    class="preview-frame fill-pane"
                     src=src
                     node_ref=frame
                     on:load=move |_| {

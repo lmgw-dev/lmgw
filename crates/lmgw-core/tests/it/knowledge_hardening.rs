@@ -281,14 +281,14 @@ async fn a_model_that_refuses_the_stored_chunks_leaves_a_way_out() {
     let (_, d) = get(&gw, &base_path(id, "").await).await;
     assert_eq!(d["base"]["counts"]["embedded"], 0, "{d}");
     let notes = d["base"]["notes"].to_string();
-    assert!(notes.contains("the last re-embed failed"), "{notes}");
+    assert!(notes.contains("The last re-embed failed"), "{notes}");
 
     // Resume picks the job that can succeed.
     let (status, v) = post(&gw, &base_path(id, "/resume").await, json!({})).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["kind"], "kb_ingest", "{v}");
     assert!(
-        v["message"].as_str().unwrap().contains("re-chunking"),
+        v["message"].as_str().unwrap().contains("Re-chunking"),
         "{v}"
     );
     let row = wait_job(&state, v["job"].as_i64().unwrap()).await;

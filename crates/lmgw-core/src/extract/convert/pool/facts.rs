@@ -1,4 +1,4 @@
-//! The pool's facts for Settings › Documents' expert row and a running
+//! The pool's facts for Settings › Document conversion' expert row and a running
 //! job's state ([`ToolPool::facts`]).
 
 use lmgw_api_types::documents::{PoolCharges, PoolFacts, PoolInputs, StepCharge};
@@ -7,7 +7,7 @@ use super::{charge, share, ToolPool};
 
 impl ToolPool {
     /// The size in force, what it was derived from, and what runs and waits
-    /// now: Settings › Documents' expert row.
+    /// now: Settings › Document conversion' expert row.
     pub fn facts(&self) -> PoolFacts {
         let g = self.lock();
         let slots = u32::try_from(g.size()).unwrap_or(u32::MAX);

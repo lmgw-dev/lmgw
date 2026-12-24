@@ -163,6 +163,7 @@ pub(crate) async fn record_in_process_counted(
         service_tier: p.service_tier.relayed(),
         price_note,
         priced_alias: priced.priced_alias,
+        chat_thread_id: p.key.chat_thread,
     };
     let share = row.row_cost();
     // A caller stamped with a run (`X-Lmgw-Run` on a `/v1/responses` or a

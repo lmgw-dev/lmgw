@@ -147,7 +147,7 @@ pub(super) fn run_conflict(id: &str, job_id: i64) -> dto::AgentRunConflict {
 /// A typed answer as the `Value` the dispatcher hands back — `to_json` for the
 /// ops that can refuse with a code of their own.
 pub(super) fn coded<T: Serialize>(r: Result<T, ApiRefusal>) -> Result<Value, ApiRefusal> {
-    serde_json::to_value(r?).map_err(|e| format!("serializing the answer: {e}").into())
+    serde_json::to_value(r?).map_err(|e| format!("Serializing the answer: {e}").into())
 }
 
 /// `agent_pull`: did the image change? Both digests known: they differ. None

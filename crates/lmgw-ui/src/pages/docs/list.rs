@@ -11,7 +11,7 @@ use lmgw_api_types::CorpusView;
 
 use super::{corpus_facets, corpus_matches, corpus_state, use_docs};
 use crate::fmt::{fmt_bytes, grouped};
-use crate::widgets::list_pane::{ListBox, ListNav, ListNotice, ListRefs, ListSearch};
+use crate::widgets::list_pane::{ListBox, ListEmpty, ListNav, ListNotice, ListRefs, ListSearch};
 use crate::widgets::{filter_words, Ico, Icon, ListRow, Popover};
 
 /// The filter's choices: (`?show=` value, label).
@@ -96,6 +96,7 @@ pub(super) fn ListPane(
     let nav = ListNav::new(refs, order, sel, narrow, open_row, |id: &i64| {
         format!("corpus-{id}")
     });
+    docs.list.set_value(Some(nav));
     let fopen = RwSignal::new(false);
     let fbtn: NodeRef<html::Button> = NodeRef::new();
 
@@ -117,7 +118,7 @@ pub(super) fn ListPane(
                 on:click=move |_| fopen.update(|o| *o = !*o)
             >
                 <span>{summary}</span>
-                <Icon ico=Ico::Down/>
+                <Icon ico=Ico::Down class="sm"/>
             </button>
         </div>
         <Popover open=fopen anchor=fbtn class="menu-pop">
@@ -152,26 +153,24 @@ pub(super) fn ListPane(
         </Popover>
         <ListNotice
             error=docs.error
-            stale=docs.loaded
-            failed="Loading the corpora failed: "
-            refresh_failed="Refreshing the corpora failed: "
+            what="the corpus list"
             retry=Callback::new(move |()| docs.bump())
         />
         <ListBox nav=nav label="Corpora" class="docs-list">
-            <Show when=move || !docs.loaded.get() && docs.error.with(Option::is_none)>
-                <div class="mlist-empty">"Loading…"</div>
-            </Show>
-            <Show when=move || docs.loaded.get() && shown.with(Vec::is_empty)>
-                <div class="mlist-empty">
-                    {move || {
-                        if docs.corpora.with(Vec::is_empty) {
-                            "No corpora yet: ingest a library with +, or import a corpus file from another machine.".to_string()
-                        } else {
-                            "No corpus matches the search or the filter.".to_string()
-                        }
-                    }}
-                </div>
-            </Show>
+            <ListEmpty
+                loaded=docs.loaded
+                error=docs.error
+                empty=Signal::derive(move || shown.with(Vec::is_empty))
+                query=query
+                things="corpora"
+                action="ingest a library with +, or import a corpus file from another machine"
+                what="the corpus list"
+                retry=Callback::new(move |()| docs.bump())
+                filtered=Signal::derive(move || {
+                    !facet.with(String::is_empty) && docs.corpora.with(|c| !c.is_empty())
+                })
+                clear_filter=Callback::new(move |()| facet.set(String::new()))
+            />
             <For each=move || shown.get() key=|c| c.id let:c>
                 {
                     let id = c.id;

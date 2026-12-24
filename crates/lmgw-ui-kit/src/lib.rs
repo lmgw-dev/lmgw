@@ -17,6 +17,7 @@ pub mod download;
 pub mod element_size;
 pub mod fmt;
 pub mod http;
+pub mod on_screen;
 pub mod prefs;
 pub mod profiles;
 pub mod scope;

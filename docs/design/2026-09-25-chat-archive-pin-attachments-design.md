@@ -131,7 +131,10 @@ API:
   deleted (`purge_at`). An open archived thread shows a strip above the composer: archived on
   X, deleted on Y, with Restore.
 - Composer: a paperclip button (file picker, multiple), drop onto the chat column, and paste
-  of clipboard images. Each file uploads at once and becomes a chip above the composer: image
+  of clipboard images. In the desktop app on Linux a drop delivers no files yet: WebKitGTK
+  2.54.2 hands the page none (`dataTransfer.files` empty, no `text/uri-list`; plain MiniBrowser
+  2.54.2 shows the same, measured 2026-11-25 in a nested KWin 6.8.3 with drops from Dolphin);
+  not worked around yet. Each file uploads at once and becomes a chip above the composer: image
   thumbnail or file name, size, remove ✕; an upload error stays on its chip with the server's
   message.
 - Vision gating uses the model catalog. The catalog's vision flag must distinguish unknown from

@@ -1,0 +1,26 @@
+[
+{"until": "__shown(0)!==null && document.querySelector('main.content') && !document.body.innerText.includes('Loading')", "timeout": 60},
+{"wait": 1},
+{"js": "__collect()", "tag": "open cold /"},
+{"repeat": 3, "steps": [
+  {"nav": "/models"},
+  {"until": "__shown(0)!==null && document.querySelector('main.content') && !document.body.innerText.includes('Loading')", "timeout": 60},
+  {"wait": 1},
+  {"js": "__collect()", "tag": "open warm /models"}
+]},
+{"repeat": 3, "steps": [
+  {"js": "(()=>{window.__ct=null;const u=document.querySelector('meta[name=lmgw-wasm]').dataset.wasm;const t0=performance.now();fetch(u).then(r=>{const t1=performance.now();return WebAssembly.compileStreaming(r).then(m=>{window.__ct={fetch:Math.round(t1-t0),compile:Math.round(performance.now()-t1)}})}).catch(e=>window.__ct={err:String(e)});return 'ok'})()"},
+  {"until": "window.__ct!==null", "timeout": 60},
+  {"js": "window.__ct", "tag": "wasm compileStreaming"}
+]},
+{"repeat": 3, "steps": [
+  {"nav": "/chat"},
+  {"until": "document.querySelectorAll('.thread-list [data-thread]').length > 1 && !document.body.innerText.includes('Loading')", "timeout": 60},
+  {"wait": 1.5},
+  {"js": "(()=>{const T=__feel;const r=document.querySelectorAll('.thread-list [data-thread]')[1];T.samples=[];T.samp=true;T.goT0=performance.now();T.goMut0=T.mut.length;r.click();return r.dataset.thread})()", "tag": "other thread opened"},
+  {"until": "__goDone()", "timeout": 60},
+  {"js": "(()=>{const T=__feel;const r=document.querySelector('.thread-list [data-thread]');if(!r)return 'norow';T.samples=[];T.samp=true;T.goT0=performance.now();T.goMut0=T.mut.length;r.click();return r.dataset.thread})()", "tag": "thread opened"},
+  {"until": "__goDone()", "timeout": 60},
+  {"js": "__goRes()", "tag": "thread render"}
+]}
+]

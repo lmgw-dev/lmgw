@@ -11,11 +11,14 @@ use leptos::prelude::*;
 use lmgw_api_types::{LogsResponse, RequestRow};
 
 use super::list::{names_no_model, row_name};
-use super::{fallback_label, gpu, input_split, row_cost, Log};
+use super::route::route_words;
+use super::{curl, fallback_label, gpu, input_split, row_cost, Log};
 use crate::fmt::{grouped, log_time};
 use crate::scope::{Latest, Scope};
 use crate::widgets::nav_split::{track_scroll, DetailHead};
-use crate::widgets::{Ico, Icon, InfoRow, MenuItem, PrefGroup, StackRow};
+use crate::widgets::{
+    use_toasts, Ico, Icon, InfoRow, LoadError, Loading, MenuItem, PrefGroup, StackRow, StatusPage,
+};
 
 /// One opened row: from the list when it is there, else read by its id.
 #[component]
@@ -27,8 +30,20 @@ pub(super) fn RowDetail(
 ) -> impl IntoView {
     let scope = Scope::new();
     let read = Latest::new();
-    // The row as read by its id: (id, the row, or why there is none).
-    let fetched = RwSignal::new(None::<(i64, Result<RequestRow, String>)>);
+    // The row as read by its id: (id, the row, or why there is none: `true`
+    // with the sentence when the read failed, `false` when the log has no
+    // such row).
+    let fetched = RwSignal::new(None::<(i64, Result<RequestRow, (bool, String)>)>);
+    // A failed read's Retry, and the gateway back after an outage.
+    let again = RwSignal::new(0u32);
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some_and(|p| p != n) {
+            again.update(|v| *v = v.wrapping_add(1));
+        }
+        n
+    });
     let in_list = Memo::new(move |_| {
         let id = id.get();
         log.rows
@@ -36,6 +51,7 @@ pub(super) fn RowDetail(
     });
     Effect::new(move |_| {
         let want = id.get();
+        again.track();
         if in_list.with(Option::is_some)
             || fetched.with_untracked(|f| f.as_ref().is_some_and(|(i, r)| *i == want && r.is_ok()))
         {
@@ -55,9 +71,12 @@ pub(super) fn RowDetail(
                     .into_iter()
                     .find(|x| x.log_id == want)
                     .ok_or_else(|| {
-                        format!("Request {want} is not in the log (it may have been pruned).")
+                        (
+                            false,
+                            format!("Request {want} is not in the log (it may have been pruned)."),
+                        )
                     }),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err((true, e.to_string())),
             };
             fetched.set(Some((want, row)));
         });
@@ -107,6 +126,47 @@ pub(super) fn RowDetail(
         }
         items
     });
+    let toasts = use_toasts();
+    // Read inside the inner closure: the head runs `actions` once, and the
+    // row is not there yet when it does.
+    let actions = move || {
+        move || {
+            let Some(Ok(r)) = row.get() else {
+                return None;
+            };
+            let conversation = r.chat_thread_id.map(|t| {
+                view! {
+                    <a
+                        class="btn flat"
+                        href=format!("/chat?t={t}")
+                        title="Open the Chat conversation this request was a turn of"
+                    >
+                        <Icon ico=Ico::Chat/>
+                        "Open its conversation"
+                    </a>
+                }
+            });
+            let origin = window().location().origin().unwrap_or_default();
+            let copy = curl::curl_for(&r, &origin).map(|cmd| {
+                let copy = move |_| {
+                    let cmd = cmd.clone();
+                    leptos::task::spawn_local(async move {
+                        match lmgw_ui_kit::clipboard::write_text(&cmd).await {
+                            Ok(()) => toasts.ok_for("Copying the curl command", curl::COPIED),
+                            Err(e) => toasts.err_for("Copying the curl command", e),
+                        }
+                    });
+                };
+                view! {
+                    <button type="button" class="btn flat" title=curl::TITLE on:click=copy>
+                        <Icon ico=Ico::Copy/>
+                        "Copy as curl"
+                    </button>
+                }
+            });
+            Some(view! { {conversation}{copy} })
+        }
+    };
 
     view! {
         <DetailHead
@@ -115,6 +175,7 @@ pub(super) fn RowDetail(
             back_label="Back to the requests"
             title=title
             scrolled=scrolled
+            actions=actions
             more=more
         />
         <div
@@ -123,11 +184,41 @@ pub(super) fn RowDetail(
             on:scroll=move |ev| track_scroll(&ev, scrolled)
         >
             {move || match row.get() {
-                None => view! { <div class="mdetail-empty">"Loading…"</div> }.into_any(),
-                Some(Err(e)) => view! { <div class="mdetail-empty"><p>{e}</p></div> }.into_any(),
+                None => {
+                    view! {
+                        <Loading
+                            what="the request"
+                            retry=Callback::new(move |()| again.update(|v| *v = v.wrapping_add(1)))
+                        />
+                    }
+                        .into_any()
+                }
+                Some(Err((true, e))) => {
+                    view! {
+                        <div class="detail-flow">
+                            <LoadError
+                                what="the request"
+                                error=Signal::derive(move || Some(e.clone()))
+                                retry=Callback::new(move |()| again.update(|v| *v = v.wrapping_add(1)))
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
+                Some(Err((false, e))) => {
+                    view! { <StatusPage icon=Ico::Shuffle title="Not in the log" text=e/> }.into_any()
+                }
                 Some(Ok(r)) => view! { <RowBody r=r/> }.into_any(),
             }}
         </div>
+    }
+}
+
+/// A model class as the Models list names it.
+fn class_words(class: &str) -> String {
+    match class {
+        "aux" => lmgw_api_types::settings_labels::AUX_CLASS.to_string(),
+        other => crate::labels::capitalise(other),
     }
 }
 
@@ -142,15 +233,13 @@ fn RowBody(r: RequestRow) -> impl IntoView {
     let ok = r.status < 400;
     let name = row_name(&r);
     let no_model = names_no_model(&r);
-    let route = format!(
-        "{} → {}",
-        r.ingress_proto,
-        r.egress_proto.clone().unwrap_or_else(|| "—".into())
-    );
+    let route = route_words(&r.ingress_proto, r.egress_proto.as_deref());
     let upstream = r.upstream_name.clone().unwrap_or_else(|| "—".into());
-    let mut sub = vec![format!("{} {}", t.day_label, t.time), upstream.clone()];
+    // The hero's line leaves a missing upstream out (its row says "—").
+    let mut sub = vec![t.when.clone()];
+    sub.extend(r.upstream_name.clone().filter(|u| !u.is_empty()));
     if !r.class.is_empty() {
-        sub.push(r.class.clone());
+        sub.push(class_words(&r.class));
     }
     let tokens = match (r.prompt_tokens, r.completion_tokens) {
         (Some(p), Some(c)) => format!(
@@ -175,7 +264,7 @@ fn RowBody(r: RequestRow) -> impl IntoView {
             <div class="detail-hero">
                 <div class="glyph"><Icon ico=glyph/></div>
                 <div class="hero-text">
-                    <h1 class:dim=no_model>{name.clone()}</h1>
+                    <h2 class:dim=no_model>{name.clone()}</h2>
                     <div class="sub">{sub.join(" · ")}</div>
                     <div class="chips">
                         <span class=if ok { "chip ok" } else { "chip err" }>
@@ -200,7 +289,9 @@ fn RowBody(r: RequestRow) -> impl IntoView {
                 let msg = r.error_msg.clone();
                 view! {
                     <PrefGroup title="Error">
-                        {kind.map(|k| view! { <InfoRow title="Kind" value=k mono=true/> })}
+                        {kind.map(|k| {
+                            view! { <InfoRow title="Kind" value=crate::labels::error_kind_label(&k)/> }
+                        })}
                         {msg.map(|m| view! {
                             <StackRow class="tr-err">
                                 <pre class="code-block err">{m}</pre>
@@ -210,17 +301,33 @@ fn RowBody(r: RequestRow) -> impl IntoView {
                 }
             })}
             <PrefGroup title="Request">
-                <InfoRow title="Requested" value=r.requested_alias.clone() mono=true/>
+                {if no_model {
+                    // Nothing was asked for: said in words, in the quiet colour.
+                    view! {
+                        <div class="prow">
+                            <div class="prow-text"><span class="prow-title">"Requested"</span></div>
+                            <span class="prow-value dim">"No model"</span>
+                        </div>
+                    }
+                        .into_any()
+                } else {
+                    view! { <InfoRow title="Requested" value=r.requested_alias.clone() mono=true/> }
+                        .into_any()
+                }}
                 {(r.ingress_proto == "mcp").then(|| r.mcp_tool.clone()).flatten().map(|tool| view! {
                     <InfoRow title="Tool" value=tool mono=true/>
                 })}
-                <InfoRow title="Route" value=route mono=true/>
-                {(!r.class.is_empty()).then(|| view! { <InfoRow title="Class" value=r.class.clone()/> })}
+                <InfoRow title="Route" value=route/>
+                {(!r.class.is_empty()).then(|| view! { <InfoRow title="Class" value=class_words(&r.class)/> })}
                 {r.client_key.clone().filter(|k| !k.is_empty()).map(|k| view! {
                     <InfoRow title="Client key" value=k mono=true/>
                 })}
-                <InfoRow title="Time" value=format!("{} {} local", t.day, t.time)/>
-                <InfoRow title="Time in UTC" value=t.utc.clone()/>
+                <InfoRow title="Local time" value=t.when.clone()/>
+                // The row's title says UTC: the value is the time alone.
+                <InfoRow
+                    title="Time in UTC"
+                    value=t.utc.strip_suffix(" UTC").unwrap_or(&t.utc).to_string()
+                />
                 <InfoRow title="Log id" value=r.log_id.to_string() mono=true/>
             </PrefGroup>
             <PrefGroup title="Answer">
@@ -273,7 +380,7 @@ fn RowBody(r: RequestRow) -> impl IntoView {
 
 /// Nothing opened: what the list shows, and the GPU plane.
 #[component]
-pub(super) fn StatusPage(log: Log, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
+pub(super) fn LogStatus(log: Log, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
     let scrolled = RwSignal::new(false);
     view! {
         <DetailHead
@@ -292,7 +399,7 @@ pub(super) fn StatusPage(log: Log, narrow: Memo<bool>, back: Callback<()>) -> im
                 <div class="detail-hero">
                     <div class="glyph"><Icon ico=Ico::Shuffle/></div>
                     <div class="hero-text">
-                        <h1>"Requests"</h1>
+                        <h2>"Requests"</h2>
                         <div class="sub">{move || log.status.get()}</div>
                         <div class="sub">
                             "Every request the gateway served, newest first. Pick one to read every field it stored."

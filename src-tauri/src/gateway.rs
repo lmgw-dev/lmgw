@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use lmgw_core::state::SharedState;
 use tauri::Manager;
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::MessageDialogKind;
 
 use crate::WindowOrigin;
 
@@ -71,7 +71,7 @@ impl Serving {
     }
 }
 
-/// The base URL the window and *Open in Browser* use for a gateway bound at
+/// The base URL the window and *Open in browser* use for a gateway bound at
 /// `addr`: loopback for a wildcard bind (`0.0.0.0`, and `[::]`, which is
 /// dual-stack on Linux), else the bound address itself, on the bound port.
 pub(crate) fn base_url(addr: SocketAddr) -> String {
@@ -181,14 +181,16 @@ fn apply_restart(app: &tauri::AppHandle, action: AfterRestart) {
 /// commands (chat-voice WP11 review m3).
 pub(crate) fn not_serving(app: &tauri::AppHandle, why: &str) {
     tracing::error!("no window: the gateway is not serving: {why}");
-    app.dialog()
-        .message(format!(
+    crate::dialogs::message(
+        app,
+        format!(
             "lmgw is not serving, so there is no dashboard to open.\n\n{why}\n\nFree the \
              port (or stop whatever else holds it), then choose Restart gateway in the tray."
-        ))
-        .title("lmgw")
-        .kind(MessageDialogKind::Error)
-        .show(|_| {});
+        ),
+    )
+    .title("lmgw")
+    .kind(MessageDialogKind::Error)
+    .show(|_| {});
 }
 
 /// How long a quit waits for the server to return: its own bound

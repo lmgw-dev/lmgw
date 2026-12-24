@@ -98,10 +98,10 @@ async fn keep_group(
             let mut at = ids.iter().take(named);
             // The picture first, the mask after it, as they were given.
             if let Some(r) = stored.image.as_mut() {
-                r.id = *at.next().ok_or("the picture has no row")?;
+                r.id = *at.next().ok_or("The picture has no row")?;
             }
             if let Some(r) = stored.mask.as_mut() {
-                r.id = *at.next().ok_or("the mask has no row")?;
+                r.id = *at.next().ok_or("The mask has no row")?;
             }
             let text = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
             Ok((text, None))

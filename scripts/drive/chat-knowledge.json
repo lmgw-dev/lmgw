@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 EMBED_DIMS=64 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/chat-actions-setup.sh <owner token> and scripts/knowledge-setup.sh <owner token> (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-knowledge.json --token <token> --base http://127.0.0.1:8899. Wipes every knowledge base, chat thread and folder of that instance first.'"
+  "js": "'SETUP: ECHO=1 EMBED_DIMS=64 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  scripts/dev-instance.sh  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir> and scripts/knowledge-setup.sh <owner token> <base> <mock port> <data dir> (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-knowledge.json --token <token> --base http://127.0.0.1:8899. Wipes every knowledge base, chat thread and folder of that instance first.'"
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const f=await j('/chat/api/folders');for(const x of f.folders)await j('/chat/api/folders/'+x.id+'/delete',{threads:'delete'});const t=await j('/chat/api/threads?archived=all');for(const x of t.threads)await j('/chat/api/threads/'+x.id+'/delete',{});const b=await j('/api/knowledge/bases');for(const k of b.bases)await j('/api/knowledge/bases/'+k.id+'/delete',{});const tax=await j('/api/knowledge/bases',{name:'Taxes',description:'tax papers',embed_alias:'fake-embed'});await j('/api/knowledge/bases',{name:'Recipes',embed_alias:'fake-embed'});const fd=new FormData();fd.append('file',new File(['# Taxes 2025\\n\\nThe tax return was filed in March.\\n\\n## Refund\\n\\nThe refund of 412 EUR arrived in May.\\n\\n## Costs\\n\\nThe accountant charged 300 EUR and the software 40 EUR.\\n'],'notes.md',{type:'text/markdown'}));const up=await fetch('/api/knowledge/bases/'+(tax.id||tax.base?.id)+'/files',{method:'POST',body:fd});return 'fixtures '+up.status})()"
@@ -69,14 +69,14 @@
   "wait": 0.3
  },
  {
-  "expect": "!!document.querySelector('.chat-settings .count.attn')",
+  "expect": "!!document.querySelector('.chat-settings .save-toast.show')",
   "label": "ticking marks the settings unsaved"
  },
  {
   "shot": "chat-knowledge-settings"
  },
  {
-  "click": ".chat-settings-save .btn.primary"
+  "click": ".chat-settings .save-toast .btn.suggested"
  },
  {
   "wait": 1
@@ -90,7 +90,7 @@
   "label": "the chat head badges one knowledge base"
  },
  {
-  "expect": "!document.querySelector('.chat-settings .count.attn')",
+  "expect": "!document.querySelector('.chat-settings .save-toast.show')",
   "label": "saved: no unsaved mark"
  },
  {
@@ -108,7 +108,7 @@
   "timeout": 30
  },
  {
-  "until": "document.querySelector('.chat-col .msg-assistant .md')&&document.querySelector('.chat-col .msg-assistant .md').textContent.includes('Echo:')&&!document.querySelector('.caret')",
+  "until": "document.querySelector('.chat-col .msg-assistant .md')&&document.querySelector('.chat-col .msg-assistant .md').textContent.includes('Echo:')&&!document.querySelector('.msg-assistant.streaming')",
   "label": "the answer settles",
   "timeout": 30
  },
@@ -200,6 +200,9 @@
   "wait": 0.4
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {
@@ -217,6 +220,9 @@
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const id=(await j('/chat/api/threads')).threads[0].id;await j('/chat/api/threads/'+id+'/settings',{kb_mode:'tool'});return id})()"
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {
@@ -228,6 +234,9 @@
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/chat/api/threads',{model_alias:'fake-echo',kind:'chat'});return r.id})()"
+ },
+ {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
  },
  {
   "nav": "/chat"
@@ -287,7 +296,7 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.caret')&&document.querySelector('.chat-col .msg-assistant .md').textContent.includes('Echo:')",
+  "until": "!document.querySelector('.msg-assistant.streaming')&&document.querySelector('.chat-col .msg-assistant .md').textContent.includes('Echo:')",
   "label": "the answer settles",
   "timeout": 30
  },
@@ -396,12 +405,15 @@
   "timeout": 30
  },
  {
-  "until": "!document.querySelector('.caret')&&document.querySelectorAll('.chat-col .kb-ctx').length===0",
+  "until": "!document.querySelector('.msg-assistant.streaming')&&document.querySelectorAll('.chat-col .kb-ctx').length===0",
   "label": "no retrieval is shown for the edited message",
   "timeout": 30
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const r=await j('/chat/api/folders',{name:'Papers'});return JSON.stringify(r)})()"
+ },
+ {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
  },
  {
   "nav": "/chat"
@@ -410,13 +422,13 @@
   "wait": 1.2
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -444,13 +456,13 @@
   "label": "the folder stores the base and tool mode"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -480,13 +492,13 @@
   "label": "saving the form again does not drop the kb fields"
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 0
  },
  {
@@ -502,6 +514,9 @@
  },
  {
   "js": "(async()=>{const j=async(u,b)=>(await fetch(u,{method:b===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)})).json();const b=await j('/api/knowledge/bases');const k=b.bases.find(x=>x.name==='Taxes');await j('/api/knowledge/bases/'+k.id+'/delete',{});return 'deleted'})()"
+ },
+ {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
  },
  {
   "nav": "/chat"

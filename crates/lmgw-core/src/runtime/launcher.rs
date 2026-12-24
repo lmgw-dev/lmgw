@@ -42,17 +42,19 @@
 //! the `rm -f` / `ps` verbs the registry lends those
 //! (`Registry::rm_force`, `Registry::ps_filtered`).
 
+mod cause;
 mod logs;
 pub mod native;
 pub mod podman;
 mod seam;
 mod types;
 
+pub use cause::{first_error_line, last_error_line};
 pub use logs::{log_excerpt_of, LOG_EXCERPT_LINES, LOG_TAIL};
 pub use native::Native;
 pub use podman::Podman;
 pub use seam::Launcher;
 pub use types::{
-    Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared, Presence,
-    StartWatch, Unwatched,
+    Ended, Exited, Found, Launch, LaunchFailure, Launched, Listed, Listing, Prepare, Prepared,
+    Presence, StartWatch, Unwatched,
 };

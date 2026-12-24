@@ -10,7 +10,9 @@ use super::fields::{BehaviourGroup, ExamplesGroup, State, TextGroup, VoiceBlockG
 use super::model::{self, Form};
 use super::try_panel::{SpeakPanel, StaticPart, TestPanel};
 use crate::scope::Scope;
-use crate::widgets::{ActionRow, EntryRow, Ico, Icon, Modal, ModalFooter, PrefGroup, SaveToast};
+use crate::widgets::{
+    err_line, ActionRow, ConfirmDelete, EntryRow, Ico, Icon, PrefGroup, SaveToast,
+};
 
 /// Edit one personality profile, or write a new one (`profile` is `None`),
 /// as preference groups with the save toast.
@@ -53,8 +55,12 @@ use crate::widgets::{ActionRow, EntryRow, Ico, Icon, Modal, ModalFooter, PrefGro
 ///   groups. Without it the toast is drawn in the editor, which keeps room
 ///   under its last group so the toast never covers Reset and Delete.
 ///
-/// A reset or a delete the gateway refuses shows as a dismissible message
-/// under those rows, not in the save toast.
+/// - `delete_open`: the delete question's open state, for a host that also
+///   asks it from its own header menu; without it the editor keeps its own.
+///
+/// A refused reset shows as a dismissible message under its row, not in the
+/// save toast. A refused delete shows in the delete question; one answered
+/// after the question was closed says so under the rows.
 #[component]
 pub fn ProfileEditor(
     profile: Option<Profile>,
@@ -69,6 +75,7 @@ pub fn ProfileEditor(
     #[prop(default = false)] hero: bool,
     #[prop(optional)] install_save: Option<Callback<Callback<()>>>,
     #[prop(optional)] install_toast: Option<Callback<Option<ViewFn>>>,
+    #[prop(optional)] delete_open: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let http = crate::http::use_http();
     let stored = RwSignal::new(profile);
@@ -158,17 +165,30 @@ pub fn ProfileEditor(
             }
         });
     };
+    let asking = delete_open.unwrap_or_else(|| RwSignal::new(false));
+    let deleting = RwSignal::new(false);
+    let delete_err = RwSignal::new(None::<String>);
     let delete = Callback::new(move |()| {
         let Some(p) = stored.get_untracked() else {
             return;
         };
+        if deleting.get_untracked() {
+            return;
+        }
         action_err.set(None);
+        deleting.set(true);
         scope.spawn(async move {
-            match api::delete(http, p.id).await {
+            let res = api::delete(http, p.id).await;
+            deleting.set(false);
+            match res {
                 Ok(d) => {
+                    asking.set(false);
                     if let Some(cb) = on_deleted {
                         cb.run(d);
                     }
+                }
+                Err(e) if asking.get_untracked() => {
+                    delete_err.set(Some(err_line("Deleting the profile", e)));
                 }
                 Err(e) => action_err.set(Some(format!("Not deleted: {e}"))),
             }
@@ -248,13 +268,13 @@ pub fn ProfileEditor(
         }
         None => Some(toast.run()),
     };
-    let asking = RwSignal::new(false);
-    let delete_sentence = move || {
+    let delete_name = Signal::derive(move || stored.get().map(|p| p.name).unwrap_or_default());
+    let delete_consequence = Signal::derive(move || {
         stored
             .get()
             .map(|p| model::delete_question(&p.used_by, is_default, p.builtin.is_some()))
             .unwrap_or_default()
-    };
+    });
 
     view! {
         <div class="pf-editor" class:pf-toast-room=toast_room>
@@ -327,24 +347,15 @@ pub fn ProfileEditor(
                     })
             }}
             {toast_inline}
-            <Modal open=asking title="Delete this profile?">
-                <p>{delete_sentence}</p>
-                <ModalFooter>
-                    <button type="button" class="btn ghost" on:click=move |_| asking.set(false)>
-                        "Cancel"
-                    </button>
-                    <button
-                        type="button"
-                        class="btn danger"
-                        on:click=move |_| {
-                            asking.set(false);
-                            delete.run(());
-                        }
-                    >
-                        "Delete"
-                    </button>
-                </ModalFooter>
-            </Modal>
+            <ConfirmDelete
+                open=asking
+                kind="profile"
+                name=delete_name
+                consequence=delete_consequence
+                busy=deleting
+                error=delete_err
+                on_confirm=delete
+            />
         </div>
     }
 }
@@ -378,7 +389,7 @@ fn Hero(st: State, stored: RwSignal<Option<Profile>>, is_default: bool) -> impl 
                 <Icon ico=Ico::Chat/>
             </div>
             <div class="hero-text">
-                <h1>{title}</h1>
+                <h2>{title}</h2>
                 <div class="sub pf-hero-sub" title=sub>{sub}</div>
                 <div class="chips">
                     {move || {
@@ -406,14 +417,14 @@ fn Hero(st: State, stored: RwSignal<Option<Profile>>, is_default: bool) -> impl 
                                     (0, 0) => "Not used".to_string(),
                                     _ => format!(
                                         "Used by {} · {}",
-                                        crate::fmt::count_of(n as usize, "threads"),
+                                        crate::fmt::count_of(n as usize, "conversations"),
                                         crate::fmt::count_of(f, "folders"),
                                     ),
                                 };
                                 view! { <span class="chip">{text}</span> }
                             })
                     }}
-                    {is_default.then(|| view! { <span class="chip">"Default for new threads"</span> })}
+                    {is_default.then(|| view! { <span class="chip">"Default for new conversations"</span> })}
                 </div>
             </div>
         </div>

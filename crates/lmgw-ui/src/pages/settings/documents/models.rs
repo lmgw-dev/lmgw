@@ -85,8 +85,8 @@ fn ModelRow(row: DocModelRow) -> impl IntoView {
         spawn_local(async move {
             let body = json!({ "id": id });
             match crate::api::post::<DocModelAddResult, _>("/api/op/doc_model_add", &body).await {
-                Ok(r) => toasts.ok(r.message),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(r) => toasts.ok_for("Downloading the model", r.message),
+                Err(e) => toasts.err_for("Downloading the model", e),
             }
             busy.try_set(false);
             d.load(false);
@@ -105,12 +105,15 @@ fn ModelRow(row: DocModelRow) -> impl IntoView {
         spawn_local(async move {
             let body = json!({ "documents_onnx_layout": want });
             match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
-                Ok(_) => toasts.ok(if want {
-                    "PDFs are laid out with the layout model from now on".to_string()
-                } else {
-                    "The layout model is off".to_string()
-                }),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for(
+                    "Switching the layout model",
+                    if want {
+                        "PDFs are laid out with the layout model from now on".to_string()
+                    } else {
+                        "The layout model is off".to_string()
+                    },
+                ),
+                Err(e) => toasts.err_for("Switching the layout model", e),
             }
             busy.try_set(false);
             d.load(false);
@@ -136,8 +139,9 @@ fn ModelRow(row: DocModelRow) -> impl IntoView {
                     <button
                         type="button"
                         class="btn sm"
-                        disabled=move || busy.get()
-                        on:click=download
+                        aria-disabled=crate::widgets::Busy::new(busy).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(busy).aria_busy()
+                        on:click=crate::widgets::Busy::new(busy).press(download)
                     >
                         "Download"
                     </button>

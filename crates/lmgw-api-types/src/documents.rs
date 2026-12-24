@@ -1,4 +1,4 @@
-//! Settings › Documents (document-conversion design §4.4, §8): what this
+//! Settings › Document conversion (document-conversion design §4.4, §8): what this
 //! computer can turn into text, the optional tools lmgw found with their
 //! versions, and the missing packages with what installing each would give.
 //!
@@ -15,7 +15,7 @@
 //! [`convert`] is `POST /v1/documents/convert`'s request and answer,
 //! [`structure`] its `output: "json"` form, [`pictures`] its files' pictures, [`jobs`] its async jobs, [`docling`] the
 //! docling-serve-compatible routes' shapes, and [`adapter_usage`] "Who calls the
-//! docling route", and [`models`] the model files the page lists.
+//! conversion route", and [`models`] the model files the page lists.
 
 use serde::{Deserialize, Serialize};
 

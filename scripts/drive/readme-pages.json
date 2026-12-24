@@ -1,6 +1,6 @@
 [
  {
-  "js": "'README gallery shots (scripts/readme-shots.sh). Every document is in the app window framed state (scripts/drive/window-frame.js with the shell page script) on a transparent canvas; scripts/window-frame.py adds the frame afterwards. @CHAT_MODEL@ is README_CHAT_MODEL (ui-drive.py --var CHAT_MODEL=...). Every shot waits for the live status first, so no page shows a state the demo has left.'"
+  "js": "'NEEDS scripts/readme-demo.sh\\'s demo copy with its resident demo models, run by scripts/readme-shots.sh (which passes the window-frame init scripts, --transparent and --var CHAT_MODEL). README gallery shots (scripts/readme-shots.sh). Every document is in the app window framed state (scripts/drive/window-frame.js with the shell page script) on a transparent canvas; scripts/window-frame.py adds the frame afterwards. @CHAT_MODEL@ is README_CHAT_MODEL (ui-drive.py --var CHAT_MODEL=...). Every shot waits for the live status first, so no page shows a state the demo has left.'"
  },
  {
   "size": "1536x864"
@@ -28,7 +28,11 @@
   "nav": "/chat"
  },
  {
-  "until": "document.querySelectorAll('.msg-user-text').length > 0",
+  "js": "(() => { const first = q => { const x = new XMLHttpRequest(); x.open('GET', '/chat/api/threads' + q, false); x.send(); return (JSON.parse(x.responseText).threads || [])[0]; }; const t = first('') || first('?archived=1'); if (!t) return 'no conversation to open'; setTimeout(() => { location.href = '/chat?t=' + t.id; }, 0); return 'opening ' + t.id; })()",
+  "label": "open the newest demo thread, the first in the list (a bare /chat opens none in a browser that has viewed none; an archived one when none is active)"
+ },
+ {
+  "until": "/[?&]t=\\d+/.test(location.search) && document.querySelectorAll('.msg-user-text').length > 0",
   "timeout": 30,
   "label": "the newest demo thread is open"
  },

@@ -305,6 +305,9 @@
   "js": "(() => { localStorage.setItem('lmgw.ui.side.chat.settings', 'true'); return 'drawer'; })()"
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {

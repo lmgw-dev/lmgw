@@ -33,6 +33,16 @@ pub enum NewArtifact {
         file: artifacts::Spooled,
         declared_mime: Option<String>,
     },
+    /// New bytes whose maker names their type (a clip the image server
+    /// encoded): written to their file, typed as told. The sniffer reads a
+    /// container, not its tracks — a WebM is `audio/webm` to it, the type of
+    /// the recordings the labs are sent — so a clip is not sniffed. The
+    /// caller passes one of the types it knows, never a client's word.
+    Typed {
+        name: String,
+        bytes: Bytes,
+        mime: String,
+    },
     /// An artifact the store keeps already (a re-opened form's image): the
     /// new group gets a row of its own naming the same file, so deleting the
     /// old group does not take it.
@@ -119,6 +129,12 @@ async fn prepare(items: Vec<NewArtifact>) -> Vec<Prepared> {
                     artifacts::mime_of_head(file.head.clone(), declared_mime.as_deref()).await;
                 Prepared::Spooled { name, file, mime }
             }
+            NewArtifact::Typed { name, bytes, mime } => Prepared::New {
+                name,
+                bytes,
+                mime,
+                data_url_head: None,
+            },
             NewArtifact::Existing { id } => Prepared::Existing(id),
         });
     }

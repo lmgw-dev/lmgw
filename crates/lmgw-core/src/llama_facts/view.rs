@@ -47,6 +47,8 @@ pub fn props_view(f: &LlamaFacts) -> LlamaProps {
         audio: f.audio,
         video: f.video,
         caps: f.caps.clone(),
+        effort_levels: f.effort_levels.clone(),
+        effort_rejected: f.effort_rejected.clone(),
         n_ctx_slot: f.n_ctx_slot,
         build_info: f.build_info.clone(),
     }

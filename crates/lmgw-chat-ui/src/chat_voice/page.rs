@@ -21,7 +21,7 @@ use super::dictation::{Dictation, DictationParts, Trigger};
 use super::keys::{key_down, key_up_releases, KeyDown, DICTATE_KEY_LABEL};
 use super::read_aloud::{LiveSpeech, ReadAloud};
 use super::state::{
-    refusal_link, remote_note, turn_refusal, under_block, Block, Note, Surface, TURN_KEY,
+    refusal_link, remote_note, text_refusal, under_block, Block, Note, NoteKind, TURN_KEY,
 };
 use super::status::VoiceStatus;
 use super::StageResolved;
@@ -94,6 +94,8 @@ impl PageVoice {
     /// the download until the next turn (review M2).
     pub(crate) fn turn_ended(&self) {
         self.status.clear_busy(TURN_KEY);
+        // "Wait for the reply…" is said: the reply is done.
+        self.status.clear(BRIEFLY);
     }
 
     /// A speaker button reads stored reply `mid` (message `key`): an open
@@ -103,16 +105,46 @@ impl PageVoice {
         self.read_aloud.play_stored(key, tid, mid);
     }
 
-    /// A text turn failed with `message` (and the gateway's `code`): a
-    /// refusal the page has words for goes on the composer's line, in
-    /// place of the chat stage's `state` note — the hold is one amber chip,
-    /// never two (WP11 UI review m6). The reply bubble keeps the message.
-    pub(crate) fn turn_error(&self, code: Option<&str>, message: &str) {
+    /// A text turn the transcript does not show failed with `message` (and
+    /// the gateway's `code`; `alias` is the thread's model): a refusal the
+    /// page has words for goes on the composer's line, in place of the chat
+    /// stage's `state` note — the hold is one amber chip, never two (WP11 UI
+    /// review m6).
+    pub(crate) fn turn_error(&self, code: Option<&str>, message: &str, alias: &str) {
         let Some(code) = code else { return };
-        if let Some((kind, text)) = turn_refusal(code, Surface::Text, message) {
+        if let Some((kind, text)) = text_refusal(code, message, alias) {
             self.status
                 .set(Note::new(TURN_KEY, kind, text).linked(refusal_link(code)));
         }
+    }
+
+    /// A key press the page did not act on, said on the composer's line for
+    /// a few seconds ("Wait for the reply, or stop it to send"); a second one
+    /// starts the seconds again.
+    pub(crate) fn say_briefly(&self, text: &str) {
+        const KEY: &str = BRIEFLY;
+        let status = self.status;
+        status.set(Note::new(KEY, NoteKind::Info, text));
+        let shown = text.to_string();
+        set_timeout(
+            move || {
+                let still = status
+                    .notes()
+                    .try_with_untracked(|v| v.iter().any(|n| n.key == KEY && n.text == shown))
+                    .unwrap_or(false);
+                if still {
+                    status.clear(KEY);
+                }
+            },
+            std::time::Duration::from_secs(4),
+        );
+    }
+
+    /// A text turn failed and its reply says so in the transcript: the
+    /// composer's line drops the chat stage's note about the turn (a `held`
+    /// or `failed` state), so the failure is said once.
+    pub(crate) fn turn_failed_shown(&self) {
+        self.status.clear(TURN_KEY);
     }
 
     /// A voice frame of a turn's stream: a read-aloud's own, or a `state`
@@ -125,6 +157,9 @@ impl PageVoice {
         }
     }
 }
+
+/// The key of a note [`PageVoice::say_briefly`] says.
+const BRIEFLY: &str = "briefly";
 
 /// Made by the Chat page, once. `on`: the host has voice.
 pub(crate) fn provide_page_voice(

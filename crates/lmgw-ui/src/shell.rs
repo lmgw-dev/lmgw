@@ -16,9 +16,11 @@ use crate::widgets::{use_toasts, Ico, Icon, Popover};
 
 /// The desktop shell's moves: the tray sends the window to a page without
 /// a reload.
+mod conn_strip;
 mod menu;
 mod moves;
 mod nav;
+pub use conn_strip::ConnStrip;
 use menu::MainMenu;
 pub use moves::{provide_shell_moves, ShellMoves, ShellNavigate};
 use nav::{Badge, Branch, Leaf, NavBranch, NavItem};
@@ -235,6 +237,7 @@ fn GpuPill(open: RwSignal<bool>, anchor: NodeRef<html::Button>) -> impl IntoView
                 (false, false, true) => "gpu-pill busy",
                 (false, false, false) => "gpu-pill",
             }
+            aria-haspopup="dialog"
             aria-expanded=move || open.get().to_string()
             title=title
             inert=move || locked.get().then_some("")
@@ -477,7 +480,7 @@ fn GpuPanel(open: RwSignal<bool>) -> impl IntoView {
             <div class="gpu-row">
                 <span class="chip" class:warn=held class:off=move || !held()>
                     <span class="dot"></span>
-                    {move || if held() { "Engaged: local models are paused" } else { "Off: local models start on demand" }}
+                    {move || if held() { "On: local models are paused" } else { "Off: local models start on demand" }}
                 </span>
             </div>
             {move || {
@@ -515,7 +518,7 @@ fn GpuPanel(open: RwSignal<bool>) -> impl IntoView {
                     {move || match (busy.get(), held()) {
                         (true, _) => "Working…",
                         (false, true) => "Release hold",
-                        (false, false) => "Engage hold",
+                        (false, false) => "Put on hold",
                     }}
                 </button>
                 <span class="applies-now">"applies now"</span>
@@ -607,6 +610,10 @@ pub fn Sidebar() -> impl IntoView {
     // The sidebar lives as long as the app, inside the router: the place to
     // keep the query every view was last shown with, for its tabs.
     crate::url_state::remember_queries();
+    // Where each page was scrolled, put back on Back, Forward and a return
+    // from here; and F6 from pane to pane.
+    crate::scroll_keep::install();
+    crate::panes::install();
     let locked = crate::session::locked_signal();
     let pending = crate::pages::docs::use_docs_pending();
     let docs_badge = Signal::derive(move || pending.0.get());
@@ -706,6 +713,20 @@ pub fn Sidebar() -> impl IntoView {
                         <rect x="2.5" y="3" width="11" height="10" rx="1.5"/>
                         <circle cx="6" cy="6.5" r="1.1"/>
                         <path d="M3 11.5l3-3 2.5 2.5 2-1.5 3 2.5"/>
+                    }
+                    .into_any()
+                },
+                badge: None,
+            },
+            Leaf {
+                href: "/video-lab",
+                label: "Video",
+                name: "Video lab",
+                // A film frame with its sprocket holes.
+                icon: || {
+                    view! {
+                        <rect x="2.5" y="3" width="11" height="10" rx="1.5"/>
+                        <path d="M5.25 3v10M10.75 3v10M2.5 6.5h2.75M2.5 9.5h2.75M10.75 6.5h2.75M10.75 9.5h2.75"/>
                     }
                     .into_any()
                 },
@@ -850,6 +871,7 @@ pub fn Sidebar() -> impl IntoView {
                     node_ref=menu_anchor
                     title="Main menu"
                     aria-label="Main menu"
+                    aria-haspopup="menu"
                     aria-expanded=move || menu_open.get().to_string()
                     on:click=move |_| menu_open.update(|o| *o = !*o)
                 >
@@ -871,8 +893,8 @@ pub fn Sidebar() -> impl IntoView {
                         icon=view! { <path d="M2 13.5V9m4 4.5V6m4 7.5V3m4 10.5V7"/> }.into_any()
                     />
                 </div>
-                <div class="nav-group">
-                    <div class="nav-eyebrow">"Use"</div>
+                <div class="nav-group" role="group" aria-labelledby="nav-eyebrow-use">
+                    <div class="nav-eyebrow" id="nav-eyebrow-use">"Use"</div>
                     <NavItem
                         href="/chat"
                         label="Chat"
@@ -891,8 +913,8 @@ pub fn Sidebar() -> impl IntoView {
                             .into_any()
                     />
                 </div>
-                <div class="nav-group">
-                    <div class="nav-eyebrow">"Serve"</div>
+                <div class="nav-group" role="group" aria-labelledby="nav-eyebrow-serve">
+                    <div class="nav-eyebrow" id="nav-eyebrow-serve">"Serve"</div>
                     <NavBranch branch=models/>
                     <NavItem
                         href="/backends"
@@ -929,8 +951,8 @@ pub fn Sidebar() -> impl IntoView {
                             .into_any()
                     />
                 </div>
-                <div class="nav-group">
-                    <div class="nav-eyebrow">"Connect"</div>
+                <div class="nav-group" role="group" aria-labelledby="nav-eyebrow-connect">
+                    <div class="nav-eyebrow" id="nav-eyebrow-connect">"Connect"</div>
                     <NavItem
                         href="/upstreams"
                         label="Upstreams"
@@ -949,6 +971,16 @@ pub fn Sidebar() -> impl IntoView {
                             .into_any()
                     />
                     <NavItem
+                        href="/apps"
+                        label="Apps & devices"
+                        icon=view! {
+                            <rect x="1.5" y="2.5" width="8.5" height="6.5" rx="1"/>
+                            <path d="M4 12.5h3.5M5.75 9v3.5"/>
+                            <rect x="11.5" y="5.5" width="3.5" height="8" rx="1"/>
+                        }
+                            .into_any()
+                    />
+                    <NavItem
                         href="/api-reference"
                         label="API reference"
                         icon=view! {
@@ -957,8 +989,8 @@ pub fn Sidebar() -> impl IntoView {
                             .into_any()
                     />
                 </div>
-                <div class="nav-group">
-                    <div class="nav-eyebrow">"Observe"</div>
+                <div class="nav-group" role="group" aria-labelledby="nav-eyebrow-observe">
+                    <div class="nav-eyebrow" id="nav-eyebrow-observe">"Observe"</div>
                     <NavItem
                         href="/traffic"
                         label="Traffic"

@@ -179,7 +179,7 @@ impl Task {
         // turn's row says nothing new (§5).
         voice.input = new.iter().any(|t| t.heard).then_some(InputPath::Audio);
         voice.transcript_error = failed;
-        let untitled = thread.title == "New chat" || thread.title.trim().is_empty();
+        let untitled = thread.title == crate::store::UNTITLED || thread.title.trim().is_empty();
         let written = match began.generation {
             Some(generation) => {
                 bound::append_spoken_user(

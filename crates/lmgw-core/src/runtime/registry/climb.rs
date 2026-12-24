@@ -59,6 +59,11 @@ pub(super) struct ClimbMark {
     /// gate yields to (§12 entries 53 and 71). Not during the drain: the
     /// climb cannot use the gate then.
     at_gate: bool,
+    /// The running container ended by itself while this climb drained it,
+    /// and the sentence that says why (`exit_watch.rs`): a ticket dropped
+    /// without starting stops the entry with it instead of putting it back
+    /// to serving.
+    pub(super) ended: Option<String>,
 }
 
 impl ClimbMark {
@@ -405,6 +410,7 @@ impl Registry {
             since: Instant::now(),
             claimed: false,
             at_gate: false,
+            ended: None,
         });
         e.phase.send_replace(Phase::Climbing);
         Marked::Ticket(ClimbTicket {
@@ -568,6 +574,7 @@ impl Registry {
         }
         job.phase.send_replace(Phase::Ready);
         tracing::info!(container = %name, "{class} model '{model_id}' climbed to {label}");
+        self.watch_exit_of(&name, Some(job.generation));
         Ok(())
     }
 }
@@ -635,10 +642,17 @@ impl Drop for Unsettled {
 pub struct ClimbRun {
     class: crate::runtime::Class,
     model_id: String,
+    /// The new container's generation ([`ClimbTicket::start`]).
+    generation: u64,
     task: tokio::task::JoinHandle<Result<(), RuntimeError>>,
 }
 
 impl ClimbRun {
+    /// The generation of the container the climb starts.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// How the climb ended: `Ok` once the new rung is ready; `Aborted` when a
     /// stop won against it; the start's own error when the rung would not
     /// come up.
@@ -870,6 +884,7 @@ impl ClimbTicket {
         ClimbStart::Started(ClimbRun {
             class,
             model_id,
+            generation,
             task,
         })
     }
@@ -886,25 +901,54 @@ pub enum ClimbStart {
     Refused(&'static str),
 }
 
+/// What [`ClimbTicket`]'s drop did to the entry it marked.
+enum Cleared {
+    /// Nothing: it is not the ticket's any more.
+    Not,
+    /// Put back to serving.
+    Serving,
+    /// Marked `stopping`: its container ended during the drain, why, and
+    /// the stop's timeout.
+    Dead(String, Duration),
+}
+
 impl Drop for ClimbTicket {
     fn drop(&mut self) {
         if self.started {
             return;
         }
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let cleared = {
             let mut map = self.reg.map();
             match map.get_mut(&self.key) {
-                Some(e) if self.owns(e) => {
-                    e.climb = None;
-                    true
-                }
-                _ => false,
+                Some(e) if self.owns(e) => match e.climb.take().and_then(|m| m.ended) {
+                    // The running rung ended while it drained: not put back
+                    // to serving, but stopped as its exit watch stops a
+                    // container that ended by itself.
+                    Some(sentence) if runtime.is_some() => {
+                        e.state = RuntimeState::Stopping;
+                        Cleared::Dead(sentence, e.stop_timeout)
+                    }
+                    _ => Cleared::Serving,
+                },
+                _ => Cleared::Not,
             }
         };
-        // The running rung keeps serving: whoever parked on the mark takes
-        // its claim (or its send) there and judges again.
-        if cleared {
-            self.phase.send_replace(Phase::Ready);
+        match (cleared, runtime) {
+            // The running rung keeps serving: whoever parked on the mark
+            // takes its claim (or its send) there and judges again.
+            (Cleared::Serving, _) => {
+                self.phase.send_replace(Phase::Ready);
+            }
+            (Cleared::Dead(sentence, stop_timeout), Some(runtime)) => {
+                let reg = Arc::clone(&self.reg);
+                let (key, name) = (self.key.clone(), self.container_name.clone());
+                let phase = Arc::clone(&self.phase);
+                runtime.spawn(async move {
+                    reg.dead(key, name, sentence, stop_timeout, phase).await;
+                });
+            }
+            _ => {}
         }
     }
 }

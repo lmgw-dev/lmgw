@@ -35,7 +35,7 @@ use super::{f, Ctl, Def};
 /// "How much conversions may hold": answers in flight, job storage, jobs
 /// per key.
 mod bounds;
-/// "Who calls the docling route".
+/// "Who calls the conversion route".
 mod callers;
 /// "Programs run confined", above the found tools.
 mod confined;
@@ -171,10 +171,10 @@ pub(super) const DOCUMENTS: &[Def] = &[
         "documents",
         "doc-callers",
         "documents.callers",
-        "Who calls the docling route",
+        "Who calls the conversion route",
         Ctl::Documents(DocPart::Callers),
     )
-    .terms("docling docling-serve callers keys options ocr engine adapter who calls"),
+    .terms("docling docling-serve callers keys options ocr engine adapter who calls route"),
     f(
         "documents",
         "doc-bounds",
@@ -536,8 +536,8 @@ fn install_view(h: InstallHint) -> AnyView {
                 let text = text.clone();
                 spawn_local(async move {
                     match lmgw_ui_kit::clipboard::write_text(&text).await {
-                        Ok(()) => toasts.ok("Copied".to_string()),
-                        Err(why) => toasts.err(why),
+                        Ok(()) => toasts.ok_for("Copying", "Copied".to_string()),
+                        Err(why) => toasts.err_for("Copying", why),
                     }
                 });
             };

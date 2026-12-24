@@ -101,7 +101,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
             Ok(resp) => Some(resp),
             Err(e) => {
                 let why = refusal_text(&e);
-                lab.toasts.err(why.clone());
+                lab.toasts.err_for("Converting", &why);
                 lab.history.note(id, format!("refused: {why}"));
                 None
             }
@@ -117,7 +117,7 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
     match answer {
         Ok(a) => {
             if let Some(e) = &a.store_error {
-                lab.toasts.err(format!("not kept: {e}"));
+                lab.toasts.err(format!("Not kept: {e}"));
                 lab.history.note(id, format!("not kept: {e}"));
             }
             if let Some(job) = &a.job {
@@ -129,16 +129,16 @@ pub(super) async fn run_group(lab: Lab, id: i64, signal: Option<&web_sys::AbortS
             lab.history.replace(a.group);
             if waits {
                 if let Err(e) = lab.history.settle(id).await {
-                    lab.toasts.err(format!("the kept run did not load: {e}"));
+                    lab.toasts.err_for("Loading the kept run", e);
                 }
             }
         }
         Err(e) => {
             if !e.is_empty() {
-                lab.toasts.err(format!("bad response body: {e}"));
+                lab.toasts.err_for("Reading the answer", e);
             }
             if let Err(e) = lab.history.settle(id).await {
-                lab.toasts.err(format!("the kept run did not load: {e}"));
+                lab.toasts.err_for("Loading the kept run", e);
             }
         }
     }
@@ -151,7 +151,7 @@ impl Lab {
             Ok(f) => f,
             Err(e) => {
                 self.toasts
-                    .err(format!("this run's form does not read: {e}"));
+                    .err(format!("This run's form does not read: {e}"));
                 return;
             }
         };

@@ -1,7 +1,8 @@
 //! The calls suites' client (calls design §13.1): str0m itself, in-process,
 //! on a UDP socket of its own, offering what a browser's peer connection
-//! offers — audio send-receive with Opus and the `oai-events` channel —
-//! and driven in the test's task, so a test decides what it sends and when.
+//! offers — audio send-receive with Opus (with RED where a test asks, as
+//! libwebrtc offers it) and the `oai-events` channel — and driven in the
+//! test's task, so a test decides what it sends and when.
 //!
 //! Its str0m runs on tokio's clock ([`now`]), as lmgw's does: unpaused that
 //! is the system's, and a test that pauses time pauses the phone with
@@ -63,7 +64,13 @@ impl Client {
     /// [`Self::new`] on a builder the test configured (raw packets, a short
     /// RTCP interval).
     pub async fn with(ip: IpAddr, builder: str0m::RtcConfig) -> (Self, String) {
-        Self::build(SocketAddr::new(ip, 0), builder, "oai-events")
+        Self::build(SocketAddr::new(ip, 0), builder, "oai-events", false)
+    }
+
+    /// [`Self::new`] offering RED on Opus, as libwebrtc does: where the
+    /// answer takes it, every frame goes out RED-wrapped with the one before.
+    pub async fn with_red(ip: IpAddr) -> (Self, String) {
+        Self::build(SocketAddr::new(ip, 0), Rtc::builder(), "oai-events", true)
     }
 
     /// A client whose one data channel is labelled `label`.
@@ -77,12 +84,12 @@ impl Client {
         builder: str0m::RtcConfig,
         label: &str,
     ) -> (Self, String) {
-        Self::build(SocketAddr::new(ip, 0), builder, label)
+        Self::build(SocketAddr::new(ip, 0), builder, label, false)
     }
 
     /// A client on exactly `addr`.
     pub async fn at(addr: SocketAddr) -> (Self, String) {
-        Self::build(addr, Rtc::builder(), "oai-events")
+        Self::build(addr, Rtc::builder(), "oai-events", false)
     }
 
     /// Its socket on `addr`: received on async, sent on a clone.
@@ -94,9 +101,14 @@ impl Client {
         (tokio::net::UdpSocket::from_std(std).unwrap(), send, local)
     }
 
-    fn build(addr: SocketAddr, builder: str0m::RtcConfig, label: &str) -> (Self, String) {
+    fn build(
+        addr: SocketAddr,
+        builder: str0m::RtcConfig,
+        label: &str,
+        red: bool,
+    ) -> (Self, String) {
         let (recv, send, local) = Self::socket(addr);
-        let mut rtc = builder.clear_codecs().enable_opus(true, false).build(now());
+        let mut rtc = builder.clear_codecs().enable_opus(true, red).build(now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         let mut change = rtc.sdp_api();
         let audio = change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);

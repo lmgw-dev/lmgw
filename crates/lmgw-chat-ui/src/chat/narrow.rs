@@ -7,7 +7,7 @@
 //! press away (chat-plane design §9.10). It works from 280 px up.
 
 use leptos::prelude::*;
-use lmgw_ui_kit::widgets::Drawer;
+use lmgw_ui_kit::widgets::{Drawer, Ico, Icon};
 
 /// The Chat's width below which its side panels are drawers. Wider, the
 /// split panes fold to rails and lay a panel over the conversation as they
@@ -21,15 +21,9 @@ pub(crate) fn narrow_at(w: f64) -> bool {
 }
 
 /// The list's icon: three lines.
-pub(crate) const ICON_LIST: &str = "M2.5 4h11 M2.5 8h11 M2.5 12h11";
-/// The settings' icon: three sliders.
-pub(crate) const ICON_SETTINGS: &str =
-    "M2.5 4h7 M12.5 4h1 M11 2.5v3 M2.5 8h2 M7.5 8h6 M6 6.5v3 M2.5 12h5 M10.5 12h3 M9 10.5v3";
-
-/// New chat's icon: a plus.
-pub(crate) const ICON_NEW: &str = "M8 3v10 M3 8h10";
-/// The way back's icon: an arrow turning back.
-pub(crate) const ICON_BACK: &str = "M6 3.5 2.5 7 6 10.5 M2.5 7h7a4 4 0 0 1 0 8h-1";
+pub(crate) const ICON_LIST: Ico = Ico::List;
+/// The settings' icon: sliders.
+pub(crate) const ICON_SETTINGS: Ico = Ico::Sliders;
 
 /// The narrow head's New chat: the list's New chat, one press away. Its
 /// label says where the chat goes ("New chat in Kai").
@@ -42,11 +36,12 @@ pub(crate) fn NewChatButton(
         <button
             type="button"
             class="btn ghost chat-drawer-btn chat-new-btn"
-            title=move || label.get()
+            title=move || format!("{} (Ctrl+N)", label.get())
             aria-label=move || label.get()
+            aria-keyshortcuts="Control+N"
             on:click=move |_| on_new.run(())
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_NEW></path></svg>
+            <Icon ico=Ico::Compose/>
         </button>
     }
 }
@@ -68,7 +63,7 @@ pub(crate) fn BackButton(
             aria-label=label
             on:click=on_back
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=ICON_BACK></path></svg>
+            <Icon ico=Ico::Back/>
             <span class="chat-back-to" aria-hidden="true">"Back to "</span>
             <span class="chat-back-name" aria-hidden="true">{name}</span>
         </button>
@@ -83,7 +78,7 @@ pub(crate) fn DrawerButton(
     drawer: Drawer,
     other: Drawer,
     label: &'static str,
-    icon: &'static str,
+    icon: Ico,
     /// The drawer's count, beside the icon (the list's "5 of 23").
     #[prop(optional, into)]
     badge: Option<Signal<String>>,
@@ -103,8 +98,14 @@ pub(crate) fn DrawerButton(
                 drawer.open.update(|o| *o = !*o);
             }
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d=icon></path></svg>
-            {badge.map(|b| view! { <span class="count">{move || b.get()}</span> })}
+            <Icon ico=icon/>
+            {badge
+                .map(|b| {
+                    move || {
+                        let n = b.get();
+                        (!n.is_empty()).then(|| view! { <span class="count">{n}</span> })
+                    }
+                })}
         </button>
     }
 }

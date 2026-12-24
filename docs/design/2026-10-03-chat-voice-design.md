@@ -1031,12 +1031,22 @@ the SSE:
     loop's `error` "the run stopped early: canceled (raise it under Settings …)". The turn reports
     its own stop, and there is no budget to raise. The `tool_superseded` golden shows it.
   - A second one (WP2 review M2): a tool turn whose upstream fails before it said or ran anything
-    saves no reply, and ends `error`, then `done {aborted}` with no `message_id`, as the plain path
-    does. It used to save an empty assistant row, which the page showed as an empty bubble, later
-    requests replayed, and which kept §7.4's merge from engaging on tool threads. The
-    `tool_upstream_error` golden is now byte-identical to `upstream_error`. The plain path does the
+    ends as the plain path does. It saves a reply row with no text, marked `turn_end = 'failed'`
+    with its sentence in `turn_error`, and ends `error`, then `done {aborted: true, saved: true,
+    message_id, end: "failed", error}`. Later requests leave that row out of what they send the
+    model, so §7.4's merge still joins the user messages around it, on tool threads too. A continue
+    or a resumed turn that fails so saves nothing and ends `done {aborted}` with no `message_id`.
+    The `tool_upstream_error` golden is byte-identical to `upstream_error`. The plain path does the
     same for a stream that breaks before its first token. A failure after partial text or tool
-    calls still saves what there is.
+    calls saves what there is, marked `turn_end = 'cut'`.
+  - The failed turn's `error` frame carries the Chat plane's code and `facts`
+    (`chat_frames::TurnErrorFacts`, `web/chat_turn/failure.rs`), and its row keeps both
+    (`turn_error_code`, `turn_error_facts`, migration 0118; `Message.error_code`/`error_facts`):
+    `context_length_exceeded` with `prompt_tokens`, `limit` and `last_message_tokens` (the last user
+    message counted as `/v1/count_tokens` counts, never loading a model for it),
+    `model_start_failed` (a local row's start failed: `row`, `reason`; `/v1` keeps `upstream`),
+    `upstream_unreachable` (the gateway's `unreachable`, `transport`, `timeout`) and `gpu_hold`,
+    each with `model`.
 
 ### 7.2 `agent::run` relays live
 
@@ -1355,7 +1365,8 @@ confused with `realtime/writer.rs`, the socket writer.
 
   | Case | Write |
   |---|---|
-  | nothing saved (failed, superseded, aborted) | none; the next user message is merged at build time (§7.4) |
+  | nothing saved (superseded, aborted, a failed continue) | none; the next user message is merged at build time (§7.4) |
+  | failed before any answer (a saved row with no text, `turn_end = 'failed'`) | as any saved reply, by what was heard; later requests leave the row out, so the next user message is merged at build time (§7.4) |
   | heard whole | annotate only: `voice` with timing and served models, no generation move |
   | heard in part | cut (§8.4) |
   | heard none, no tool record | delete the reply |

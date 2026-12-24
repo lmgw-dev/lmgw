@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Usage: scripts/ui-drive.py STEPS.json [--size 1440x900] [--dsf 1] [--shots DIR] [--base URL] [--block-writes]
 #                            [--fake-mic WAV] [--mute-audio] [--init-script JS ...] [--transparent]
-#                            [--var NAME=VALUE ...]
+#                            [--var NAME=VALUE ...] [--scheme dark|light]
 """Drive the dashboard through a scripted interaction and check what it did.
 
 ui-matrix.py answers "does every page fit at every size"; this answers "does
@@ -16,6 +16,12 @@ STEPS.json is a list of objects, run in order:
   {"size": "1440x600"}                resize the window
   {"nav": "/mcp-servers"}             load the URL afresh (a full reload) and wait
                                       until the page is quiet
+  {"nav": "/x", "on_leave": "stay"}   what to answer when the page asks "leave site?"
+                                      (beforeunload, a dirty form): "stay" keeps the
+                                      page and its input, "leave" loads /x. Printed as
+                                      "DIALOG beforeunload <answer>". Without on_leave
+                                      the dialog is answered "stay" and the step FAILs
+                                      with that line, instead of hanging
   {"go": "/settings"}                 IN-APP navigation, the way a user moves: a
                                       trusted click on the first visible
                                       a[href="/settings"] (sidebar or page), then
@@ -29,14 +35,22 @@ STEPS.json is a list of objects, run in order:
   {"dblclick": "css", "nth": 0}       a double-click there (two presses, the
                                       second with clickCount 2, 90 ms apart)
   {"click_at": [x, y]}                mouse click at a viewport point
+  {"hover": "css", "nth": 0}          move the pointer to the element's centre, no
+                                      button (:hover, hover-revealed controls)
+  {"hover_at": [x, y]}                the same at a viewport point
+  {"focus": "css", "nth": 0}          focus the element with focusVisible, as a Tab
+                                      does (:focus-visible rings), no click
   {"key": "ArrowDown", "n": 3}        press a key n times (Enter, Escape, Tab, a…)
   {"keydown": "ControlRight"}         press a key and keep it down (ControlRight,
-  {"keyup": "ControlRight"}           ControlLeft, Shift…, Space), then let it go:
+  {"keyup": "ControlRight"}           ControlLeft, Shift…, AltRight (AltGr), Space), then let it go:
                                       what a hold-to-talk key needs (trusted events)
   {"mousedown": "css", "nth": 0}      press the mouse at the element's centre and
   {"mouseup": "css", "nth": 0}        keep it down, then release it there
+                                      The pointer stays where the last hover or click left
+                                      it, so a `shot` right after shows the hover state.
   {"type": "gem 12"}                  type text into the focused element
-  {"js": "expr"}                      evaluate and print the result
+  {"js": "expr", "full": true}        evaluate and print the result (cut at 2000
+                                      characters unless "full": true)
   {"script": "scripts/x.js"}          evaluate a file's code in the page (a
                                       helper the later steps call: an in-page
                                       mock, a harness), its result printed
@@ -51,6 +65,14 @@ STEPS.json is a list of objects, run in order:
                                       a demo that sends the next prompt while the
                                       last reply still streams)
   {"shot": "name"}                    viewport PNG to --shots/name.png
+  {"fresh_only": "why"}               the drive runs only on a fresh instance: before Chrome
+                                      starts or any request goes out, ui-drive reads the
+                                      dev-copy.env beside --token-file (<dir>.token ->
+                                      <dir>/dev-copy.env) and refuses, exit 2 with one
+                                      sentence naming "why", unless it says
+                                      LMGW_DEV_COPY_MODE=fresh (scripts/dev-copy.sh fresh)
+                                      and LMGW_DEV_COPY_ADDR is --base's host:port; --token
+                                      without a token file is refused too
   {"repeat": 10, "steps": [...]}      run the inner steps n times
   {"snap": "a"}                       garbage-collect, then record the leak
                                       counters: window/document listeners,
@@ -61,6 +83,16 @@ STEPS.json is a list of objects, run in order:
   {"same": ["a", "b"], "nodes": 300}  FAIL when any counter differs between two
                                       snaps, or detached nodes grew by more
                                       than "nodes" (default 0)
+
+Under WebKitGTK (scripts/webkit-check.py --drive) only size, nav, js, expect,
+until, wait and shot run yet (its header says what the rest would take): a step
+file that keeps to them serves both engines; one with clicks, keys, typing,
+go, --var or --init-script is Chrome-only for now.
+
+The browser reports a DARK system colour scheme unless --scheme light: the app's
+theme is `system` when nothing is stored, so a drive that stores no theme runs
+dark, as it was written for. A stored 'lmgw-theme' (dark or light, set by an
+--init-script) wins over the emulated scheme.
 
 A wasm panic ("panicked at", "RuntimeError: unreachable", "already been
 disposed") in the console is always a FAIL, listed once per source location,
@@ -75,9 +107,14 @@ dozen detached nodes that are a cache, not a leak.
 no real microphone is opened and nothing is audible. For the chat voice drives
 (scripts/drive/chat-voice-*.json); use a TTS-generated recording.
 
---block-writes answers every non-GET fetch in the page with a local 400 and
-records it in window.__blocked, so a destructive control can be pressed (a
-double-click on Delete) without anything reaching the server.
+--block-writes answers every non-GET fetch in the page with a local 403 in the
+admin plane's flat error shape, {"code": "blocked_by_drive", "message":
+"blocked by ui-drive (--block-writes)"}, and records it in window.__blocked, so
+a destructive control can be pressed (a double-click on Delete) without
+anything reaching the server. POSTs that only read (the READ_OPS list below: the
+Engines and Benchmarks lists, the machine card, the account and audit lists)
+go through, each printed as "--block-writes let through POST <url>" and kept in
+window.__passed.
 
 --transparent draws the page on a fully transparent canvas instead of white
 (DevTools' default background override, alpha 0), so a shot keeps what the
@@ -109,10 +146,16 @@ speeds: no wasm panic), inapp-guard.json (a Settings draft reached by a
 link asks on the sidebar, not on its own tabs) and live-replay.json (the MCP
 page does not refetch tools — which connects idle servers — when a bus
 reconnect replays the same statuses, and does on a real change).
+A drive whose first step says "It SAVES" (settings-split.json, models-split.json,
+...) changes a value and reads it back after a reload: run it on a dev copy
+WITHOUT --block-writes, where it puts the value back; under the block its Ctrl+S,
+read-back and Save steps FAIL by design.
 
-Browsing must never start a container; the lmgw-dev names are compared before
-and after. Exit status: 0 all expectations passed, 1 on a FAIL, 3 when a
-container appeared or vanished.
+Browsing must never start a container; the containers labelled
+lmgw.instance=<--podman-guard> are compared before and after, and any created in
+between counts too (the gateway's image-reading throwaways are a note,
+podman_guard.py). Exit status: 0 all expectations passed, 1 on a FAIL, 3 when a
+container of the instance appeared or vanished.
 """
 import argparse
 import asyncio
@@ -126,6 +169,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -133,6 +177,7 @@ import websockets
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chrome_profile  # noqa: E402
+import podman_guard  # noqa: E402
 
 KEYS = {
     # key: (code, windowsVirtualKeyCode)
@@ -149,7 +194,7 @@ KEYS = {
 HELD = {
     "ControlRight": ("Control", 17, 2, 2), "ControlLeft": ("Control", 17, 1, 2),
     "ShiftLeft": ("Shift", 16, 1, 8), "ShiftRight": ("Shift", 16, 2, 8),
-    "AltLeft": ("Alt", 18, 1, 1),
+    "AltLeft": ("Alt", 18, 1, 1), "AltRight": ("Alt", 18, 2, 1),
     "Space": (" ", 32, 0, 0),
 }
 
@@ -205,34 +250,95 @@ PROBE = r"""(() => {
   };
 })();"""
 
+# Ops the dashboard sends as `POST /api/op/<name>` that only read, so --block-writes lets them through (the
+# Engines and Benchmarks lists, the machine card, the account and audit lists, ...). Where each is defined:
+# web/api.rs `op` and its op_table_* arms, web/accounts.rs `account_op`, web/api_agents.rs `op_now`, and the
+# self-admin tools' `writes: false` flag in mcp/selfadmin (the same names). Checked against the arms on
+# 2026-11-25. Left out on purpose: anything that downloads, refreshes, pulls, tests or stores (audio_catalog
+# refresh/download, build_updates_check, doc_tools_check, upstream_test, model_get, model_fit_again), the
+# secret-revealing key and token ops, and every *_set / *_run / *_delete. machine_check passes only without
+# {"fresh": true}: a fresh run can write lmgw's CDI spec again. bench_plan is left out too: its handler can
+# start a throwaway llama-server --help container.
+# An op goes on this list only when its handler has been read end to end (the table is
+# crates/lmgw-core/src/openapi/ops/table/*.rs; `writes: false` there is NOT enough, bench_plan has it) and
+# it neither writes the database or a file, nor starts a container, nor downloads anything. Reads that only
+# ask a forge or a model hub with the copy's own tokens (forge_*, model_find) are listed knowingly.
+READ_OPS = [
+    "builds", "build_get", "build_run_log", "forge_refs", "forge_prs", "forge_pr", "container_images",
+    "container_image_pull_status", "engine_releases", "bench_runs", "bench_run",
+    "model_find", "model_get_status", "image_recipes", "doc_tools", "doc_adapter_usage",
+    "doc_jobs_stored", "account_list", "account_sessions", "audit_list", "agent_service_log",
+    "machine_check",
+]
+
 BLOCK_WRITES = r"""(() => {
   window.__blocked = [];
+  window.__passed = [];
+  const READ_OPS = new Set(__READ_OPS__);
   const f = window.fetch;
   window.fetch = function(input, init) {
     const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
     if (method !== 'GET' && method !== 'HEAD') {
+      let op = null;
+      try { op = new URL(url, location.href).pathname.match(/^\/api\/op\/([a-z0-9_]+)$/); } catch (e) {}
+      let read = !!(op && READ_OPS.has(op[1]));
+      if (read && op[1] === 'machine_check') {
+        // A Request given without init carries its body in the Request, which cannot be read here
+        // without consuming it: that call counts as a write.
+        const viaRequest = input && typeof input === 'object' && !(init && init.body) && input.body;
+        try { read = !viaRequest && !JSON.parse(String((init && init.body) || '{}')).fresh; } catch (e) { read = false; }
+      }
+      if (read) {
+        window.__passed.push(method + ' ' + url);
+        console.log('__ui_drive_passed ' + method + ' ' + url);
+        return f.apply(this, arguments);
+      }
       window.__blocked.push(method + ' ' + url);
-      return Promise.resolve(new Response(JSON.stringify({error: 'blocked by ui-drive'}),
-        {status: 400, headers: {'content-type': 'application/json'}}));
+      return Promise.resolve(new Response(
+        JSON.stringify({code: 'blocked_by_drive', message: 'blocked by ui-drive (--block-writes)'}),
+        {status: 403, headers: {'content-type': 'application/json'}}));
     }
     return f.apply(this, arguments);
   };
 })();"""
+
+def fresh_only_refusal(steps, args):
+    """The sentence a drive with a {"fresh_only": why} step is refused with, None when it may run.
+
+    Decided from the arguments and the instance's dev-copy.env alone: a dev copy holds a copy of
+    production's keys, device CA and settings, and the device listener a drive turns on there would
+    listen with them."""
+    why = next((s["fresh_only"] for s in steps if isinstance(s, dict) and "fresh_only" in s), None)
+    if why is None:
+        return None
+    lead = f"refusing: this drive {why}, so it runs only on a fresh instance (scripts/dev-copy.sh fresh <dir> <addr>)"
+    if args.token:
+        return f"{lead}, named by --token-file <dir>.token; --token alone names no instance"
+    tf = Path(args.token_file)
+    if tf.suffix != ".token":
+        return f"{lead}, and {tf} is not a dev instance's <dir>.token"
+    env = tf.with_suffix("") / "dev-copy.env"
+    vals = {}
+    if env.is_file():
+        for line in env.read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, _, v = line.partition("=")
+                vals[k] = v
+    mode = vals.get("LMGW_DEV_COPY_MODE")
+    if mode != "fresh":
+        return f"{lead}, and {env} " + (f"says mode {mode}" if mode else "is not there")
+    hp = urllib.parse.urlsplit(args.base).netloc
+    if vals.get("LMGW_DEV_COPY_ADDR") != hp:
+        return f"{lead}, and the fresh instance of {env} is on {vals.get('LMGW_DEV_COPY_ADDR')}, not {hp}"
+    return None
+
 
 class Aborted(Exception):
     """A failed step marked "abort": the run ends there."""
 
 
 PANIC_MARKS = ("panicked at", "RuntimeError: unreachable", "already been disposed")
-
-
-def podman_names(prefix: str):
-    if not prefix or not shutil.which("podman"):
-        return None
-    out = subprocess.run(["podman", "ps", "--format", "{{.Names}}"],
-                         capture_output=True, text=True, check=False).stdout
-    return sorted(n for n in out.split() if prefix in n)
 
 
 async def run(args, steps, token) -> int:
@@ -269,15 +375,21 @@ async def run(args, steps, token) -> int:
                                       max_size=256 * 1024 * 1024) as ws:
             mid = 0
             pending = set()
+            dialogs = []
             panics = []
             snaps = {}
 
             def on_event(msg):
                 m, p = msg.get("method"), msg.get("params", {})
-                if m == "Network.requestWillBeSent" and p.get("type") != "EventSource":
+                if m == "Page.javascriptDialogOpening" and p.get("type") == "beforeunload":
+                    dialogs.append(p)
+                elif m == "Network.requestWillBeSent" and p.get("type") != "EventSource":
                     pending.add(p["requestId"])
                 elif m in ("Network.loadingFinished", "Network.loadingFailed"):
                     pending.discard(p["requestId"])
+                elif (m == "Runtime.consoleAPICalled" and p.get("type") == "log" and p.get("args")
+                      and str(p["args"][0].get("value", "")).startswith("__ui_drive_passed ")):
+                    print("    --block-writes let through" + str(p["args"][0]["value"])[17:])
                 elif m == "Runtime.consoleAPICalled" and p.get("type") == "error":
                     text = " ".join(str(a.get("value", a.get("description", "")))
                                     for a in p.get("args", []))
@@ -289,15 +401,38 @@ async def run(args, steps, token) -> int:
                     if any(k in text for k in PANIC_MARKS):
                         panics.append(text)
 
+            early = {}   # replies that arrived while another call (a dialog's answer) waited
+            leave = {"answer": None}   # a nav step's on_leave
+            dialog_lines = []
+
+            async def answer_dialogs():
+                while dialogs:
+                    d = dialogs.pop(0)
+                    answer = leave["answer"]
+                    line = f"DIALOG beforeunload {answer or 'stay'}"
+                    if answer is None:
+                        line += " (no on_leave said what to do)"
+                    dialog_lines.append((line, answer is None))
+                    print(f"    {line}")
+                    await call("Page.handleJavaScriptDialog", accept=answer == "leave")
+
             async def call(method, **params):
                 nonlocal mid
                 mid += 1
-                await ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+                me = mid
+                await ws.send(json.dumps({"id": me, "method": method, "params": params}))
                 while True:
+                    if me in early:
+                        return early.pop(me).get("result", {})
                     reply = json.loads(await ws.recv())
-                    if reply.get("id") == mid:
+                    if reply.get("id") == me:
                         return reply.get("result", {})
+                    if "id" in reply:
+                        early[reply["id"]] = reply
+                        continue
                     on_event(reply)
+                    if dialogs:
+                        await answer_dialogs()
 
             async def ev(expr):
                 r = await call("Runtime.evaluate", expression=expr, returnByValue=True,
@@ -341,6 +476,8 @@ async def run(args, steps, token) -> int:
                     if (!el) return null;
                     el.scrollIntoView({{block: 'center', inline: 'nearest'}});
                     const r = el.getBoundingClientRect();
+                    if (!el.isConnected || !el.getClientRects().length
+                        || (r.width === 0 && r.height === 0)) return 'not rendered';
                     return [r.left + r.width / 2, r.top + r.height / 2]; }})()""")
 
             async def counters():
@@ -390,11 +527,18 @@ async def run(args, steps, token) -> int:
                 await call("Emulation.setDefaultBackgroundColorOverride",
                            color={"r": 0, "g": 0, "b": 0, "a": 0})
             await call("Page.enable")
+            # The document counts as focused from the first nav on, so a `focus`
+            # step shows :focus-visible without a click or key before it.
+            await call("Emulation.setFocusEmulationEnabled", enabled=True)
+            # The system's colour scheme, for every document and navigation: the app follows
+            # it while the stored theme (localStorage 'lmgw-theme') is `system` or absent.
+            await call("Emulation.setEmulatedMedia", features=[
+                {"name": "prefers-color-scheme", "value": args.scheme}])
             await call("Network.enable")
             await call("Runtime.enable")
             await call("Page.addScriptToEvaluateOnNewDocument", source=PROBE)
             if args.block_writes:
-                await call("Page.addScriptToEvaluateOnNewDocument", source=BLOCK_WRITES)
+                await call("Page.addScriptToEvaluateOnNewDocument", source=BLOCK_WRITES.replace("__READ_OPS__", json.dumps(READ_OPS)))
             for path in args.init_script:
                 await call("Page.addScriptToEvaluateOnNewDocument",
                            source=Path(path).read_text())
@@ -414,8 +558,15 @@ async def run(args, steps, token) -> int:
                     await asyncio.sleep(0.5)
                 elif "nav" in st:
                     pending.clear()
+                    leave["answer"] = st.get("on_leave")
+                    dialog_lines.clear()
                     await call("Page.navigate", url=f"{args.base}{st['nav']}")
                     await settle(1.0)
+                    leave["answer"] = None
+                    for line, unasked in dialog_lines:
+                        if unasked:
+                            print(f"{tag} FAIL nav {st['nav']}: {line}")
+                            failures += 1
                 elif "go" in st:
                     to = json.dumps(st["go"])
                     if st.get("via") == "history":
@@ -441,10 +592,33 @@ async def run(args, steps, token) -> int:
                     sel = st.get("click") or st["dblclick"]
                     pt = await centre(sel, st.get("nth", 0))
                     if not isinstance(pt, list):
-                        print(f"{tag} click {sel}: no such element")
+                        print(f"{tag} click {sel}: {pt or 'no such element'}")
                         failures += 1
                         return
                     await mouse_click(*pt, clicks=2 if "dblclick" in st else 1)
+                elif "hover" in st:
+                    pt = await centre(st["hover"], st.get("nth", 0))
+                    if not isinstance(pt, list):
+                        print(f"{tag} hover {st['hover']}: {pt or 'no such element'}")
+                        failures += 1
+                        return
+                    await call("Input.dispatchMouseEvent", type="mouseMoved", x=pt[0], y=pt[1])
+                elif "hover_at" in st:
+                    await call("Input.dispatchMouseEvent", type="mouseMoved",
+                               x=st["hover_at"][0], y=st["hover_at"][1])
+                elif "focus" in st:
+                    sel = st["focus"]
+                    why = await ev(f"""(() => {{
+                        const el = document.querySelectorAll({json.dumps(sel)})[{int(st.get("nth", 0))}];
+                        if (!el) return 'no such element';
+                        el.focus({{focusVisible: true}});
+                        if (document.activeElement !== el) return 'element is not focusable';
+                        if (!document.hasFocus()) return 'document does not have focus';
+                        return null; }})()""")
+                    if why:
+                        print(f"{tag} FAIL focus {sel}: {why}")
+                        failures += 1
+                        return
                 elif "repeat" in st:
                     for n in range(st["repeat"]):
                         await run_steps(st["steps"], f"{tag[1:-1]}.{n}.")
@@ -471,7 +645,7 @@ async def run(args, steps, token) -> int:
                     pt = await centre(sel, st.get("nth", 0))
                     if not isinstance(pt, list):
                         print(f"{tag} {'mousedown' if 'mousedown' in st else 'mouseup'} {sel}:"
-                              " no such element")
+                              f" {pt or 'no such element'}")
                         failures += 1
                         return
                     if "mousedown" in st:
@@ -492,7 +666,8 @@ async def run(args, steps, token) -> int:
                         else:
                             await call("Input.insertText", text=ch)
                 elif "js" in st:
-                    print(f"{tag} {json.dumps(await ev(st['js']))[:2000]}")
+                    out = json.dumps(await ev(st["js"]))
+                    print(f"{tag} {out if st.get('full') else out[:2000]}")
                 elif "script" in st:
                     code = Path(st["script"]).read_text()
                     print(f"{tag} script {st['script']}: {json.dumps(await ev(code))[:300]}")
@@ -592,7 +767,8 @@ def main() -> int:
                          "(1536x864 at 1.25 is a 1080p screen at 125%%)")
     ap.add_argument("--shots", metavar="DIR", help="where {\"shot\": name} steps write")
     ap.add_argument("--block-writes", action="store_true",
-                    help="answer every non-GET fetch with a local 400 (window.__blocked)")
+                    help="answer every non-GET fetch with a local 403 (window.__blocked), except the "
+                         "read-only POST ops of READ_OPS (printed, window.__passed)")
     ap.add_argument("--init-script", action="append", default=[], metavar="JS",
                     help="evaluate JS in every new document before the page's own scripts "
                          "(repeatable): an in-page fake the app reads as it boots")
@@ -605,14 +781,23 @@ def main() -> int:
                          "may then start playback); with --fake-mic too")
     ap.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
                     help="put VALUE where the steps say @NAME@, escaped for a JS regex and string")
+    ap.add_argument("--scheme", choices=["dark", "light"], default="dark",
+                    help="the system colour scheme the browser reports (prefers-color-scheme); the app "
+                         "follows it unless a stored theme (an --init-script setting 'lmgw-theme') says "
+                         "otherwise")
     ap.add_argument("--podman-guard", default="lmgw-dev", metavar="PREFIX",
-                    help="container names to compare before/after ('' disables); a dev copy "
-                         "made with LMGW_DEV_COPY_PREFIX needs that prefix here")
+                    help="the instance whose containers (label lmgw.instance=PREFIX) to watch: the running "
+                         "ones before/after and any created in between, a --rm throwaway too ('' disables); a "
+                         "dev copy made with LMGW_DEV_COPY_PREFIX needs that prefix here")
     args = ap.parse_args()
 
-    token = args.token or Path(args.token_file).read_text().strip()
     raw = sys.stdin.read() if args.steps == "-" else Path(args.steps).read_text()
     steps = json.loads(fill_vars(raw, args.var))
+    refusal = fresh_only_refusal(steps, args)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 2
+    token = args.token or Path(args.token_file).read_text().strip()
     if args.shots:
         Path(args.shots).mkdir(parents=True, exist_ok=True)
 
@@ -623,13 +808,12 @@ def main() -> int:
     if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
-    before = podman_names(args.podman_guard)
+    guard = podman_guard.Guard(args.podman_guard)
     failures = asyncio.run(asyncio.wait_for(run(args, steps, token), timeout=1800))
-    after = podman_names(args.podman_guard)
+    containers_changed, containers_text = guard.verdict()
     print(f"\n{failures} FAIL")
-    if before != after:
-        print(f"CONTAINERS CHANGED while driving: before {before}, after {after}",
-              file=sys.stderr)
+    if containers_changed:
+        print(f"CONTAINERS CHANGED while driving: {containers_text}", file=sys.stderr)
         return 3
     return 1 if failures else 0
 

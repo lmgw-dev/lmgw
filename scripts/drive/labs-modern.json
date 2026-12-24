@@ -25,7 +25,7 @@
   "label": "image: the prompt is a rounded field, the parameters are rows naming their request field"
  },
  {
-  "expect": "document.querySelector('.results-head .results-title .count').textContent === '2' && document.querySelector('.results-head .lh-export .icon-btn') && document.querySelector('.results-head .confirm .btn')",
+  "expect": "document.querySelector('.results-head .results-title .count').textContent === '2' && document.querySelector('.results-head .lh-export .icon-btn') && [...document.querySelectorAll('.results-head .results-tools .btn')].some(b => b.textContent.trim() === 'Clear')",
   "label": "image: the results head counts the runs, Save is an icon menu, Clear is there"
  },
  {

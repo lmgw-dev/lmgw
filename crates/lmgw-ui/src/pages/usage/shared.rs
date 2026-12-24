@@ -5,6 +5,7 @@ use lmgw_api_types::{SeriesMeta, UsageCell, UsageSeriesResponse};
 
 use crate::charts::{self};
 use crate::fmt::{compact, grouped};
+use crate::widgets::{LoadError, Loading};
 
 // ---------------------------------------------------------------------------
 // One fetch, held across refetches
@@ -20,6 +21,8 @@ pub(super) struct Src<T: Send + Sync + 'static> {
     pub(super) data: RwSignal<Option<T>>,
     pub(super) err: RwSignal<Option<String>>,
     pub(super) busy: Memo<bool>,
+    /// Reads it again (a failed read's Retry).
+    pub(super) retry: Callback<()>,
 }
 
 impl<T: Send + Sync + 'static> Clone for Src<T> {
@@ -51,16 +54,111 @@ where
         None => {}
     });
     let busy = Memo::new(move |_| res.get().is_none());
-    Src { data, err, busy }
+    let retry = Callback::new(move |()| res.refetch());
+    Src {
+        data,
+        err,
+        busy,
+        retry,
+    }
 }
 
+/// Bump `refresh` each time the live stream opens again after an outage,
+/// so a page whose reads failed while the gateway was gone reads again.
+pub(super) fn reread_on_reconnect(refresh: RwSignal<u32>) {
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some_and(|p| p != n) {
+            refresh.update(|v| *v = v.wrapping_add(1));
+        }
+        n
+    });
+}
+
+/// A card's failed read: the kit's notice, "Could not load <what>: <why>",
+/// with Retry. What the card held before stays under it.
 #[component]
-pub(super) fn CardErr(err: RwSignal<Option<String>>) -> impl IntoView {
-    view! {
-        {move || {
-            err.get().map(|e| view! { <div class="chart-err">"Could not load — " {e}</div> })
-        }}
-    }
+pub(super) fn CardErr(
+    err: RwSignal<Option<String>>,
+    retry: Callback<()>,
+    /// What the read was for, as the sentence names it ("the usage
+    /// series"): five cards share one read, and a failure says which.
+    what: &'static str,
+) -> impl IntoView {
+    view! { <LoadError what=what error=err retry=retry class="card-err"/> }
+}
+
+/// A card's first read is out: no answer and no failure yet.
+pub(super) fn first_read<T: Send + Sync + 'static>(src: Src<T>) -> bool {
+    src.data.with(Option::is_none) && src.err.with(Option::is_none)
+}
+
+/// The height a chart box keeps while its card's first read is out, so the
+/// cards under it stay where they are when it lands: the height it drew at
+/// on the last visit when its width is the same (its legend's lines, an
+/// empty window's one line), else `room` for the width it has now. None once
+/// the read answered or failed.
+pub(super) fn pending_room<T: Send + Sync + 'static>(
+    src: Src<T>,
+    // The card's class (`u-spend`).
+    card: &'static str,
+    // The box's width now, where the card measures it.
+    width: Option<Memo<f64>>,
+    room: impl Fn() -> f64 + Send + Sync + 'static,
+) -> Signal<Option<String>> {
+    let last = crate::prefs::persisted_string(&format!("usage.room.{card}"), "");
+    let before = last.with_untracked(|l| {
+        let (w, h) = l.split_once(':')?;
+        Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
+    });
+    // After each answer, what the box drew at, for the next open.
+    Effect::new(move |_| {
+        if src.data.with(Option::is_none) {
+            return;
+        }
+        request_animation_frame(move || {
+            let sel = format!(".usage .grid > .{card} > .chart-box");
+            let Some(el) = document().query_selector(&sel).ok().flatten() else {
+                return;
+            };
+            let r = el.get_bounding_client_rect();
+            if r.height() > 0.0 {
+                last.try_set(format!("{:.0}:{:.0}", r.width(), r.height()));
+            }
+        });
+    });
+    Signal::derive(move || {
+        first_read(src).then(|| {
+            let h = match (before, width.map(|w| w.get())) {
+                (Some((w0, h)), Some(w)) if (w - w0).abs() <= 8.0 => h,
+                (Some((_, h)), None) => h,
+                _ => room(),
+            };
+            format!("{h:.0}px")
+        })
+    })
+}
+
+/// What a chart draws besides its plot, for a first visit: a legend line
+/// above it and a line of facts under it, with their gaps.
+pub(super) const LEGEND_ROOM: f64 = 21.0;
+pub(super) const FOOT_ROOM: f64 = 26.0;
+/// The heatmap's scale under it.
+pub(super) const SCALE_ROOM: f64 = 16.0;
+/// The local share's bar with its labels and legend.
+pub(super) const LOCAL_ROOM: f64 = 154.0;
+/// "Where it went": a table of the busiest aliases and its foot.
+pub(super) const SHARE_ROOM: f64 = 339.0;
+
+/// The line in a chart box whose first read is out (the kit's Loading:
+/// nothing for 200 ms, then "Loading <what>…", and Retry once it is stuck).
+#[component]
+pub(super) fn CardLoading<T: Send + Sync + 'static>(
+    src: Src<T>,
+    what: &'static str,
+) -> impl IntoView {
+    move || first_read(src).then(|| view! { <Loading what=what retry=src.retry/> })
 }
 
 // ---------------------------------------------------------------------------
@@ -465,8 +563,9 @@ pub(super) fn chart_width(node: NodeRef<leptos::html::Div>) -> Memo<f64> {
     Memo::new(move |_| size.get().0)
 }
 
-/// A card's head: its title, a one-line note (a click reads it whole), and
-/// the Chart | Table switch.
+/// A card's head: its title, a one-line note (a press reads it whole), and
+/// the Chart | Table switch. The note is a button, so the keyboard reaches it
+/// too; in a narrow card it takes a line of its own under the title.
 #[component]
 pub(crate) fn ChartHead(
     title: &'static str,
@@ -481,16 +580,27 @@ pub(crate) fn ChartHead(
     /// Something to say after the note — a link.
     #[prop(optional, into)]
     extra: Option<ViewFn>,
+    /// The title's heading level: 2 for a card that heads a page's section,
+    /// 3 (the default) for one inside a section with its own `h2`.
+    #[prop(default = 3)]
+    level: u8,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let tip = note.clone();
     let said = explain.clone();
+    let heading = if level <= 2 {
+        view! { <h2>{title}</h2> }.into_any()
+    } else {
+        view! { <h3>{title}</h3> }.into_any()
+    };
     view! {
         <div class="chart-head">
-            <h3>{title}</h3>
-            <span
+            {heading}
+            <button
+                type="button"
                 class="note"
                 class:open=move || open.get()
+                aria-expanded=move || open.get().to_string()
                 title=move || match &explain {
                     Some(e) => e.get().to_string(),
                     None => tip.get().to_string(),
@@ -501,7 +611,7 @@ pub(crate) fn ChartHead(
                     Some(e) if open.get() => e.get().to_string(),
                     _ => note.get().to_string(),
                 }}
-            </span>
+            </button>
             {extra.map(|e| e.run())}
             {tv.map(|tv| view! { <ViewToggle tv=tv/> })}
         </div>
@@ -518,11 +628,10 @@ pub(crate) fn ChartHead(
 #[component]
 pub(super) fn ViewToggle(tv: RwSignal<bool>) -> impl IntoView {
     view! {
-        <div class="seg view-toggle" role="group" aria-label="Show as">
+        <div class="seg sm" role="group" aria-label="Show as">
             <button
                 type="button"
                 class="seg-btn"
-                class:active=move || !tv.get()
                 aria-pressed=move || (!tv.get()).to_string()
                 on:click=move |_| tv.set(false)
             >
@@ -531,7 +640,6 @@ pub(super) fn ViewToggle(tv: RwSignal<bool>) -> impl IntoView {
             <button
                 type="button"
                 class="seg-btn"
-                class:active=move || tv.get()
                 aria-pressed=move || tv.get().to_string()
                 on:click=move |_| tv.set(true)
             >

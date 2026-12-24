@@ -90,7 +90,7 @@ pub fn configure(snap: &Snapshot) {
     super::budget::answers::global().set_shared(f.shared);
 }
 
-/// What is in force now (Settings › Documents). Before the first publish
+/// What is in force now (Settings › Document conversion). Before the first publish
 /// (tests without a gateway) the shares apply.
 pub fn facts() -> CallerFacts {
     *current().lock().unwrap_or_else(|e| e.into_inner())

@@ -32,7 +32,7 @@ pub(super) fn parse_unit(unit: Option<&str>) -> Result<PriceUnit, String> {
     match unit.map(str::trim).filter(|u| !u.is_empty()) {
         None => Ok(PriceUnit::PerMtok),
         Some(u) => {
-            PriceUnit::parse(u).ok_or_else(|| format!("unknown unit '{u}' ({})", unit_names()))
+            PriceUnit::parse(u).ok_or_else(|| format!("Unknown unit '{u}' ({})", unit_names()))
         }
     }
 }
@@ -62,7 +62,7 @@ pub(super) fn manual_row(unit: PriceUnit, r: PriceRates) -> Result<(Prices, Opti
     if unit.is_tokens() {
         if r.price.is_some() {
             return Err(format!(
-                "a per_mtok row takes price_in and price_out (and the two cache rates), {}; \
+                "A per_mtok row takes price_in and price_out (and the two cache rates), {}; \
                  price is the one rate of a unit other than tokens — pass that unit",
                 unit.scale()
             ));
@@ -76,7 +76,7 @@ pub(super) fn manual_row(unit: PriceUnit, r: PriceRates) -> Result<(Prices, Opti
         };
         if !p.is_usable() {
             return Err(format!(
-                "a per_mtok row needs price_in or price_out, {}",
+                "A per_mtok row needs price_in or price_out, {}",
                 unit.scale()
             ));
         }
@@ -89,7 +89,7 @@ pub(super) fn manual_row(unit: PriceUnit, r: PriceRates) -> Result<(Prices, Opti
         .collect();
     if !token_fields.is_empty() {
         return Err(format!(
-            "a {unit} row takes one price, {}; {} {} per_mtok's rates",
+            "A {unit} row takes one price, {}; {} {} per_mtok's rates",
             unit.scale(),
             token_fields.join(", "),
             if token_fields.len() == 1 { "is" } else { "are" },
@@ -103,7 +103,7 @@ pub(super) fn manual_row(unit: PriceUnit, r: PriceRates) -> Result<(Prices, Opti
             },
             Some(v),
         )),
-        None => Err(format!("a {unit} row needs price, {}", unit.scale())),
+        None => Err(format!("A {unit} row needs price, {}", unit.scale())),
     }
 }
 

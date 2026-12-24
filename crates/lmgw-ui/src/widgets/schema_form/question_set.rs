@@ -90,7 +90,12 @@ pub fn set_note(decide: &AgentDecide, held: &str) -> Option<(bool, String)> {
 }
 
 #[component]
-pub(super) fn QuestionSetSelect(name: String, draft: Draft) -> impl IntoView {
+pub(super) fn QuestionSetSelect(
+    name: String,
+    /// The row's title: the select's accessible name.
+    label: String,
+    draft: Draft,
+) -> impl IntoView {
     let key = StoredValue::new(name.clone());
     let sets = LocalResource::new(|| crate::api::get::<LabPresetList>(SETS));
     let options = Signal::derive(move || {
@@ -106,7 +111,7 @@ pub(super) fn QuestionSetSelect(name: String, draft: Draft) -> impl IntoView {
     // A fragment, so the select is the control cell's own child and takes
     // its width as every other select does.
     view! {
-        <DraftSelect name=name draft=draft options=options/>
+        <DraftSelect name=name label=label draft=draft options=options/>
         {move || {
             failed()
                 .map(|e| {

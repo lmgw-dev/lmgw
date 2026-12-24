@@ -58,7 +58,7 @@ layouts instead of separate edit pages where it fits.
   facets, not separate tabs. Primary action: **Add from Hugging Face** (wizard: repo →
   quant → download → auto-plan → created). Downloads + HF update tracking live here.
   Explicit **Apply** bar whenever container config is dirty.
-- **Connect** (dense): Upstreams · MCP servers
+- **Connect** (dense): Upstreams · MCP servers · Apps & devices
 - **Observe** (dense): Dashboard/Status · Traffic (logs + responses merged: live tail →
   detail drill-in) · Wiring
 - **Settings** (dense)
@@ -87,14 +87,34 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   bundled as woff2 from GNOME's adwaita-fonts 51 with their OFL text
   (`crates/lmgw-ui/assets/fonts`). The window no longer switches to the desktop's
   own fonts: the window, a browser and the Windows and macOS apps set the same text.
+  One named scale (kit.css): `--fs-xs` 11.5 (badges, captions, wire names,
+  counts), `--fs-sm` 12.5 (secondary lines, monospace values), `--fs` 13.5 (the
+  interface), `--fs-row` 14 (a row's title), `--fs-title` 15, `--fs-hero` 20,
+  `--fs-figure` 26; the airy density is half a pixel up throughout. Three
+  small sizes do not step with the density: `--fs-mini` 12 (small controls'
+  text, secondary lines), `--fs-2xs` 11 (tags, marks, chart labels) and
+  `--fs-3xs` 10 (the smallest marks: a chip's ✕, a kind tag, a counter's
+  figure; type under 11 px is for such marks only). kit.css, app.css,
+  profiles.css and machine.css write none of the three as a literal, neither in
+  `font-size` nor in a `font` shorthand. Page stylesheets still carry other
+  literal sizes, folded per page in later rounds.
 - **Tokens** (`crates/lmgw-ui-kit/assets/kit.css`): the mockup's neutrals, in the
   kit's names (`--bg0` sidebar, `--bg1` view, `--pane` page, `--surface` card,
   `--surface-hi` raised; `--popover`), plus its translucent roles (`--hover`,
   `--select`, `--divider`, `--card-line`, `--ctl`, `--ctl-hover`, `--field`,
-  `--focus`), radii (`--r-item` 8, `--r-box` 12, `--r-win` 14) and `--head-h` 48.
+  `--focus`; `--ctl-ring`, the 1px inner edge of an off switch and an empty
+  checkbox or radio, fields staying borderless), radii (`--r-item` 8, `--r-box` 12, `--r-win` 14) and `--head-h` 48.
+  Each hue has an ink for text beside it, `--ok-text`, `--amber-text`,
+  `--err-text` and `--accent-text`: a chip's or badge's words, a coloured count
+  and an error's words take the ink, while fills, dots and edges keep the hue.
+  A focus ring is 2px of `--focus` outside the control (offset 1px); inside a
+  box only what reaches the box's edge (a row that is itself the action, a list
+  or field filling the box) draws its ring inside, where the box would cut it.
   Dense controls are 32px, table rows 36px. Eyebrows are sentence case, not
   uppercase tracking. The desktop palette (src-tauri `desktop_palette`) steps the
-  same tokens off the desktop's title-bar shade.
+  same tokens off the desktop's title-bar shade. The theme is System, Dark or
+  Light; System (a first start's) follows the Windows window's mode, else the
+  KDE window's colour scheme, else the browser's `prefers-color-scheme`, live.
 - **Shell**: a full-height sidebar in its own tone with its own header bar (the
   toggle to the icon rail, the app's name, the main menu: theme, interface scale,
   Settings) and the status foot (the GPU pill reads "On hold" while the hold is on); no line between sidebar and content. Every
@@ -103,14 +123,42 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   then, with the shell's own frame (the default on Linux; `LMGW_WINDOW=kwin` gives
   the desktop's title bar instead), the window buttons in the
   desktop's order. Headers are `data-window-header`; the page rounds its own
-  corners by `--csd-radius` (`crates/lmgw-ui/src/frame.rs`).
+  corners by `--csd-radius` (`crates/lmgw-ui/src/frame.rs`). From its first
+  paint until the app mounts the window shows the shell's shape without text
+  or motion (`index.html` `#boot-shell`: the sidebar's column in its tone and
+  width, the rail's when the rail is chosen or forced, a 48px band in the
+  header bars' tone); no splash. If the app fails to load, one sentence there
+  says so and what to do. Each page's list, detail and page body keep
+  where they were scrolled until a reload (`crate::scroll_keep`, in memory; a
+  list under its page and query): Back, Forward and any link to another page
+  (the sidebar, a rail flyout, a page's own link) put the positions back once
+  the page has drawn its reads' answers (no request in flight, nothing changed
+  for a frame; the nearest where it no longer fits, the user's own scroll or
+  key ends the wait), a place with no kept position starts at the top, and a
+  plain link to another record starts its detail at the top. F6 and Shift+F6
+  move the focus from pane to pane (`crate::panes`): the sidebar's current
+  page, the list, the detail's scroller (on the Chat the thread list and the
+  composer), passing over a pane not on screen; not under a dialog or from an
+  open popover, and an open popover the focus is not in closes first. The
+  stops that are no list (a detail's scroller, a page body, the content) show
+  the list's 2px focus ring inside their box.
 - **Components**: one set, restyled in place (buttons default/flat/suggested/
   destructive, icon buttons, fields, dropdowns, checkboxes, toggle groups, chips,
-  tables, cards, dialogs, popovers and menus, toasts as dark pills). New in the
+  tables, cards, dialogs, popovers and menus, toasts as dark pills). A toggle
+  group comes in two sizes, `.seg` 30px with 26px buttons at 12.5px and `.seg.sm`
+  24px with 20px buttons at 12px, its picked part drawn by one rule (`.seg-mini`
+  is still an alias of `.seg.sm`). An empty list or table says so in one quiet
+  line (`.empty`: 13.5px in the dim text colour, centred). Radios,
+  ranges and number fields are drawn by the kit too (a radio is the checkbox's
+  box made round, a range a thin track with its played part in the accent, a
+  number field has no stepper), since WebKitGTK draws them natively. New in the
   kit (`widgets/prefs.rs`, `widgets/icon.rs`): `PrefGroup` with `SwitchRow`,
   `SpinRow`, `ComboRow`, `ActionRow` (danger), `InfoRow`; `Switch`,
   `SpinButton`; `ListRow` with `StateDot`; `SaveToast`; `Icon`; and the
-  `.detail-flow` two-column container query. A debug build shows them all at
+  `.detail-flow` two-column container query (in the dashboard's page frame two
+  columns only for a flow of three groups or more or one holding an embedded
+  class editor; a shorter one stays one centred 820px column; Kai's settings
+  window keeps two). A debug build shows them all at
   `/dev/components`. A record's state is one `Dot` for its list row and its hero
   chip (`StateChip`, `Dot::chip_class`): resting states are neutral, work in
   progress the accent, needs-a-look amber, failed or expired red, ready after a
@@ -118,21 +166,109 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   controls (the API reference keeps its native player for now); a source of
   `None` is no clip yet, a clip that fails to load says so on the button. A menu
   button is a `RowMenu` with a `label`, an optional leading `icon` and a
-  `chevron`. A row that cannot act now is an `ActionRow` with `disabled`. Text
+  `chevron`; a record's menu in its detail header is `DetailHead`'s `more`,
+  shown once it holds an item and named "More actions for <record>". A model
+  picker's empty choice ("No fallback", "Off", "inherit") is its first row,
+  set apart from the models by a line, in the quiet colour of an action, and
+  stays at the top of the list however far it scrolls (the group heads stick
+  under it); a search finds it by the start of a word of its label or of
+  "none", and offers no as-typed row then. A picker whose empty value is no
+  choice ("Add model") has a `placeholder`: the button's words, no row. A money row shows its amount
+  with two decimals ("7.00"). A row that cannot act now is an `ActionRow` with `disabled`. Text
   areas are in the UI font; code, JSON and arguments one per line opt in to the
   monospace face (`mono`). Links have no
   underline at rest and gain one on hover; prose (`.md`) keeps its underline.
   Cards, notices and the machine check's callouts are boxes without a border
   (the `.boxed` edge: a hairline ring and the light theme's shadow); a warning or
-  error notice is the same neutral box with an amber or red icon leading it, in
-  both themes, never a tint. A table card is edge to edge. A table row's buttons
+  error notice is the same neutral box with an amber or red icon leading it (an
+  error's words in the red as well, with a bold head or without), in both
+  themes, never a tint. A main read that failed is the kit's `LoadError` in
+  that box ("Could not load <what>: <reason>", Retry, and when a list is shown
+  from an earlier read, when that was; after a Retry that loads, the focus goes
+  to what took the notice's place); a figure not read yet is "—"
+  (`fig_or_dash`), never 0, and so is a filter bar's count before its list is
+  read: "—" in every chip and "— <things>" (`FilterBar`'s `counts_known`), never
+  "All 0". A button busy with its own press keeps the focus: it is
+  `aria-disabled` and `aria-busy` (`Busy`), drawn as a disabled one, and a
+  press does nothing; `disabled` is for what is not about the running action.
+  A time a person reads is "Wed 25 Nov, 09:24:51"
+  (`fmt::local_datetime`; the day alone "Sun 7 Jun" is `fmt::local_day`, the
+  clock "09:24:51" `fmt::local_clock`; the year added when it is not this
+  year); tooltips and exports take ISO ("2026-11-25 09:24:51",
+  `fmt::iso_datetime`). A read that has not answered shows the kit's
+  `Loading` line: nothing for 200 ms, then "Loading <what>…", after 5 s "Still
+  waiting for lmgw: <what> has not answered for 5 s" with Retry; no spinner.
+  A list without rows says it in one line (`ListEmpty`): "No <things> yet:
+  <what fills it>" without a full stop, "No <things> match “q”" with Clear
+  for a search, "No <things> match the filter" with Clear filter where a
+  filter other than the search hid every row. A whole pane with nothing to
+  show is a `StatusPage`: the accent tile, a 20 px title, a sentence and its
+  buttons, centred. A delete asks once with `ConfirmDelete` ("Delete <kind>",
+  "<Verb> '<name>'?" and what goes with it, "Keep it · Delete <kind>", the
+  focus on Keep it) and then really deletes; a delete of many that quotes no
+  name asks its own sentence ("Clear stored responses": "Keep them · Clear
+  stored responses"), one option of the delete stands under the question,
+  and an answer that says more than "deleted" shows in the question's place
+  with Close. A dialog that closes gives the focus back to its opener, else
+  to the caller's `restore`, else to what took the opener's place (the next
+  row's control after a delete), else to the pane's scroller or the page
+  frame's body; the inline two-step
+  `ConfirmButton` is only for a data table's rows and a popover's list. A row
+  names the request field it edits (`field`): a refused save about that field
+  makes the save pill's "Not saved: …" a button to the row, and "N fields to
+  fix" leads to the first one; in a dialog (`Modal`'s `error_field`) the
+  refusal points at the row at once: the row says it and its control takes
+  the focus. Enter in a one-line field of a pane's form
+  presses its save pill's Save while Save is enabled. Over a page's
+  registered detail pane the toasts stand centred on it, above its save pill
+  (`ToastAnchor`), else at the bottom of the window; there is one toast per
+  action (`ok_for`, `warn_for`, `err_for`), and the same words twice show
+  once. Leaving unsaved changes asks Stay · Leave and discard, and Save and
+  leave as well when exactly one draft has changes (save pills that share
+  one Save are one draft). A guarded dialog says "Unsaved changes" at the start of its
+  foot as soon as it is typed into. A dialog opens with the focus on the
+  control marked to start on (body or foot), else on its first field when it
+  holds a form, else on the dialog itself; a step that takes the focused
+  control away hands the focus to the marked control (a review step's chosen
+  button in the foot), else the body's first control. A dialog with `dismissable=false` has no
+  ✕ and ignores Esc and its backdrop: only its own buttons close it. A table
+  card is edge to edge. A table row's buttons
   rest in the secondary colour and come to full colour under the pointer or the
   focus. A detail's header bar without tabs shows the record's name once its
-  hero has scrolled away. Signed out, the sidebar's pages are dimmed and inert.
+  hero has scrolled away (hidden from screen readers until then: the hero is
+  the heading). Signed out, the sidebar's pages are dimmed and inert.
+  A session that ends under a page asks "Sign in again" over it; signing in
+  keeps the page when it holds input (a draft with changes, the Chat's typed
+  message, or input a page registers with `session::use_unsaved_input`, a
+  lab's typed prompt) and mounts the routes anew otherwise.
 - **List pane**: every list + detail page builds its list pane from one shared
   module, `crates/lmgw-ui/src/widgets/list_pane.rs` (the header bar, the search,
   the keys and cursor, the scroll to the selected row, the kept list query and
   the guarded navigation); rows, grouping, filters and add menus stay the page's.
+  A group heading can fold its rows (`GroupHead`'s `fold`): a button with
+  `aria-expanded`, not an option of the list, its state kept like the other
+  folds (Keys' Internal); Enter on a control inside a list is that control's
+  press, not the open row's.
+  The kit offers two list widths (floor, share of the pane, ceiling):
+  `SplitConf::RECORD_LIST` 260 px / 32 % / 380 px for record lists and
+  `SplitConf::LONG_LIST` 300 px / 38 % / 480 px for lists of long names. The
+  pages do not take them from the kit yet: each sets its own, and only Agents
+  and Keys have the record list's numbers and Traffic and Conversations the
+  long list's; Settings' category list is the narrowest (210 px / 24 % /
+  300 px). A list whose rows each open a page (a category rail) is a
+  navigation list of links (`ListBox` with `links`): no options, the shown
+  page's link `aria-current="page"`, the lit row's link the one Tab stop, and
+  the keys and looks a listbox's. A dragged width stays remembered. The kit also offers the move after a
+  delete (Agents and Engines call it; the component sampler shows it): after the
+  open record is deleted the next row as the list shows it is selected and
+  has the focus (in a narrow window, which shows its detail, the detail's
+  scroller), the previous one when the deleted row was the last, and the list
+  at its root when it was the only one (until the next record's reads have
+  answered, a detail rebuilt over them hands that focus on to its new
+  scroller); deleting another row, or a delete
+  that fails, moves nothing and keeps the open record's edits
+  (`ListNav::before_delete` before the delete request, `Deleting::finish` with
+  its answer; the rule is `nav_split::after_delete`).
 - **Pages** keep their layouts until their own work package. The planned order:
   1 Models (the mockup: a list pane with `ListRow` beside a `PrefGroup` detail
   with `SaveToast`), 2 the local model editor (becomes the Models detail),
@@ -156,7 +292,10 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   (`pages/models/detail/local/`), with the save toast and Ctrl+S. The aux,
   audio and image editors, the cloud aliases and the candidate aliases keep
   their forms in the detail pane: their port to rows is not done yet, and new
-  rows of those classes are still made in their modal editors. The hero's
+  rows of those classes are still made in their modal editors. In the pane a
+  form's unsaved input shows the same save pill (its Save presses the form's
+  own, Discard puts the row back), its fields are the kit's `Field`; the
+  forms do not mark a changed field yet. The hero's
   running chip has no tokens per second yet: the event stream carries the
   gateway's rate only. `scripts/drive/models-split.json` drives the view (it
   saves: a dev copy only).
@@ -189,12 +328,17 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   layout mechanics kept (the kit's `SplitPane` with its rails, the look over
   the conversation and the narrow layout's drawers; the shared nav_split
   does not fit three panes and the drawers yet). The thread list is a pane
-  in the sidebar's tone whose head is a header bar: the title, New chat as
-  a compose button, a menu with a new Admin chat, temporary chat and folder
-  and the export of every chat, the fold button; under it the search and an
-  Active and Archived switch with their counts, the rows as the kit's list
-  rows under sticky date headings, ↑ ↓ Home End moving the focus (Enter
-  opens). The conversation has its own 48px header bar spanning it and the
+  in the sidebar's tone whose head is a header bar: the title, New
+  conversation as a compose button (Ctrl+N), a menu with a new admin or
+  temporary conversation, a folder and the export of every conversation, the
+  fold button; under it the search and an Active and Archived switch with
+  their counts, the rows as the kit's list rows under sticky date headings,
+  ↑ ↓ Home End moving the focus (Enter opens). The list is one Tab stop
+  (the row focused last, else the open one), Shift+F10 or the Menu key opens
+  a row's menu; a dot before a title marks a reply streaming there (pulsing)
+  or one not opened yet (still; red for one that failed or broke off, a ring
+  for one that was stopped; the page's own replies only, so far); Delete
+  asks once in the kit's dialog, then the next row takes the focus. The conversation has its own 48px header bar spanning it and the
   thread settings under it: the thread's title with its model as the picker
   under it, the thread's marks as pills, the download menu and the window
   buttons, which the host hands in (`ChatHost::window`; the list's head
@@ -204,6 +348,9 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   results and the machine check's card as boxed cards, code blocks with a
   quiet header band (language, Preview, Copy), boxed tables; the composer
   a rounded field with flat icon buttons, Send the round accent button.
+  Opening another conversation while the conversation settings hold unsaved
+  changes asks first, as leaving the page does (Stay · Leave and discard ·
+  Save and leave).
   A reply ends in one row: its action buttons (shown on hover) and, at the
   row's right end, a dim "prompt → completion tokens" with the answering
   model only when it is not the thread's own or a fallback answered. The
@@ -211,8 +358,8 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   hold takes the quiet resting look, not amber, and stays pressable.
   The strips above it are rounded notes, the voice panel a rounded card in
   the same tones. No colour is the Chat's own: a host's palette restyles it.
-  Not done yet: the thread settings are still the form they were (not
-  preference rows), the folder dialogs keep their forms, the thread list
+  Not done yet: the conversation settings are still the form they were (not
+  preference rows; they save through the kit's save pill), the folder dialogs keep their forms, the thread list
   has no header toggle in place of its rail, the media cards keep their
   layout, and a head with every mark on and a long title wraps its marks
   onto a second line instead of folding them into a menu.
@@ -254,11 +401,12 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   Clear; the runs cards without outlines, a failed one edged red, their
   JSON wrapping instead of scrolling sideways. The reference panels keep
   their facts in boxes, the voice library's clips and samples as rows with
-  Play, ASR and Delete (a clip's name has the first line, its size and
+  Play, Transcribe (an icon button) and Delete (a clip's name has the first line, its size and
   buttons the second), the question sets and set runs as list rows with
   the loaded set's name as a dim subtitle beside the "Question set" heading.
   An empty results column is a status page: the lab's glyph tile, "No runs
-  yet" and the lab's own sentence. In the one-column view the Form | Results
+  yet" and the lab's own sentence, once the history's read answered; until
+  then, and after it failed, the count is "—" and the history says why. In the one-column view the Form | Results
   switch names the view, so the results head drops its own "Results".
   The labs play audio in the kit's `AudioPlayer`. Labels that were config keys read as words.
   The history stays a column of cards beside the form rather than a list
@@ -332,7 +480,14 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   Limits (the timeout), Catalog (passthrough and its prefix, every output
   modality and native /v1/responses on an OpenAI-compatible row), Pricing
   (a link to its rows in Usage → Prices); Test and the menu (Enable or
-  Disable, its catalog, Prices, Delete) in the header. An MCP server's
+  Disable, its catalog, Prices, Delete) in the header. A new upstream
+  starts with provider tiles (OpenAI, Anthropic, Gemini, OpenRouter, Other
+  OpenAI-compatible), busy until the upstream list is read: a pick fills
+  protocol, base URL, a free name and passthrough prefix with the whole
+  catalog exposed (a draft holding only that fill is left without a
+  question), the form asks for the
+  name and the key (Other: and the base URL), and the other groups are
+  under a closed "More options". An MCP server's
   detail is a hero with its live state (ready with how many of its tools
   are offered, open tasks, transport, prefix), the form (Server; Process
   for stdio: image, command, arguments, environment, working directory,
@@ -496,16 +651,21 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   how many keys it shows, the add menu (New key, Pair a device), the Usage
   views (Charts, Keys, Prices) as a switch under it, the search (`?q=`, `/`,
   Ctrl+F, Esc) and a row per key under its kind's heading (owner keys,
-  client keys, devices, agent tokens, internal identities): the kind's
+  client keys, devices, agent keys, and the internal identities folded
+  under "Internal" until opened, `lmgw.ui.open.keys.group.internal`): the kind's
   icon, the name without its kind's prefix, a state (active, disabled,
   paused, expired, over budget; a device online or offline) and a line of
   spend, scope and last use; ↑ ↓ Home End move the selection. With nothing
   selected the detail is a status page: the global budget, the New key form
-  as rows (a client key can be fenced before it exists), pairing a device
-  with the link strip, and the transfers between devices. A key's detail is
+  as rows (a client key can be limited before it exists), and a row to Apps
+  & devices (`/apps`, under Connect in the sidebar: Connect an app with the
+  base URL, a model and the curl and Python snippets; pairing a device with
+  the link strip; the transfers between devices). A key's detail is
   a hero (kind, who made it, chips for its state, scopes, rate limits,
   expiry, a device's grants and admin tools), the plaintext a create
-  returned (shown once, with Copy and Dismiss), Spend (the meter against
+  returned (shown once, with Copy and Dismiss, and Use it under it: the
+  snippets carrying that key while it is shown, its model picker kept to
+  the key's model scope), Spend (the meter against
   its budget, requests in its period, last use, its requests in Traffic),
   the policy as boxed rows with the save toast, change dots, Ctrl+S and
   the guard (Access, Scope with the alias and tool pickers as rows and the
@@ -513,7 +673,7 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   Budget and rate limits), a device's Connection (state, who paired it,
   the pairing notes) and Hosted tools and admin tools (the level as a
   dropdown that applies at once, a raise asking first), and the rows that
-  end it (Copy and Rotate an owner key, Revoke, a device's New token,
+  end it (Copy and Rotate an owner key, Revoke, a device's New key,
   Disable or Enable and Delete), each behind its question; the header's
   menu holds the same. The policy dialog is gone: its `key_set` body is
   the form's. Charts, Prices and the Overview sit on the view's tone with
@@ -526,7 +686,7 @@ are ported one by one after it. What changed against the 2026-08-29 system below
   tiles. `scripts/drive/keys-split.json` drives the Keys view (it creates,
   saves and revokes a key: a dev copy only). The pairing dialog's form
   step is preference rows (Device, What it may reach). Not done yet: the
-  pairing review's table, the QR card, New token, the rotate and grant questions keep their
+  pairing review's table, the QR card, New key, the rotate and grant questions keep their
   dialog forms; the budget, rate limits and expiry are text rows, not spin
   buttons or a date picker; the Charts' filter row and cards keep their
   inner layout; the Overview's sections are the folding sections they
@@ -558,12 +718,14 @@ are ported one by one after it. What changed against the 2026-08-29 system below
 - Toolchain additions: `wasm32-unknown-unknown` target + `trunk` in
   `ci/install-build-deps.sh` (pinned prebuilt binary + sha256, not `cargo install` —
   building trunk from source pulls libdeflate-sys, which does not compile with
-  Fedora's GCC 16); `ci/build.sh` runs `trunk build --release` for `lmgw-ui`
+  Fedora's GCC 16); `ci/build.sh` runs `trunk build --release --cargo-profile wasm-release` for `lmgw-ui`
   before `cargo build`. CI: the project's existing runner.
 - UI check scripts: `scripts/ui-matrix.py` (layout verdict per route and window size),
   `scripts/ui-drive.py` (scripted clicks) and `scripts/webkit-check.py`. `scripts/ui-shots.sh <out-dir>`
   runs the matrix over every route on a throwaway dev copy (GPU hold on) at 125% in dark and light
   and leaves one screenshot per route plus the verdict; the copy is deleted on every exit path.
+  `--with-model ROW` shoots the pages with one small local model running in the copy (its hold
+  released there only, put back at the end).
 - Verify current Leptos / Trunk versions via docs at implementation start (Leptos moves
   fast; don't trust memory).
 

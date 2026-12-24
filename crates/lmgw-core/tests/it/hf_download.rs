@@ -60,7 +60,7 @@ fn accepted_file_kinds_are_per_target() {
     );
     assert_eq!(
         hf::models_dir_location("image"),
-        "Settings → Runtimes → Image → Models dir"
+        "Settings → Model containers → Image → Models dir"
     );
     let mut settings = lmgw_core::config::Settings::default();
     settings.image.models_dir = "/srv/sdcpp".into();
@@ -69,13 +69,14 @@ fn accepted_file_kinds_are_per_target() {
     // The refusal names the setting where the dashboard shows it, not its key.
     let err = hf::models_dir_or_refuse(&settings, "image").unwrap_err();
     assert!(
-        err.contains("Settings → Runtimes → Image → Models dir") && !err.contains("models_dir"),
+        err.contains("Settings → Model containers → Image → Models dir")
+            && !err.contains("models_dir"),
         "{err}"
     );
     let err = hf::models_dir_or_refuse(&settings, "chat").unwrap_err();
     assert!(
         err.contains("choose where chat models are stored first")
-            && err.contains("Settings → Runtimes → Chat → Models dir"),
+            && err.contains("Settings → Model containers → Chat → Models dir"),
         "{err}"
     );
 }

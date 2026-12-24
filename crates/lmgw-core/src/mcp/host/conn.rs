@@ -3,7 +3,7 @@
 //!
 //! | Link | Status |
 //! |---|---|
-//! | none | `Stopped`, detail "device offline (last seen …)" |
+//! | none | `Stopped`, detail "device offline" and its `last_seen` stamp, or "device offline (never connected)" |
 //! | `initialize` and listing | `Connecting` |
 //! | linked and listed | `Ready` |
 //! | `initialize` or listing failed | `Error` with the message |
@@ -270,12 +270,16 @@ impl McpManager {
     }
 }
 
-/// What the MCP page says of a device row with no link: offline, and when it
-/// was last seen (L15).
-pub(crate) async fn offline_detail(state: &crate::state::AppState, server: &McpServer) -> String {
+/// What the MCP page says of a device row with no link (L15): offline, and
+/// when it was last seen as a stamp the page words in its own time format
+/// (`None`: never connected, which the words say).
+pub(crate) async fn offline_detail(
+    state: &crate::state::AppState,
+    server: &McpServer,
+) -> (String, Option<String>) {
     match last_seen(state, server).await {
-        Some(at) => format!("device offline (last seen {at})"),
-        None => "device offline (never connected)".to_string(),
+        Some(at) => ("device offline".to_string(), Some(at)),
+        None => ("device offline (never connected)".to_string(), None),
     }
 }
 

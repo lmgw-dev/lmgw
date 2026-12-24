@@ -230,7 +230,8 @@ pub(super) fn GetProgress(f: Finder, started: ModelGetStarted, rate: Option<f64>
                             target: st.target,
                             row_id: st.row_id.unwrap_or_default(),
                             ..ModelGetDone::default()
-                        }))))
+                        }))));
+                    f.reread_card();
                 }
                 ModelGetState::Failed => {
                     f.get.set(Getting::Failed(st.error.unwrap_or_else(|| {
@@ -317,7 +318,7 @@ pub(super) fn GetProgress(f: Finder, started: ModelGetStarted, rate: Option<f64>
             )
             .await;
             if let Err(e) = &res {
-                toasts.err(e.to_string());
+                toasts.err_for("Cancelling the download", e);
             }
             if scope.alive() {
                 cancelling.set(false);

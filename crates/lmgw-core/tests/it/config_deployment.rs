@@ -450,6 +450,8 @@ async fn without_a_stop_timeout_the_budget_says_it_cannot_compare() {
 #[tokio::test]
 async fn the_webrtc_switch_says_how_its_next_start_comes() {
     let note = "the WebRTC calls switch applies at the next start of lmgw";
+    // The settings save says each note as a sentence of its own.
+    let said_note = "The WebRTC calls switch applies at the next start of lmgw";
     let state = container_gateway(Some(95)).await;
     let gw = serve(state.clone()).await;
     let (status, body) = post(
@@ -461,7 +463,7 @@ async fn the_webrtc_switch_says_how_its_next_start_comes() {
     assert_eq!(status, 200, "{body}");
     let said = body["message"].as_str().unwrap();
     assert!(
-        said.contains(&format!("{note} ({RESTART_COMMAND} on the host)")),
+        said.contains(&format!("{said_note} ({RESTART_COMMAND} on the host)")),
         "{said}"
     );
     let (status, body) = post(
@@ -487,6 +489,6 @@ async fn the_webrtc_switch_says_how_its_next_start_comes() {
     .await;
     assert_eq!(status, 200, "{body}");
     let said = body["message"].as_str().unwrap();
-    assert!(said.contains(note), "{said}");
+    assert!(said.contains(said_note), "{said}");
     assert!(!said.contains("on the host"), "{said}");
 }

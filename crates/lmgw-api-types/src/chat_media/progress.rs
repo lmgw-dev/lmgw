@@ -104,6 +104,13 @@ pub struct ToolProgressFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
     pub total_steps: Option<u32>,
+    /// `generating`: what the job is doing, in the image server's own word,
+    /// where its build reports one (`conditioning`, `sampling · high_noise`,
+    /// `vae_decode`, `encoding · video`); absent on a build that does not. A
+    /// reader shows it as it is and expects words it does not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub stage: Option<String>,
     /// `queued`: the job's place in the image server's queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]

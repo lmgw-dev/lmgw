@@ -91,7 +91,8 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                 whenever its last result changes (a run, the settings judged again, a local \
                 model's start on the graphics card that failed because of the computer), a \
                 keys frame when a key's state moves without a request (a device's connection \
-                opened or closed, a key disabled, rotated or deleted), and a chat frame naming \
+                opened or closed, a key created, changed, disabled, rotated or deleted), and a \
+                chat frame naming \
                 the threads, folders \
                 and messages any writer changed in the Chat (a device, an owner key, this or \
                 another dashboard window, the sweep): read them again. The first change of a \

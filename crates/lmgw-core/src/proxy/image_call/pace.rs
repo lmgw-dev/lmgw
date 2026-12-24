@@ -2,7 +2,9 @@
 //! advances, judged from what its own polls have shown.
 //!
 //! A poll **advances** the job when it reads something the last one did not:
-//! another status, another queue place, another `(pass, step)`. The job's
+//! another status, another queue place, another `(pass, step)`; for a clip
+//! job ([`Reads::Progress`]) another stage too, where the build names one.
+//! The job's
 //! **pace** is the longest time it took between two advances while it was
 //! generating — from the first `generating` read to its first step, and
 //! from each step to the next — so the slow stages between steps (the text
@@ -36,6 +38,25 @@ pub(super) const STALL_PACES: u32 = 20;
 /// doc): named with [`STALL_PACES`] in every stall warning.
 pub(super) const JUDGED_AFTER_STEPS: u32 = 2;
 
+/// What a job's advance is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Reads {
+    /// A picture job: its preview's `(pass, step)`, which every build
+    /// reports beside a preview, and nothing else. A job that reports no
+    /// preview has no pace (module doc), whatever else its polls say.
+    #[default]
+    Preview,
+    /// A clip job (video-generation design §4): its steps from the preview
+    /// or, where the job has none, from the `progress` object a newer build
+    /// answers with ([`observe::steps_of`](super::observe::steps_of)), and
+    /// the stage that object names
+    /// ([`observe::stage_of`](super::observe::stage_of)). Another stage is an
+    /// advance, so the decode of a clip's frames and its encoding, which
+    /// follow the last step and take far longer than a picture's, each start
+    /// their own gap.
+    Progress,
+}
+
 /// What one poll read of the job's progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
@@ -43,12 +64,26 @@ struct Mark {
     queue_position: Option<u64>,
     /// `(pass, step)`, where the job reports them.
     step: Option<(u64, u64)>,
+    /// The stage the build names; always `None` under [`Reads::Preview`].
+    stage: Option<String>,
 }
 
 impl Mark {
-    fn of(job: &Value) -> Self {
+    fn of(job: &Value, reads: Reads) -> Self {
         let n = |v: Option<&Value>| v.and_then(Value::as_u64);
-        let p = job.get("preview").filter(|p| p.is_object());
+        let (step, stage) = match reads {
+            Reads::Preview => {
+                let p = job.get("preview").filter(|p| p.is_object());
+                (
+                    p.and_then(|p| Some((n(p.get("pass"))?, n(p.get("step"))?))),
+                    None,
+                )
+            }
+            Reads::Progress => (
+                super::observe::steps_of(job).map(|s| (u64::from(s.pass), u64::from(s.step))),
+                super::observe::stage_of(job),
+            ),
+        };
         Self {
             status: job
                 .get("status")
@@ -56,7 +91,8 @@ impl Mark {
                 .unwrap_or("")
                 .to_string(),
             queue_position: n(job.get("queue_position")),
-            step: p.and_then(|p| Some((n(p.get("pass"))?, n(p.get("step"))?))),
+            step,
+            stage,
         }
     }
 }
@@ -71,6 +107,7 @@ pub(super) struct Pace {
     slowest: Duration,
     /// Step advances seen.
     steps: u32,
+    reads: Reads,
 }
 
 /// A job that stopped advancing, and the figures that say so.
@@ -95,19 +132,25 @@ impl std::fmt::Display for Stall {
 }
 
 impl Pace {
-    /// A job submitted at `now`.
+    /// A picture job submitted at `now` ([`Reads::Preview`]).
     pub fn new(now: Instant) -> Self {
+        Self::reading(now, Reads::Preview)
+    }
+
+    /// A job submitted at `now`, its advance read as `reads` says.
+    pub fn reading(now: Instant, reads: Reads) -> Self {
         Self {
             last: None,
             since: now,
             slowest: Duration::ZERO,
             steps: 0,
+            reads,
         }
     }
 
     /// A poll read `job` at `now`.
     pub fn read(&mut self, job: &Value, now: Instant) {
-        let mark = Mark::of(job);
+        let mark = Mark::of(job, self.reads);
         if self.last.as_ref() == Some(&mark) {
             return;
         }

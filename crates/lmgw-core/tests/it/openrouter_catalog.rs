@@ -341,17 +341,12 @@ async fn an_upstream_that_refuses_the_parameter_names_the_option_and_lists_once_
 
     let (_, ups) = get(&gw, "/api/upstreams").await;
     assert_eq!(view(&ups), json!(true), "a row starts on: {ups}");
+    // Refused with the option on, the plain list is asked for and listed,
+    // and the answer says so.
     let (status, body) = get(&gw, &format!("/api/upstream-models?id={id}")).await;
-    assert_ne!(status, 200, "{body}");
-    assert!(
-        body.to_string().contains("400") && body.to_string().contains("catalog_all_modalities"),
-        "{body}"
-    );
-    let (status, body) = op(&gw, "upstream_test", json!({"id": id})).await;
-    assert!(
-        body.to_string().contains("catalog_all_modalities"),
-        "{status}: {body}"
-    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["models"], json!(["models/gemini-3-flash"]), "{body}");
+    assert_eq!(body["modalities_refused"], true, "{body}");
 
     let (status, saved) = op(
         &gw,

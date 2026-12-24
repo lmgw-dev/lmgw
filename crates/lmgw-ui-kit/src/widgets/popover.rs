@@ -12,7 +12,9 @@
 //!
 //! Conventions the pops built on it share:
 //! - `.pop-list` is the scrolling part; on open, its `[aria-selected="true"]`
-//!   row is scrolled to the middle.
+//!   row is scrolled to the middle. Its children marked `data-sticky` stay at
+//!   its top while the rows scroll under them (a model picker's empty choice,
+//!   its group heads): a row is scrolled to, or centred, below them.
 //! - the element marked `data-autofocus` takes focus on open.
 //! - the pop closes when the window resizes, and when a scroll moves the
 //!   anchor (a chat transcript streaming beside the anchor does not close
@@ -75,6 +77,29 @@ where
         }
     };
 
+    // An open is settled (placed at the height its content takes, the focus
+    // and the selected row where they go) once, as soon as the pop is shown
+    // AND its children are in it: whichever of the two comes second does it,
+    // in the same task as the open, so a reader of the page (and the first
+    // frame painted) never sees the list at its top. Reading the layout forces
+    // it, so nothing has to wait for a frame; WebKitGTK may run the next
+    // animation frame long after the open (under Broadway, every 0.7 s).
+    let unsettled = StoredValue::new(false);
+    let settle = move || {
+        if !unsettled.try_get_value().unwrap_or(false) || open.try_get_untracked() != Some(true) {
+            return;
+        }
+        let Some(p) = pop.try_get_untracked().flatten() else {
+            return;
+        };
+        if !p.matches(":popover-open").unwrap_or(false) || p.first_element_child().is_none() {
+            return;
+        }
+        unsettled.set_value(false);
+        place();
+        settle_focus(&p);
+    };
+
     Effect::new(move |_| {
         let want = open.get();
         let Some(p) = pop.get() else { return };
@@ -89,18 +114,11 @@ where
             open.set(false);
             return;
         }
+        if !showing {
+            unsettled.set_value(true);
+        }
         place();
-        // The children render in this same tick; by the next frame they are
-        // laid out, and that is the height the placement has to fit.
-        request_animation_frame(move || {
-            if !open.get_untracked() {
-                return;
-            }
-            place();
-            if let Some(p) = pop.get_untracked() {
-                settle_focus(&p);
-            }
-        });
+        settle();
 
         // A scroll that moves the anchor would leave the pop floating over
         // the wrong thing: close. Scrolls inside the pop (its own list), or
@@ -173,7 +191,14 @@ where
                 }
             }
         >
-            <Show when=move || open.get()>{children()}</Show>
+            <Show when=move || open.get()>
+                {
+                    // Runs after the children are mounted (an effect's first
+                    // run waits for the render that created it).
+                    Effect::new(move |_| settle());
+                    children()
+                }
+            </Show>
         </div>
     }
 }
@@ -243,6 +268,11 @@ fn place_at(anchor: &web_sys::HtmlElement, pop: &web_sys::HtmlElement, min_width
         &format!("{}px", r.width().max(min_width).min(room_w)),
     );
     // The height it would take with no cap is what "fits" is measured against.
+    // Uncapped, its list is as tall as its rows and its scroll offset drops
+    // to 0: kept and put back once the cap is on again, or a placement again
+    // (a scroll in the anchor's pane that left the anchor where it was) would
+    // throw the list back to its top.
+    let kept = list_scrolls(pop);
     let _ = s.remove_property("max-height");
     let needed = pop.scroll_height() as f64;
     let below = vh - r.bottom() - GAP - EDGE;
@@ -259,6 +289,9 @@ fn place_at(anchor: &web_sys::HtmlElement, pop: &web_sys::HtmlElement, min_width
         let _ = s.set_property("top", &format!("{}px", r.bottom() + GAP));
         let _ = s.set_property("max-height", &format!("{}px", below.max(80.0)));
     }
+    for (list, top) in kept {
+        list.set_scroll_top(top);
+    }
     // Left-aligned with the anchor; one that would run off the right edge
     // (a row's "⋯" at the end of a table) aligns its right edge instead.
     let pw = pop.offset_width() as f64;
@@ -269,6 +302,21 @@ fn place_at(anchor: &web_sys::HtmlElement, pop: &web_sys::HtmlElement, min_width
     };
     let left = left.min(vw - EDGE - pw).max(EDGE);
     let _ = s.set_property("left", &format!("{left}px"));
+}
+
+/// The `.pop-list`s of `pop` that are scrolled, with their offsets.
+fn list_scrolls(pop: &web_sys::HtmlElement) -> Vec<(web_sys::HtmlElement, i32)> {
+    let Ok(lists) = pop.query_selector_all(".pop-list") else {
+        return Vec::new();
+    };
+    (0..lists.length())
+        .filter_map(|i| lists.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+        .map(|l| {
+            let top = l.scroll_top();
+            (l, top)
+        })
+        .filter(|(_, top)| *top > 0)
+        .collect()
 }
 
 /// Position `pop` to the right of `anchor`, its top level with the anchor's
@@ -333,8 +381,42 @@ fn settle_focus(pop: &web_sys::HtmlElement) {
         return;
     };
     let top = offset_in(&sel, &list);
-    let mid = top - (list.client_height() as f64 - sel.offset_height() as f64) / 2.0;
+    let cover = sticky_cover(&list, &sel);
+    let room = list.client_height() as f64 - cover;
+    let mid = top - cover - (room - sel.offset_height() as f64) / 2.0;
     list.set_scroll_top(mid.max(0.0) as i32);
+}
+
+/// How much of `list`'s top the `data-sticky` children stuck there cover
+/// over `el`, in px from the list's top edge. The nearest sticky child
+/// before `el` is stuck lowest (its `top` counts the ones stuck above it);
+/// for a sticky `el` itself only a first child stuck above every other
+/// counts. Read from their `top` and height, so it is where they stick, not
+/// where they are now.
+fn sticky_cover(list: &web_sys::HtmlElement, el: &web_sys::HtmlElement) -> f64 {
+    let over = if el.has_attribute("data-sticky") {
+        list.first_element_child()
+            .filter(|f| !f.is_same_node(Some(el)) && f.has_attribute("data-sticky"))
+    } else {
+        let mut at = el.previous_element_sibling();
+        while let Some(p) = at.as_ref().filter(|p| !p.has_attribute("data-sticky")) {
+            at = p.previous_element_sibling();
+        }
+        at
+    };
+    let Some(over) = over.and_then(|o| o.dyn_into::<web_sys::HtmlElement>().ok()) else {
+        return 0.0;
+    };
+    let px = |e: &web_sys::Element, prop: &str| {
+        window()
+            .get_computed_style(e)
+            .ok()
+            .flatten()
+            .and_then(|cs| cs.get_property_value(prop).ok())
+            .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    (px(&over, "top") + px(list, "padding-top") + over.offset_height() as f64).max(0.0)
 }
 
 /// `el`'s top relative to `list`'s scrolled content.
@@ -359,10 +441,10 @@ pub fn reveal_child(list: &web_sys::HtmlElement, index: usize) {
     };
     let top = offset_in(&el, list);
     let bottom = top + el.offset_height() as f64;
-    let view_top = list.scroll_top() as f64;
-    let view_bottom = view_top + list.client_height() as f64;
+    let view_top = list.scroll_top() as f64 + sticky_cover(list, &el);
+    let view_bottom = list.scroll_top() as f64 + list.client_height() as f64;
     if top < view_top {
-        list.set_scroll_top(top as i32);
+        list.set_scroll_top((top - (view_top - list.scroll_top() as f64)).floor() as i32);
     } else if bottom > view_bottom {
         list.set_scroll_top((bottom - list.client_height() as f64).ceil() as i32);
     }
@@ -371,8 +453,11 @@ pub fn reveal_child(list: &web_sys::HtmlElement, index: usize) {
 /// How many rows of `list` one PgUp/PgDn moves: a screenful less one, so the
 /// row the eye was on stays in view.
 pub fn page_rows(list: &web_sys::HtmlElement) -> usize {
-    let row = list
-        .first_element_child()
+    let mut first = list.first_element_child();
+    while let Some(f) = first.as_ref().filter(|f| f.has_attribute("data-sticky")) {
+        first = f.next_element_sibling();
+    }
+    let row = first
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
         .map(|e| e.offset_height())
         .filter(|h| *h > 0)

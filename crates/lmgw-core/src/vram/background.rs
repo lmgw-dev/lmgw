@@ -540,6 +540,7 @@ impl VramScheduler {
                     if let Some(grant) = go {
                         let grant = self.note_growth(
                             target,
+                            &p.cards,
                             grant,
                             (headroom + p.engine, margin + p.engine, floor + p.engine),
                             cap.free,

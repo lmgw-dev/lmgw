@@ -201,16 +201,24 @@ pub(crate) fn routes() -> Vec<DocRoute> {
                 "POST",
                 "/chat/api/threads/{id}/messages/{mid}/regenerate",
                 "Answer a message again",
-                "Cuts the thread at the message and streams a new answer. On a reply, it and \
-                 every later message are deleted and the model answers the history before it, \
-                 which has to end with a user message (or a job's result): 409 \
-                 nothing_to_answer otherwise, and nothing is deleted. On a user message, every \
-                 later message is deleted, it is answered again, and the stream opens with a \
-                 `turn` frame carrying its id. Any other role is 400 bad_request; 404 \
+                "Streams one more answer to a message; nothing is deleted. The new answer is \
+                 saved beside the earlier ones as the chosen one, and they stay, with what \
+                 followed them, as its `variants` (POST /chat/api/threads/{id}/variant goes \
+                 back). On a reply, the model answers the conversation up to the message the \
+                 reply answers, which has to be a user message (or a job's result): 409 \
+                 nothing_to_answer otherwise. On a user message, it is answered again with \
+                 the user messages and job results that followed it before any answer (the \
+                 run its turn answered): the new answer becomes a sibling of that run's \
+                 answer, so no message the user wrote goes aside, and the stream opens with a \
+                 `turn` frame carrying its id. The answer set aside leaves the conversation \
+                 with what followed it (the feed says message.line), and a reply at its end \
+                 that waited on approvals has its calls declined when the new answer is \
+                 saved. A message that is not in the conversation as it reads now (an answer \
+                 above it is set aside) is 409 not_on_line, before any model call. Any other \
+                 role is 400 bad_request; 404 \
                  not_found for a thread or message that is not there; a device key below full \
                  admin level changes no message of a thread with lmgw's admin tools (403 \
-                 chat_toolset_needs_full). The model's capabilities are read before anything \
-                 is cut. The body is optional (a body that is not JSON is 400 bad_request, JSON of \
+                 chat_toolset_needs_full). The body is optional (a body that is not JSON is 400 bad_request, JSON of \
                  another shape 422 bad_request); with `speak` the answer is read aloud as it \
                  streams. The frames are those of a send.",
             )

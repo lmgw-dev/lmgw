@@ -6,9 +6,13 @@
 //! speech path a realtime answer uses ([`crate::proxy::synthesize`]), and
 //! every candidate is one request on that route. So a hold switched on half
 //! way does not hand the second half of a round to another voice, and a
-//! configured fallback answers the whole round when it answers at all (the
-//! round names it: `answered_by`, `fallback_reason`). The round is one
-//! `request_logs` row, like a realtime answer.
+//! fallback the gate picked answers the whole round (the round names it:
+//! `answered_by`, `fallback_reason`). A candidate whose cloud upstream could
+//! not be reached or ran out of quota is spoken by the fallback, which
+//! speaks the rest of the round: the round names whoever spoke its first
+//! candidate, and a later candidate spoken by another names it itself
+//! ([`speaker`]). The round is one `request_logs` row, like a realtime
+//! answer, and one more for the route it left mid-way.
 //!
 //! Each candidate is sent a seed of its own — consecutive from the one the
 //! owner gave, else drawn — which reaches only a local row whose engine
@@ -37,10 +41,11 @@ use lmgw_api_types::voice_lab::{
     VoiceCandidate, VoiceGenerateArgs, VoiceRound, DEFAULT_CANDIDATES,
 };
 
-use super::{facts, lab_dir, rounds, sentences, wav, LabFail};
+use super::speaker::Speaker;
+use super::{lab_dir, rounds, sentences, wav, LabFail};
 use crate::audio::language::SpeechLanguage;
 use crate::ingress::ClientProto;
-use crate::proxy::synthesize::{self, seeds_voice, sends_seed, ClauseSpeech, SessionSeed};
+use crate::proxy::synthesize::{self, ClauseSpeech, SessionSeed};
 use crate::proxy::{canceled, RequestCtx, StopSignal};
 use crate::state::SharedState;
 
@@ -185,53 +190,23 @@ async fn render(
     .await
     .map_err(|e| LabFail::gateway(&e))?;
 
-    let answered_by = syn.fallback().unwrap_or(&asked.alias).to_string();
-    let speech = syn.speech().cloned();
-    let seeds_sent = speech.as_ref().is_some_and(|(row, s)| {
-        sends_seed(
-            s.profile.reads_seed,
-            seeds_voice(&s.profile),
-            row.default_request_options.contains_key("seed"),
-            true,
-        )
-    });
-    let language_note = asked.language.as_deref().and_then(|code| match &speech {
-        Some((_, s)) => crate::audio::language::tts_fit(code, &s.profile, asked.voice.as_deref())
-            .note
-            .map(|n| format!("{answered_by} {n}")),
-        None => Some(format!(
-            "{answered_by} is a cloud model: lmgw sends it no language, it reads the text as \
-             written"
-        )),
-    });
-    let licence = match &speech {
-        Some((row, _)) => facts::row_licence(state, row).await,
-        None => None,
-    };
+    // The speaker the gate opened on; read again once a candidate is
+    // spoken, since a candidate handed on is the fallback's (`speaker`).
+    let opened = Speaker::of(&syn, &asked.alias);
     let mut round = VoiceRound {
         id,
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         alias: asked.alias.clone(),
-        answered_by,
-        fallback_reason: syn.fallback_reason().map(|r| r.as_str().to_string()),
-        upstream: syn.answering_route().upstream.name.clone(),
-        upstream_model: syn.answering_route().upstream_model.clone(),
-        row: speech
-            .as_ref()
-            .map(|(row, s)| facts::row_ref(row, &s.profile)),
-        licence,
         text: asked.text.clone(),
-        sent_text: None,
         language: asked.language.clone(),
-        language_note,
         description: asked.description.clone(),
         voice: asked.voice.clone(),
-        seeds_sent,
-        shaping: None,
         asked: asked.count,
-        candidates: Vec::new(),
-        stopped: None,
+        ..VoiceRound::default()
     };
+    opened
+        .fill(state, &syn, &mut round, asked.voice.as_deref())
+        .await;
     let language = asked.language.clone().map(SpeechLanguage::Request);
     {
         let (lab, id) = (lab.clone(), round.id.clone());
@@ -273,12 +248,21 @@ async fn render(
             }
         };
         let first = round.candidates.is_empty();
+        let by = Speaker::of(&syn, &asked.alias);
+        let sent_text = Some(spoken.input).filter(|sent| *sent != asked.text);
+        let mut spoken_by = None;
         if first {
+            if !by.is_rounds(&round) {
+                by.fill(state, &syn, &mut round, asked.voice.as_deref())
+                    .await;
+            }
             round.shaping = spoken
                 .shaped
                 .header_value()
                 .and_then(|v| v.to_str().ok().map(str::to_string));
-            round.sent_text = Some(spoken.input).filter(|sent| *sent != asked.text);
+            round.sent_text = sent_text;
+        } else if !by.is_rounds(&round) {
+            spoken_by = Some(by.candidate(state, &syn, sent_text).await);
         }
         let audio = spoken.audio;
         let index = k + 1;
@@ -286,11 +270,12 @@ async fn render(
         audio_ms += duration_ms.unwrap_or(0);
         let c = VoiceCandidate {
             index,
-            seed: seeds_sent.then_some(seed),
+            seed: by.seeds_sent.then_some(seed),
             duration_ms,
             bytes: audio.len() as u64,
             mime: mime_of(&audio),
             url: rounds::candidate_url(&round.id, index),
+            spoken_by,
         };
         // Its audio and record; the round's own file once, with the first.
         let kept = {

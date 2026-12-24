@@ -21,6 +21,8 @@ plan as shell assignments on stdout, which ci/check.sh evals:
                    test) changed
   RUN_CONVERT_COMPARE  1 when the comparison script (scripts/convert-compare.py or its test)
                    changed
+  RUN_SEED_GUARD   1 when the guard of the seed and setup scripts (scripts/seed_guard.py or its
+                   test) changed
   RUN_FRAME        1 when the README screenshots' window frame (scripts/window-frame.py, its
                    test or drive script) or what it copies from the shell (linux.rs's shadow,
                    the window radius, the page's radius, the default interface scale) changed
@@ -295,12 +297,21 @@ def main():
             f"(map it in ci/it-map.toml)")
 
     # --- filters ----------------------------------------------------------------------
+    # Every touched crate's own tests run: its unit tests and, but for lmgw-core's tests/it
+    # (picked by module above), its test binaries. The UI crates (lmgw-ui, lmgw-chat-ui,
+    # lmgw-ui-kit) are workspace members outside default-members; `--workspace` builds their
+    # tests natively, and `package()` without it would select nothing.
     clauses = []
+    say("\ncrates' own tests (cargo nextest run --workspace):")
+    if not touched:
+        say("    none: no crate touched")
     for name in sorted(touched):
         if name == CORE:
             clauses.append(f"(package({CORE}) & (kind(lib) | binary(trace_span)))")
+            say(f"    {CORE}: its unit tests and tests/trace_span.rs (tests/it: the modules above)")
         else:
             clauses.append(f"package({name})")
+            say(f"    {name}: every test of the package")
     if wide or set(whole) >= set(modules):
         clauses.append(f"(package({CORE}) & binary(it))")
     else:
@@ -343,6 +354,9 @@ def main():
     compare = [f for f in files if f.startswith(("scripts/convert-compare", "scripts/convert_compare"))]
     say(f"comparison script check: {'yes (' + compare[0] + ' changed)' if compare else 'skipped (no change to scripts/convert-compare*)'}")
 
+    seed_guard = [f for f in files if f.startswith("scripts/seed_guard")]
+    say(f"seed guard check: {'yes (' + seed_guard[0] + ' changed)' if seed_guard else 'skipped (no change to scripts/seed_guard*)'}")
+
     frame = [f for f in files if f.startswith(("scripts/window-frame", "scripts/window_frame"))
              or f in FRAME_SOURCES]
     say(f"window frame check: {'yes (' + frame[0] + ' changed)' if frame else 'skipped (no change to scripts/window-frame* or the shell frame it copies)'}")
@@ -358,6 +372,7 @@ def main():
         "RUN_COMPAT": "1" if compat else "0",
         "RUN_CARDS": "1" if cards else "0",
         "RUN_CONVERT_COMPARE": "1" if compare else "0",
+        "RUN_SEED_GUARD": "1" if seed_guard else "0",
         "RUN_FRAME": "1" if frame else "0",
         "NEXTEST_FILTER": " | ".join(clauses),
     }

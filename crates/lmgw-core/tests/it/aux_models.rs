@@ -617,8 +617,9 @@ async fn a_reranker_is_recognised_by_its_head_and_planned_without_pooling() {
         .unwrap(),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
-    assert!(err.contains("rerank models take no pooling"), "{err}");
+    assert!(err.contains("Rerank models take no pooling"), "{err}");
 }
 
 // ---------------------------------------------------------------------------
@@ -640,12 +641,18 @@ async fn an_embedder_found_in_the_chat_dir_gets_an_aux_plan_that_says_where_it_b
     );
     assert_eq!(plan["target"], "chat");
     assert_eq!(plan["apply_ready"], false);
+    // A person reads where it belongs; an agent reads the calls that move it.
     let warnings = plan["warnings"].to_string();
     assert!(warnings.contains("aux models dir"), "{warnings}");
-    assert!(warnings.contains("target=aux"), "{warnings}");
     assert!(
-        warnings.contains("Do not hard-link or copy"),
-        "the trap has to be named: {warnings}"
+        !warnings.contains("lmgw__"),
+        "no tool names for people: {warnings}"
+    );
+    let next = plan["next_step"].as_str().unwrap();
+    assert!(next.contains("target=aux"), "{next}");
+    assert!(
+        next.contains("Do not hard-link or copy"),
+        "the trap has to be named: {next}"
     );
 
     // An aux row cannot address the chat tree at all.
@@ -660,6 +667,7 @@ async fn an_embedder_found_in_the_chat_dir_gets_an_aux_plan_that_says_where_it_b
         .unwrap(),
     )
     .await
+    .map_err(String::from)
     .unwrap_err();
     assert!(err.contains("aux models directory"), "{err}");
     assert!(err.contains("target=aux"), "{err}");
@@ -892,11 +900,14 @@ async fn local_model_test_reports_props_and_an_empty_disagreement_list_when_they
     assert_eq!(out["disagreements"].as_array().unwrap().len(), 0, "{out}");
 }
 
-/// A row whose template renders tools (`tool_calls.kind == "native"`) but
-/// whose running build's `/props` says otherwise: the mismatch is named,
-/// and it names tools specifically.
+/// A row whose template's text says native tool calls and effort levels,
+/// and whose running build's `/props` says neither. What the build says
+/// about the template is remembered before the row is derived
+/// (model-capabilities design §3.7): tools follow it, both ways, so they are
+/// published as it says and no longer disagree; its no about effort takes
+/// nothing away, and that mismatch is named.
 #[tokio::test]
-async fn local_model_test_names_a_tool_support_disagreement() {
+async fn local_model_test_follows_the_build_on_tools_and_names_what_it_does_not_follow() {
     let f = fixture(vec![0.1]).await;
     let mut h = synth::Header::default();
     h.str("general.architecture", "qwen3")
@@ -904,12 +915,15 @@ async fn local_model_test_names_a_tool_support_disagreement() {
         .u32("qwen3.context_length", 32768)
         .u32("qwen3.block_count", 4)
         // Renders `tools` *and* a tool-call syntax the marker table knows, so
-        // the static derivation says `native` — which is the claim this test
-        // plays off against a /props that denies tool support. (A template
-        // that renders tools in no recognised syntax is `text`, not `native`.)
+        // the text says `native` — which is the claim this test plays off
+        // against a /props that denies tool support. (A template that
+        // renders tools in no recognised syntax is `text`, not `native`.)
+        // And it compares the effort with two levels.
         .str(
             "tokenizer.chat_template",
-            "{% if tools %}<tool_call>{% endif %}{{ messages }}",
+            "{% if tools %}<tool_call>{% endif %}\
+             {% if reasoning_effort == 'low' or reasoning_effort == 'high' %}!{% endif %}\
+             {{ messages }}",
         );
     h.write_to(&f.chat_dir.path().join("tools/model.gguf"));
 
@@ -935,7 +949,7 @@ async fn local_model_test_names_a_tool_support_disagreement() {
     .unwrap();
     f.state.reload_snapshot().await.unwrap();
 
-    // The running build disagrees about tool support (and nothing else).
+    // The running build denies tool support and the effort.
     Mock::given(method("GET"))
         .and(path("/props"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -956,14 +970,27 @@ async fn local_model_test_names_a_tool_support_disagreement() {
             .unwrap(),
     );
     assert_eq!(out["ok"], true, "{out}");
-    assert_eq!(out["static"]["tool_calls"]["kind"], "native", "{out}");
-    let disagreements = out["disagreements"].as_array().unwrap();
+    assert_eq!(out["static"]["tool_calls"]["kind"], "none", "{out}");
+    assert_eq!(out["static"]["reasoning"]["kind"], "levels", "{out}");
+    let disagreements: Vec<&str> = out["disagreements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap())
+        .collect();
+    assert_eq!(disagreements.len(), 1, "{out}");
     assert!(
-        disagreements
-            .iter()
-            .any(|d| d.as_str().unwrap().contains("tools")),
-        "expected a disagreement naming tools: {out}"
+        disagreements[0].starts_with("reasoning effort:"),
+        "expected the one disagreement to name the effort: {out}"
     );
+    // And `/v1/models` says the same from here on.
+    let published = lmgw_core::capabilities::exposed::exposed_entry(&f.state, "tools-chat")
+        .await
+        .expect("the row is exposed")
+        .capabilities
+        .expect("its header reads");
+    assert_eq!(published.source, "gguf+props+config");
+    assert_eq!(published.tool_calls.unwrap().kind, "none");
 }
 
 // ---------------------------------------------------------------------------

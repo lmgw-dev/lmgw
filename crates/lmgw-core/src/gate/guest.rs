@@ -209,10 +209,7 @@ async fn defer(
     let not_used = match check {
         None => String::new(),
         Some(check) => {
-            let walk = Walk {
-                check,
-                origin: Origin::Background,
-            };
+            let walk = Walk::new(check, Origin::Background);
             let next = state.snapshot().next_hop(&key);
             match chain::fall_back(
                 state,

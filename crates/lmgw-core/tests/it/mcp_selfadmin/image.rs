@@ -320,8 +320,8 @@ async fn clear_names_a_whole_field_and_never_a_substring_of_one() {
     // `files` is not clearable — a row with no files names no pipeline — and
     // a misspelled field name is refused rather than silently ignored.
     for (clear, needle) in [
-        ("files", "not clearable"),
-        ("agrs", "not a clearable field name"),
+        ("files", "cannot be cleared"),
+        ("agrs", "The field 'agrs' cannot be cleared"),
     ] {
         let r = call(
             &base,
@@ -506,7 +506,7 @@ async fn an_image_row_with_no_models_dir_refuses_by_naming_the_setting() {
     let msg = text_of(&r);
     assert!(
         msg.contains("image models directory is not set")
-            && msg.contains("Settings → Runtimes → Image → Models dir")
+            && msg.contains("Settings → Model containers → Image → Models dir")
             && !msg.contains("models_dir"),
         "{msg}"
     );

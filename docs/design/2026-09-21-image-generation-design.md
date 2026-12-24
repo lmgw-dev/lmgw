@@ -776,6 +776,13 @@ What did not change: everything else in §2 held as read from the source.
   routes above (a video job runs minutes) and a `/v1/videos`-shaped
   contract that no client standard has settled. The row schema is ready
   for it; the routes are not.
+  *Amended 2026-12-11:* video is made in process, without a public route, by
+  [2026-12-11-video-generation-design.md](2026-12-11-video-generation-design.md):
+  recipes for the video families, the Video lab and a load test. A video-only
+  row publishes no endpoint (§5 said it published `/v1/images/generations`,
+  which the image server refuses for a pipeline without `img_gen`), and the
+  images routes refuse it before its container starts. The public route is
+  still open.
 - `response_format: url`; `/sdapi/v1/*` compatibility; ControlNet /
   PhotoMaker / IP-Adapter inputs (reachable through `sd_cpp_extra_args`
   today, no lab widgets); LoRA management UI; ESRGAN upscale as a

@@ -93,7 +93,7 @@ pub(crate) async fn corpus_or_err(st: &SharedState, id: i64) -> Result<Corpus, R
     qstore::get_corpus(&st.corpus, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| Refusal::not_found(format!("no corpus {id}")))
+        .ok_or_else(|| Refusal::not_found(format!("No corpus {id}")))
 }
 
 /// A `Result` that can refuse with a [`Refusal`] as the one response every
@@ -127,7 +127,7 @@ pub(crate) async fn corpus_by_selector(st: &SharedState, sel: &str) -> Result<Co
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| {
-            format!("no corpus '{sel}' — pass a numeric id or `library@version` as listed")
+            format!("No corpus '{sel}' — pass a numeric id or `library@version` as listed")
         })
 }
 
@@ -212,14 +212,14 @@ pub(crate) async fn create_corpus_inner(
     let version = p.version.trim();
     if library.is_empty() || version.is_empty() {
         return Err(
-            "library and version are both required — a corpus is one library at one \
+            "A library and a version are both needed — a corpus is one library at one \
                     version"
                 .into(),
         );
     }
     if library.contains('@') {
         return Err(format!(
-            "library '{library}' may not contain '@' — the corpus id is `library@version`"
+            "The library '{library}' may not contain '@' — the corpus id is `library@version`"
         ));
     }
     let label = format!("{library}@{version}");
@@ -228,7 +228,7 @@ pub(crate) async fn create_corpus_inner(
         .map_err(|e| e.to_string())?
         .is_some()
     {
-        return Err(format!("corpus {label} already exists"));
+        return Err(format!("Corpus {label} already exists"));
     }
 
     // Both models are resolved before the row exists: a corpus pinned to a
@@ -239,7 +239,7 @@ pub(crate) async fn create_corpus_inner(
     let identity: EmbedIdentity = quickdoc_core::embed::Embedder::identity(&probe);
     st.snapshot()
         .resolve(p.ingest_model.trim())
-        .map_err(|e| format!("ingest model '{}': {e}", p.ingest_model.trim()))?;
+        .map_err(|e| format!("The ingest model '{}': {e}", p.ingest_model.trim()))?;
 
     let source_kind = p
         .sources
@@ -447,8 +447,12 @@ async fn search_inner(st: &SharedState, p: SearchBody) -> Result<Value, Refusal>
         (None, Some(label)) => qstore::get_corpus_by_id(&st.corpus, label)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| Refusal::not_found(format!("no corpus '{label}'")))?,
-        (None, None) => return Err("corpus_id or corpus is required".to_string().into()),
+            .ok_or_else(|| Refusal::not_found(format!("No corpus '{label}'")))?,
+        (None, None) => {
+            return Err("A corpus is needed (corpus_id or corpus)"
+                .to_string()
+                .into())
+        }
     };
 
     let snap = st.snapshot();
@@ -551,11 +555,11 @@ async fn set_golden(State(st): State<SharedState>, Json(p): Json<GoldenBody>) ->
 async fn set_golden_inner(st: &SharedState, p: GoldenBody) -> Result<dto::GoldenSaved, Refusal> {
     let query = p.query.trim();
     if query.is_empty() {
-        return Err("a golden query needs a query".to_string().into());
+        return Err("A golden query needs a query".to_string().into());
     }
     let origin = p.origin.as_deref().unwrap_or("manual").trim().to_string();
     if !matches!(origin.as_str(), "manual" | "synthetic") {
-        return Err(format!("unknown origin '{origin}' (manual|synthetic)").into());
+        return Err(format!("Unknown origin '{origin}' (manual|synthetic)").into());
     }
     // Expected ids that are not in the corpus would score as permanent misses
     // and read as a retrieval regression, so they are rejected on the way in
@@ -565,7 +569,7 @@ async fn set_golden_inner(st: &SharedState, p: GoldenBody) -> Result<dto::Golden
             let existing = qstore::get_golden_query(&st.corpus, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no golden query {id}"))?;
+                .ok_or_else(|| format!("No golden query {id}"))?;
             check_expected(st, existing.corpus_id, &p.expected_chunk_ids).await?;
             qstore::update_golden_query(&st.corpus, id, query, &p.expected_chunk_ids, &origin)
                 .await
@@ -573,9 +577,9 @@ async fn set_golden_inner(st: &SharedState, p: GoldenBody) -> Result<dto::Golden
             id
         }
         None => {
-            let corpus_id = p
-                .corpus_id
-                .ok_or_else(|| "corpus_id is required when creating a golden query".to_string())?;
+            let corpus_id = p.corpus_id.ok_or_else(|| {
+                "A corpus is needed to create a golden query (corpus_id)".to_string()
+            })?;
             corpus_or_err(st, corpus_id).await?;
             check_expected(st, corpus_id, &p.expected_chunk_ids).await?;
             qstore::insert_golden_query(
@@ -607,7 +611,7 @@ async fn check_expected(st: &SharedState, corpus_id: i64, ids: &[String]) -> Res
         return Ok(());
     }
     Err(format!(
-        "these expected chunk ids are not in this corpus: {}",
+        "These expected chunk ids are not in this corpus: {}",
         wrong
             .iter()
             .map(|s| s.as_str())
@@ -688,7 +692,7 @@ async fn list_candidates_inner(
     let status = q.status.as_deref().map(str::trim).unwrap_or("pending");
     if !matches!(status, "" | "pending" | "accepted" | "rejected") {
         return Err(format!(
-            "unknown status '{status}' (pending|accepted|rejected, or empty for all)"
+            "Unknown status '{status}' (pending|accepted|rejected, or empty for all)"
         ));
     }
     let candidates = qstore::list_golden_candidates(&st.corpus, q.corpus_id, status)
@@ -739,14 +743,14 @@ async fn accept_candidate_inner(
     let c = candidate_or_err(st, id).await?;
     if c.status != "pending" {
         return Err(format!(
-            "candidate {id} was already {} — a decision is made once",
+            "Candidate {id} was already {} — a decision is made once",
             c.status
         ));
     }
     let query = p.query.unwrap_or_else(|| c.query.clone());
     let query = query.trim();
     if query.is_empty() {
-        return Err("a golden query needs a query".into());
+        return Err("A golden query needs a query".into());
     }
     let expected = p
         .expected_chunk_ids
@@ -774,7 +778,7 @@ async fn reject_candidate(State(st): State<SharedState>, Path(id): Path<i64>) ->
             let c = candidate_or_err(&st, id).await?;
             if c.status != "pending" {
                 return Err(format!(
-                    "candidate {id} was already {} — a decision is made once",
+                    "Candidate {id} was already {} — a decision is made once",
                     c.status
                 ));
             }
@@ -791,7 +795,7 @@ async fn candidate_or_err(st: &SharedState, id: i64) -> Result<qstore::GoldenCan
     qstore::get_golden_candidate(&st.corpus, id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no golden-query candidate {id}"))
+        .ok_or_else(|| format!("No golden-query candidate {id}"))
 }
 
 async fn eval_history(State(st): State<SharedState>, Query(q): Query<CorpusQuery>) -> Response {
@@ -863,7 +867,7 @@ pub(crate) async fn list_requests_inner(
     let status = status.trim();
     if !matches!(status, "" | "pending" | "fulfilled" | "dismissed") {
         return Err(format!(
-            "unknown status '{status}' (pending|fulfilled|dismissed, or omit for all)"
+            "Unknown status '{status}' (pending|fulfilled|dismissed, or omit for all)"
         ));
     }
     qstore::list_doc_requests(&st.corpus, status)
@@ -897,7 +901,7 @@ pub(crate) async fn set_request_status_inner(
     // for this library@version", which only the ingest job can know.
     if !matches!(status, "pending" | "dismissed") {
         return Err(format!(
-            "status '{status}' cannot be set by hand (pending|dismissed) — a request becomes \
+            "The status '{status}' cannot be set by hand (pending|dismissed) — a request becomes \
              'fulfilled' when an ingest for it completes"
         ));
     }
@@ -990,11 +994,11 @@ async fn import(
 
 async fn import_inner(st: &SharedState, q: ImportQuery, body: Bytes) -> Result<Value, String> {
     if body.is_empty() {
-        return Err("no corpus file in the request body".into());
+        return Err("No corpus file in the request body".into());
     }
-    let dir = tempfile::tempdir().map_err(|e| format!("staging the upload: {e}"))?;
+    let dir = tempfile::tempdir().map_err(|e| format!("Staging the upload: {e}"))?;
     let path = dir.path().join("upload.db");
-    std::fs::write(&path, &body).map_err(|e| format!("writing the upload: {e}"))?;
+    std::fs::write(&path, &body).map_err(|e| format!("Writing the upload: {e}"))?;
     let report = portability::import(st, &path, q.replace, q.validate_only).await?;
     serde_json::to_value(report).map_err(|e| e.to_string())
 }

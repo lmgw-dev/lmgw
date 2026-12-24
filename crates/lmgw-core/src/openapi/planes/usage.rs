@@ -9,7 +9,7 @@ use lmgw_api_types as dto;
 
 use super::super::registry::{Dialect, DocRoute, Req, Resp};
 use crate::web::api_usage::{
-    ErrorsQuery, ExportQuery, HeatQuery, LocalQuery, SeriesQuery, TopQuery,
+    ErrorsQuery, ExportQuery, HeatQuery, LocalQuery, PricesQuery, SeriesQuery, TopQuery,
 };
 
 fn base(method: &'static str, path: &'static str, summary: &'static str) -> DocRoute {
@@ -78,8 +78,10 @@ pub(crate) fn routes() -> Vec<DocRoute> {
         },
         DocRoute {
             description: "Every price row, plus the models seen in traffic that have none — \
-                the Prices tab's one read.",
-            response: Resp::Json(|g| g.root_schema_for::<dto::PricesResponse>()),
+                the Prices tab's one read. With count=1, only how many of each \
+                ({count, unpriced}): what a tab that shows the counts reads.",
+            query: Some(|g| g.root_schema_for::<PricesQuery>()),
+            response: Resp::Json(|g| g.root_schema_for::<dto::PricesAnswer>()),
             ..base("GET", "/api/usage/prices", "List prices")
         },
         DocRoute {

@@ -29,7 +29,7 @@ pub struct Pt {
     pub y: f64,
     pub lo: f64,
     pub hi: f64,
-    /// More about the point for its tooltip ("draft acceptance 85 %").
+    /// More about the point for its tooltip ("draft acceptance 85%").
     pub extra: Option<String>,
 }
 

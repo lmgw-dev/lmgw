@@ -68,10 +68,10 @@ impl DocumentsLabSettings {
     /// What a preset must not hold: a picture area that is no number.
     pub fn check(&self) -> Result<(), String> {
         if !self.options.picture_min_area.is_finite() {
-            return Err("picture_min_area is not a number".into());
+            return Err("The smallest picture is not a number".into());
         }
         if !self.options.images_scale.is_finite() {
-            return Err("images_scale is not a number".into());
+            return Err("The picture scale is not a number".into());
         }
         Ok(())
     }

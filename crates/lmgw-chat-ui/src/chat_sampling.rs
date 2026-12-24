@@ -5,6 +5,7 @@
 //! ones), and the fields themselves. A blank box is the route's own default.
 
 use leptos::prelude::*;
+use lmgw_ui_kit::widgets::field_ctx::unique_id;
 use serde_json::{json, Map, Value};
 
 use super::chat::ChatThread;
@@ -117,14 +118,24 @@ impl SamplingText {
     /// `0.9` stored), blanks around one are not an edit, and stop sequences
     /// as the list they make, not as text.
     pub(super) fn differs(&self, b: &Self) -> bool {
-        !same_number::<f64>(&self.top_p, &b.top_p)
-            || !same_number::<i64>(&self.top_k, &b.top_k)
-            || !same_number::<f64>(&self.min_p, &b.min_p)
-            || !same_number::<f64>(&self.repeat, &b.repeat)
-            || !same_number::<f64>(&self.presence, &b.presence)
-            || !same_number::<f64>(&self.frequency, &b.frequency)
-            || !same_number::<i64>(&self.seed, &b.seed)
-            || stop_list(&self.stop) != stop_list(&b.stop)
+        self.changed_count(b) > 0
+    }
+
+    /// How many boxes differ, compared as [`Self::differs`] does.
+    pub(super) fn changed_count(&self, b: &Self) -> usize {
+        [
+            !same_number::<f64>(&self.top_p, &b.top_p),
+            !same_number::<i64>(&self.top_k, &b.top_k),
+            !same_number::<f64>(&self.min_p, &b.min_p),
+            !same_number::<f64>(&self.repeat, &b.repeat),
+            !same_number::<f64>(&self.presence, &b.presence),
+            !same_number::<f64>(&self.frequency, &b.frequency),
+            !same_number::<i64>(&self.seed, &b.seed),
+            stop_list(&self.stop) != stop_list(&b.stop),
+        ]
+        .into_iter()
+        .filter(|d| *d)
+        .count()
     }
 }
 
@@ -301,6 +312,75 @@ pub(super) fn apply(t: &mut ChatThread, body: &Value) {
     }
 }
 
+/// The sampling settings a conversation has set, in words ("Temperature
+/// 0.4", "Seed 7", "2 stop sequences"): its head's Sampling badge names them.
+/// A setting left blank is the model's own default and not named.
+pub(crate) fn sampling_summary(t: &ChatThread) -> Vec<String> {
+    let named = |label: &str, v: Option<String>| v.map(|v| format!("{label} {v}"));
+    let mut out: Vec<String> = [
+        named("Temperature", t.temperature.map(|v| v.to_string())),
+        named("Top P", t.top_p.map(|v| v.to_string())),
+        named("Top K", t.top_k.map(|v| v.to_string())),
+        named("Min P", t.min_p.map(|v| v.to_string())),
+        named("Repeat penalty", t.repeat_penalty.map(|v| v.to_string())),
+        named(
+            "Presence penalty",
+            t.presence_penalty.map(|v| v.to_string()),
+        ),
+        named(
+            "Frequency penalty",
+            t.frequency_penalty.map(|v| v.to_string()),
+        ),
+        named("Seed", t.seed.map(|v| v.to_string())),
+        named("Max tokens", t.max_tokens.map(|v| v.to_string())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match t.stop.len() {
+        0 => {}
+        1 => out.push("1 stop sequence".to_string()),
+        n => out.push(format!("{n} stop sequences")),
+    }
+    out
+}
+
+/// Under a setting's box while it holds a value: the setting differs from
+/// its default (blank: the model's own), and Reset puts the default back
+/// into the form (an unsaved change, not a save). Reset goes with the value,
+/// so the box it emptied takes the focus.
+#[component]
+pub(super) fn ResetMark(sig: RwSignal<String>) -> impl IntoView {
+    view! {
+        <Show when=move || !sig.with(|v| v.trim().is_empty())>
+            <span class="field-changed">
+                "changed · "
+                <button
+                    type="button"
+                    class="link-btn"
+                    title="Back to the default: the box left blank, the model's own value"
+                    on:click=move |ev| {
+                        let field = event_target::<web_sys::Element>(&ev)
+                            .closest(".field")
+                            .ok()
+                            .flatten()
+                            .and_then(|f| f.query_selector("input, textarea").ok().flatten())
+                            .and_then(|i| {
+                                wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(i).ok()
+                            });
+                        if let Some(f) = field {
+                            lmgw_ui_kit::widgets::focus_el(&f);
+                        }
+                        sig.set(String::new());
+                    }
+                >
+                    "Reset"
+                </button>
+            </span>
+        </Show>
+    }
+}
+
 /// The Sampling section of the thread settings, and why the values as typed
 /// cannot be saved (`error`, which also blocks Save).
 #[component]
@@ -315,45 +395,61 @@ pub(super) fn SamplingFields(draft: SamplingDraft, error: Memo<Option<String>>) 
         seed,
         stop,
     } = draft;
-    let field = move |label: &'static str, hint: &'static str, sig: RwSignal<String>| {
-        view! {
-            <div class="field">
-                <label title=hint>{label}</label>
-                <input
-                    class="input mono"
-                    placeholder="Default"
-                    title=hint
-                    prop:value=move || sig.get()
-                    on:input=move |ev| sig.set(event_target_value(&ev))
-                />
-            </div>
-        }
-    };
+    // Each label names its field; the section's title names the group.
+    let field =
+        move |label: &'static str, key: &'static str, hint: &'static str, sig: RwSignal<String>| {
+            let id = unique_id("smp");
+            let label_for = id.clone();
+            view! {
+                <div class="field" data-field=key>
+                    <label for=label_for title=hint>{label}</label>
+                    <input
+                        id=id
+                        class="input mono"
+                        placeholder="Default"
+                        title=hint
+                        prop:value=move || sig.get()
+                        on:input=move |ev| sig.set(event_target_value(&ev))
+                        on:keydown=move |ev| {
+                            lmgw_ui_kit::widgets::enter_saves(&ev);
+                        }
+                    />
+                    <ResetMark sig=sig/>
+                </div>
+            }
+        };
+    let (group_id, stop_id) = (unique_id("smp-group"), unique_id("smp-stop"));
+    let (group_of, stop_for) = (group_id.clone(), stop_id.clone());
     view! {
-        <div class="field">
-            <label>"Sampling"</label>
+        <div class="field" role="group" aria-labelledby=group_of>
+            <label id=group_id>"Sampling"</label>
             <div class="field-grid" style="--field-min:100px">
-                {field("Top P", "0 to 1", top_p)}
-                {field("Top K", "whole number, 0 or more", top_k)}
-                {field("Min P", "0 to 1 (llama-server, OpenAI-compatible)", min_p)}
+                {field("Top P", "top_p", "0 to 1", top_p)}
+                {field("Top K", "top_k", "whole number, 0 or more", top_k)}
+                {field("Min P", "min_p", "0 to 1 (llama-server, OpenAI-compatible)", min_p)}
                 {field(
                     "Repeat penalty",
+                    "repeat_penalty",
                     "above 0; 1 = none (llama-server, OpenAI-compatible)",
                     repeat,
                 )}
-                {field("Presence penalty", "-2 to 2", presence)}
-                {field("Frequency penalty", "-2 to 2", frequency)}
-                {field("Seed", "whole number", seed)}
+                {field("Presence penalty", "presence_penalty", "-2 to 2", presence)}
+                {field("Frequency penalty", "frequency_penalty", "-2 to 2", frequency)}
+                {field("Seed", "seed", "whole number", seed)}
             </div>
-            <div class="field">
-                <label>"Stop sequences — one per line, \\n for a newline, \\\\ for a backslash"</label>
+            <div class="field" data-field="stop">
+                <label for=stop_for>
+                    "Stop sequences — one per line, \\n for a newline, \\\\ for a backslash"
+                </label>
                 <textarea
+                    id=stop_id
                     class="input ta mono"
                     rows="2"
                     placeholder="Default"
                     prop:value=move || stop.get()
                     on:input=move |ev| stop.set(event_target_value(&ev))
                 ></textarea>
+                <ResetMark sig=stop/>
             </div>
             {move || error.get().map(|e| view! { <div class="notice warn">{e}</div> })}
             <div class="field-hint">

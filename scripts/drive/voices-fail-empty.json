@@ -1,0 +1,18 @@
+[
+ {"js": "'The Voices lab with no kept rounds: a round that fails shows its card at the top of the results column, and the empty column\\'s \"No runs yet\" page stays away while it shows (it stood above the card and pushed it to the fold). No model, no container: the rounds and the failing run are faked in the page. Run: scripts/ui-drive.py scripts/drive/voices-fail-empty.json --dsf 1.25 --size 800x600 --init-script scripts/drive/lab-fake.js --init-script scripts/drive/voices-no-rounds.js --block-writes --token-file <dir>.token --base http://<addr> --podman-guard <prefix> (also at 1152x768)'"},
+ {"js": "sessionStorage.setItem('lmgw.fake.lab.fail', JSON.stringify({voices: true})); localStorage.setItem('lmgw.ui.voicelab.alias', 'audio/voice-design-demo'); 'set'"},
+ {"nav": "/voice-lab?fake-lab=runs"},
+ {"js": "document.documentElement.classList.add('tauri'), true"},
+ {"until": "document.querySelector('.vl-text') && document.querySelector('.results-list .status-page')", "timeout": 15, "label": "no kept rounds: the results column says No runs yet"},
+ {"click": "textarea.vl-desc"},
+ {"type": "a calm voice for example.com tickets"},
+ {"until": "!document.querySelector('.lab-run').disabled", "timeout": 5},
+ {"click": ".lab-run"},
+ {"until": "document.querySelector('.results-list .result-card.failed')?.innerText.includes('fake failure')", "timeout": 10, "label": "the failed round's card is in the results"},
+ {"wait": 0.3},
+ {"js": "(() => { const c = document.querySelector('.results-list .result-card.failed').getBoundingClientRect(); const l = document.querySelector('.results-list').getBoundingClientRect(); return 'card top ' + Math.round(c.top) + ', bottom ' + Math.round(c.bottom) + ', list top ' + Math.round(l.top) + ', window ' + innerHeight + ', empty page ' + !!document.querySelector('.results-list .status-page'); })()"},
+ {"expect": "!document.querySelector('.results-list .status-page')", "label": "No runs yet is gone while the failure shows"},
+ {"expect": "(() => { const c = document.querySelector('.results-list .result-card.failed').getBoundingClientRect(); const l = document.querySelector('.results-list').getBoundingClientRect(); return c.top - l.top < 40 && c.top < innerHeight; })()", "label": "the card stands at the top of the column, in the window"},
+ {"shot": "voices-fail-empty"},
+ {"js": "sessionStorage.removeItem('lmgw.fake.lab.fail'); sessionStorage.removeItem('lmgw.fake.lab'); localStorage.removeItem('lmgw.ui.voicelab.alias'); 'cleared'"}
+]

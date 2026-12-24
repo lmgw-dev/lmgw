@@ -981,6 +981,7 @@ const LFM2_TPL: &str = include_str!("../../tests/fixtures/chat_templates/lfm2.ji
 const QWEN3VL_TPL: &str = include_str!("../../tests/fixtures/chat_templates/qwen3vl.jinja");
 const MEDGEMMA_TPL: &str = include_str!("../../tests/fixtures/chat_templates/medgemma.jinja");
 const MISTRAL3_TPL: &str = include_str!("../../tests/fixtures/chat_templates/mistral3.jinja");
+const INKLING2_TPL: &str = include_str!("../../tests/fixtures/chat_templates/inkling2.jinja");
 const MUSE_GLIMMER_TPL: &str =
     include_str!("../../tests/fixtures/chat_templates/muse-glimmer.jinja");
 
@@ -1006,6 +1007,60 @@ fn qwen38_signals() {
     assert!(s.tools_var);
     assert!(s.parallel_tool_calls);
     assert_eq!(s.tool_call_format.as_deref(), Some("qwen-xml"));
+}
+
+/// Inkling 2 Mini's template (ggml-org/Inkling-2-Mini-GGUF, as llama-server
+/// b12648 served it on `/props`, 2026-11-24). It compares `reasoning_effort`
+/// with no literal: the levels are the keys of its `effort_map`, its
+/// fallback is that table's 0.9, and its tool calls go out behind a marker
+/// of its own, which the running build returned as structured `tool_calls`
+/// (two in one turn).
+#[test]
+fn inkling2_signals() {
+    let s = TemplateSignals::from_template(INKLING2_TPL);
+    assert_eq!(s.thinking_marker.as_deref(), Some("reasoning_content"));
+    assert!(!s.enable_thinking_var);
+    assert_eq!(s.effort_var_names, ["reasoning_effort"]);
+    assert_eq!(
+        s.effort_levels,
+        ["minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(s.effort_default.as_deref(), Some("high"));
+    assert!(s.tools_var);
+    assert!(s.parallel_tool_calls);
+    assert_eq!(s.tool_call_format.as_deref(), Some("inkling"));
+}
+
+/// A table of levels is a `set` of a mapping keyed by effort words alone, in
+/// a template that reads an effort variable: no other mapping counts, and a
+/// numeric fallback is a default only where the table names it.
+#[test]
+fn a_table_of_effort_levels_is_read_only_where_it_is_one() {
+    let levels = |t: &str| TemplateSignals::from_template(t).effort_levels;
+    let default = |t: &str| TemplateSignals::from_template(t).effort_default;
+    let read = "{% set e = reasoning_effort if reasoning_effort is defined else 0.5 %}";
+    let table = "{%- set m = {'none': 0, 'low': 0.5, \"high\": 1.0,} -%}";
+    assert_eq!(levels(&format!("{table}{read}")), ["low", "high"]);
+    assert_eq!(default(&format!("{table}{read}")).as_deref(), Some("low"));
+    // A fallback the table does not name.
+    let other = read.replace("0.5", "0.7");
+    assert_eq!(default(&format!("{table}{other}")), None);
+    // No effort variable is read: the mapping is something else's.
+    assert!(levels(table).is_empty());
+    // Other keys, one level only, values that are no scalars, no mapping.
+    for not_a_table in [
+        "{% set m = {'low': 1, 'high': 2, 'user': 3} %}",
+        "{% set m = {'none': 0, 'high': 2} %}",
+        "{% set m = {'low': f(1, 2), 'high': 2} %}",
+        "{% set m = {'low': [1], 'high': {'a': 2}} %}",
+        "{% set m = ['low', 'high'] %}",
+        "{% set m = {low: 1, high: 2} %}",
+    ] {
+        assert!(
+            levels(&format!("{not_a_table}{read}")).is_empty(),
+            "{not_a_table}"
+        );
+    }
 }
 
 #[test]
@@ -1638,4 +1693,34 @@ fn a_single_pass_loop_costs_nothing_extra() {
         kv_cache_bytes(&looped(s.clone(), 6, 18, 1), 4096, 16),
         kv_cache_bytes(&s, 4096, 16)
     );
+}
+
+/// The host-kept elements of a split file's parts (find-a-model design
+/// D61): a per-layer table that may sit in a part not read makes the count
+/// unknown, so a caller bounds by the file's bytes; read, it counts.
+#[test]
+fn host_elements_of_parts_not_all_read() {
+    let first = InputTensors {
+        token_embd: Some(Some(100)),
+        per_layer: None,
+        output_head: true,
+    };
+    let table = InputTensors {
+        per_layer: Some(Some(1_000)),
+        ..InputTensors::default()
+    };
+    // Every part read: the table counts, and without one nothing more.
+    assert_eq!(
+        InputTensors::host_elements(&[&first, &table], true),
+        Some(1_100)
+    );
+    assert_eq!(InputTensors::host_elements(&[&first], true), Some(100));
+    // The later part not read: the table could be in it.
+    assert_eq!(InputTensors::host_elements(&[&first], false), None);
+    // A table in the parts read counts whatever was left unread.
+    let both = InputTensors {
+        per_layer: Some(Some(1_000)),
+        ..first.clone()
+    };
+    assert_eq!(InputTensors::host_elements(&[&both], false), Some(1_100));
 }

@@ -44,7 +44,7 @@ use super::pace::within;
 use super::{answer, body, native_root};
 use super::{Action, Done, EditKind, Follows, Hooks, ImageCall, Picture};
 
-mod resubmit;
+pub(super) mod resubmit;
 
 /// Run `call` on the local image row `model_id`, through `guard`'s claim.
 pub(super) async fn run(
@@ -89,7 +89,7 @@ pub(super) async fn run(
     let ended = resubmit::once(hold, || async {
         let r = hold.on_attempt(route);
         let root = native_root(&r);
-        let id = match answer::within(submit(state, &r, &root, &request)).await {
+        let id = match answer::within(submit(state, &r, &root, &IMG_GEN, &request)).await {
             Ok(id) => id?,
             Err(silent) => {
                 tracing::warn!(
@@ -101,7 +101,15 @@ pub(super) async fn run(
             }
         };
         guard.submitted(&root, &id);
-        poll(state, &r, (&root, &id), (guard, call.alias), hooks).await
+        poll(
+            state,
+            &r,
+            (&root, &id),
+            (guard, call.alias),
+            hooks,
+            &IMG_GEN,
+        )
+        .await
     })
     .await;
     // A generation that completed under a partial grant teaches the row the
@@ -195,29 +203,49 @@ fn probed_defaults(state: &SharedState, model_id: &str) -> Option<serde_json::Ma
         })
 }
 
-/// What a job ended with.
+/// What a picture job ended with.
 struct Ended {
     images: Vec<Picture>,
     job_ms: Option<u64>,
 }
 
-/// One submit-and-follow: the job's end, or the server no longer knowing it
-/// (the status it answered: 404 or 410) — a container that restarted.
-enum Followed {
-    Ended(Ended),
+/// One submit-and-follow: the job's end (`T`, what its kind makes of the
+/// completed job), or the server no longer knowing it (the status it
+/// answered: 404 or 410) — a container that restarted.
+pub(super) enum Followed<T> {
+    Ended(T),
     Gone(u16),
 }
 
-async fn submit(
+/// One kind of native job: the route it is submitted on, how its completed
+/// poll reads, and the word its messages name what it makes with.
+pub(super) struct JobKind<T> {
+    /// `img_gen` or `vid_gen`: `POST /sdcpp/v1/<mode>`.
+    pub mode: &'static str,
+    /// What the job makes, in a message: "picture", "clip".
+    pub noun: &'static str,
+    pub completed: fn(&Value) -> Result<T, GatewayError>,
+}
+
+/// A picture job (`POST /sdcpp/v1/img_gen`).
+const IMG_GEN: JobKind<Ended> = JobKind {
+    mode: "img_gen",
+    noun: "picture",
+    completed,
+};
+
+/// Submit `request` as a job of `kind`: the job's id.
+pub(super) async fn submit<T>(
     state: &SharedState,
     route: &Route,
     root: &str,
+    kind: &JobKind<T>,
     request: &Value,
 ) -> Result<String, GatewayError> {
     let rb = apply_bearer_auth(
         state
             .http
-            .post(format!("{root}/sdcpp/v1/img_gen"))
+            .post(format!("{root}/sdcpp/v1/{}", kind.mode))
             .json(request),
         &route.upstream,
     );
@@ -230,7 +258,7 @@ async fn submit(
             status: 429,
             code: "image_queue_full",
             message: format!(
-                "the image server's queue is full{}: try again once its pictures are done",
+                "the image server's queue is full{}: try again once its jobs are done",
                 queue
                     .map(|q| format!(" ({q} jobs, its limits.max_queue_size)"))
                     .unwrap_or_default()
@@ -267,13 +295,15 @@ fn probed_queue(state: &SharedState, route: &Route) -> Option<i64> {
         .and_then(|c| c.limits.max_queue_size)
 }
 
-async fn poll(
+/// Follow job `id` of `kind` to its end, reporting what its polls say.
+pub(super) async fn poll<T>(
     state: &SharedState,
     route: &Route,
     (root, id): (&str, &str),
     (guard, model): (&JobGuard, &str),
     hooks: &dyn Hooks,
-) -> Result<Followed, GatewayError> {
+    kind: &JobKind<T>,
+) -> Result<Followed<T>, GatewayError> {
     let url = format!("{root}/sdcpp/v1/jobs/{id}");
     let mut last: Option<MediaProgress> = None;
     loop {
@@ -324,8 +354,8 @@ async fn poll(
         }
         let job: Value = serde_json::from_slice(&bytes).unwrap_or_default();
         match job.get("status").and_then(Value::as_str).unwrap_or("") {
-            "completed" => return completed(&job).map(Followed::Ended),
-            "failed" => return Err(failed(&job)),
+            "completed" => return (kind.completed)(&job).map(Followed::Ended),
+            "failed" => return Err(failed(&job, kind.noun)),
             "cancelled" => {
                 return Err(super::super::canceled(
                     "the job was cancelled on the image server",
@@ -396,7 +426,7 @@ fn completed(job: &Value) -> Result<Ended, GatewayError> {
     Ok(Ended { images, job_ms })
 }
 
-fn failed(job: &Value) -> GatewayError {
+fn failed(job: &Value, noun: &str) -> GatewayError {
     let err = job.get("error");
     let code = err
         .and_then(|e| e.get("code"))
@@ -409,7 +439,7 @@ fn failed(job: &Value) -> GatewayError {
     GatewayError::Upstream {
         status: 502,
         provider_type: code,
-        message: format!("the image server could not make the picture: {message}"),
+        message: format!("the image server could not make the {noun}: {message}"),
     }
 }
 

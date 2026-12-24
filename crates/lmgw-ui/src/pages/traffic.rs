@@ -23,7 +23,7 @@ use crate::fmt::{count_of, grouped};
 use crate::live::use_live;
 use crate::url_state::use_query_signal;
 use crate::widgets::nav_split::{provide_save_key, NavSplit, SplitConf, SplitState};
-use crate::widgets::{filter_words, matches_word, Popover};
+use crate::widgets::{filter_words, matches_word, LoadError, Loading, Popover};
 
 // The opened row: its fields as boxed groups.
 mod detail;
@@ -33,6 +33,12 @@ mod gpu;
 mod list;
 // A row's measured quantities and its priced parts (billable units §8.4).
 mod row_cost;
+// A request's route in words.
+mod route;
+// The live tail holding still while the list is read.
+mod hold_back;
+// "Copy as curl" for a request: the same route and model.
+mod curl;
 
 /// The page sizes on offer. The size is also how many rows the live tail
 /// keeps (PLAN §7.5), so it is said next to the tail, not buried in a menu.
@@ -47,11 +53,11 @@ fn truthy(v: &str) -> bool {
     matches!(v, "1" | "true" | "yes" | "on")
 }
 
-/// Requests and Conversations, each its own route: the toggle under the
+/// Requests and Stored responses, each its own route: the toggle under the
 /// list's header bar. Each side comes back with the query it was left with.
 #[component]
 pub(super) fn TrafficSwitch(
-    /// Conversations is the one shown.
+    /// Stored responses is the one shown.
     conversations: bool,
     #[prop(into)] count: Signal<Option<i64>>,
 ) -> impl IntoView {
@@ -63,14 +69,14 @@ pub(super) fn TrafficSwitch(
                 "Requests"
             </a>
             <a href=convs class="seg-btn" aria-current=conversations.then_some("page")>
-                "Conversations"
+                "Stored responses"
                 {move || count.get().map(|n| view! { <span class="count">{grouped(n.max(0) as u64)}</span> })}
             </a>
         </nav>
     }
 }
 
-/// The stored conversations' count, for the switch.
+/// The stored response chains' count, for the switch.
 pub(super) fn conversations_count() -> Signal<Option<i64>> {
     let index =
         LocalResource::new(|| crate::api::get::<lmgw_api_types::ResponsesIndex>("/api/responses"));
@@ -191,7 +197,7 @@ const NARROW_BELOW: f64 = 800.0;
 const CONF: SplitConf = SplitConf {
     class: "traffic-split",
     width_key: "traffic.list.width",
-    list_width: (300, 38, 480),
+    list_width: SplitConf::LONG_LIST,
     detail_min: 400,
     narrow_below: NARROW_BELOW,
     handle_label: "Resize the list",
@@ -213,6 +219,8 @@ pub(super) struct Log {
     pub status: Signal<String>,
     pub load_older: Callback<()>,
     pub resume: Callback<()>,
+    /// Reads the newest page again (a failed read's Retry, a reconnect).
+    pub retry: Callback<()>,
     pub vram: Memo<Option<VramStatus>>,
     pub f: FilterSignals,
 }
@@ -345,6 +353,10 @@ pub fn Traffic() -> impl IntoView {
     let missed = RwSignal::new(0usize);
     let reload = RwSignal::new(0u32);
     let gen = StoredValue::new(0u64);
+    // The filters the rows on screen were read with: a head read with the
+    // same ones is a re-read (a reconnect, a Retry).
+    let head_qs = StoredValue::new(None::<String>);
+    let hold = StoredValue::new(None::<hold_back::HoldBack>);
 
     let fetch = move |before: Option<i64>| {
         let qs = current.get_untracked().qs();
@@ -354,8 +366,17 @@ pub fn Traffic() -> impl IntoView {
             url.push('&');
             url.push_str(&qs);
         }
+        let qs = format!("{qs}&limit={n}");
         if let Some(b) = before {
             url.push_str(&format!("&before_id={b}"));
+        }
+        // Other filters than the rows on screen were read with: what waited
+        // under a reader was picked by the old ones and goes now; the new
+        // read brings whatever of it they select.
+        if before.is_none() && head_qs.get_value().as_deref() != Some(qs.as_str()) {
+            if let Some(h) = hold.get_value() {
+                h.clear();
+            }
         }
         gen.update_value(|g| *g += 1);
         let mine = gen.get_value();
@@ -377,7 +398,23 @@ pub fn Traffic() -> impl IntoView {
                         rows.update(|r| r.extend(resp.logs));
                         older.set(true);
                     } else {
-                        rows.set(resp.logs);
+                        let again = head_qs.get_value().as_deref() == Some(qs.as_str());
+                        head_qs.set_value(Some(qs));
+                        // Read again under a reader: the rows above theirs wait.
+                        let fresh = match hold.get_value() {
+                            Some(h) if again && h.holding() => {
+                                rows.with_untracked(|now| h.reread(now, resp.logs))
+                            }
+                            // A read with other filters is the list: of what
+                            // arrived while it was out, only rows newer than
+                            // its top row still wait.
+                            Some(h) if !again => {
+                                h.covered_by(&resp.logs);
+                                resp.logs
+                            }
+                            _ => resp.logs,
+                        };
+                        rows.set(fresh);
                         older.set(false);
                         missed.set(0);
                     }
@@ -412,6 +449,13 @@ pub fn Traffic() -> impl IntoView {
         }
     });
 
+    // Rows at the top, newest first, as many as the tail keeps; a row the
+    // list holds already anywhere (a reconnect replay, a re-read) is not
+    // added twice.
+    let prepend = move |new: Vec<RequestRow>| {
+        let keep = page.get_untracked();
+        rows.update(|r| hold_back::put_on_top(r, new, keep, |x| x.log_id));
+    };
     // Live prepend: rows these filters select, while the view is the head.
     Effect::new(move |_| {
         let Some(row) = live.request.get() else {
@@ -426,14 +470,13 @@ pub fn Traffic() -> impl IntoView {
             }
             return;
         }
-        let keep = page.get_untracked();
-        rows.update(|r| {
-            if r.iter().take(8).any(|x| x.log_id == row.log_id) {
-                return; // duplicate frame (reconnect replay)
+        if let Some(h) = hold.get_value().filter(|h| h.holding()) {
+            if rows.with_untracked(|r| r.iter().all(|x| x.log_id != row.log_id)) {
+                h.hold(row);
             }
-            r.insert(0, row);
-            r.truncate(keep);
-        });
+            return;
+        }
+        prepend(vec![row]);
     });
 
     let halted = Memo::new(move |_| paused.get() || older.get());
@@ -469,6 +512,7 @@ pub fn Traffic() -> impl IntoView {
         status,
         load_older,
         resume,
+        retry: Callback::new(move |()| reload.update(|n| *n = n.wrapping_add(1))),
         vram: gpu::gpu_state(),
         f,
     };
@@ -508,6 +552,26 @@ pub fn Traffic() -> impl IntoView {
         go.with_value(|g| g(format!("/traffic{q}"), false));
         request_animation_frame(move || nav.focus_list());
     });
+    // What waited while the list was read goes in through today's filters,
+    // or is counted when the tail stopped meanwhile.
+    let hb = hold_back::HoldBack::new(
+        nav.scrolled,
+        Callback::new(move |held: Vec<RequestRow>| {
+            let held: Vec<RequestRow> =
+                current.with_untracked(|f| held.into_iter().filter(|r| f.admits(r)).collect());
+            if paused.get_untracked() || older.get_untracked() || older_out.get_untracked() {
+                let n = rows.with_untracked(|r| {
+                    held.iter()
+                        .filter(|h| r.iter().all(|x| x.log_id != h.log_id))
+                        .count()
+                });
+                missed.update(|m| *m += n);
+                return;
+            }
+            prepend(held);
+        }),
+    );
+    hold.set_value(Some(hb));
 
     view! {
         <NavSplit
@@ -516,12 +580,12 @@ pub fn Traffic() -> impl IntoView {
             save_key=save_key
             search=nav.search
             search_off=Signal::derive(move || narrow.get() && has_sel.get())
-            list=ViewFn::from(move || view! { <list::ListPane log=log nav=nav narrow=narrow/> })
+            list=ViewFn::from(move || view! { <list::ListPane log=log nav=nav narrow=narrow hold=hb/> })
             detail=ViewFn::from(move || {
                 view! {
                     <Show
                         when=move || has_sel.get()
-                        fallback=move || view! { <detail::StatusPage log=log narrow=narrow back=back/> }
+                        fallback=move || view! { <detail::LogStatus log=log narrow=narrow back=back/> }
                     >
                         <detail::RowDetail
                             log=log
@@ -626,8 +690,29 @@ fn KnownValues(
         </button>
         <Popover open=open anchor=btn class="known-pop" min_width=260>
             {move || match shown.get() {
-                Err(e) if e.is_empty() => view! { <div class="pop-empty">"Loading…"</div> }.into_any(),
-                Err(e) => view! { <div class="pop-empty status-err">{e}</div> }.into_any(),
+                Err(e) if e.is_empty() => {
+                    view! {
+                        <div class="pop-empty">
+                            <Loading
+                                what=format!("the known {noun}")
+                                retry=Callback::new(move |()| values.refetch())
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
+                Err(e) => {
+                    view! {
+                        <div class="pop-empty">
+                            <LoadError
+                                what=format!("the known {noun}")
+                                error=Signal::derive(move || Some(e.clone()))
+                                retry=Callback::new(move |()| values.refetch())
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
                 Ok((v, total)) => {
                     let count = if v.len() == total {
                         format!("{} seen in the last 30 days", count_of(total, noun))

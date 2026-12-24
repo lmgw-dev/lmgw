@@ -2,11 +2,17 @@
 //! thread list beside the conversation, whose header bar spans it and the
 //! settings panel under the head).
 
+use super::draft::{self, Drafts, How};
 use super::drawer::ThreadSettings;
 use super::list::{purge_text, thread_items, today_local, ThreadList};
 use super::msg_view::{MsgView, StatsRow};
 use super::*;
-use lmgw_ui_kit::widgets::{Ico, Icon};
+use lmgw_api_types::chat_threads::ThreadKept;
+use lmgw_ui_kit::http::Error as HttpError;
+use lmgw_ui_kit::widgets::{Ico, Icon, Loading, StatusPage};
+
+/// The settings save's action, for its toasts.
+const SAVING_SETTINGS: &str = "Saving the conversation settings";
 
 #[component]
 pub fn Chat() -> impl IntoView {
@@ -16,6 +22,7 @@ pub fn Chat() -> impl IntoView {
     // What the host hands the Chat besides the transport (`crate::host`).
     let host = crate::host::use_chat_host();
     let place = crate::host::Place::new(host.location.clone());
+    let title_out = host.title;
     // Where the user writes from, asked at each send and edit (§9.10).
     let origin = crate::host::Origin::new(host.origin.clone());
     let opened = host.location.opened_at();
@@ -51,14 +58,48 @@ pub fn Chat() -> impl IntoView {
     let rescue = RwSignal::new(Rescue::default());
     let making = Memo::new(move |_| rescue.with(Rescue::making));
     let composer_ta: NodeRef<leptos::html::Textarea> = NodeRef::new();
+    // New conversations, stored with their first message (`pending`).
+    let pending = super::pending::Pending::new();
+    // Each conversation's own draft (`draft`).
+    let drafts = Drafts::install(
+        Memo::new(move |_| current.with(|c| c.as_ref().map(|t| t.id))),
+        composer,
+        composer_ta,
+        pending,
+    );
+    // The id a Keep's open lands on: the composer's text goes with it; and
+    // the id of a new conversation kept by its first Send, which sends once
+    // it shows (`pending`).
+    let carry_to = StoredValue::new(None::<i64>);
+    let send_after = StoredValue::new(None::<i64>);
+    // The ordinary send, reached from what is made before it (`send`).
+    let send_cb = StoredValue::new(None::<Callback<()>>);
     let composer_box: NodeRef<leptos::html::Div> = NodeRef::new();
     let composer_wrap: NodeRef<leptos::html::Div> = NodeRef::new();
     follow_toast_bottom(composer_wrap);
     let kb_pick = KbPick::new(draft_kbs, composer, composer_ta);
     composer::follow(composer, composer_ta, composer_box);
+    // The box's text follows the signal when something other than typing
+    // set it (Send clearing it, a draft restored, dictation, a `#` pick):
+    // typing has put its text in the box already, and writing a long draft
+    // back on every key laid the whole text out again.
+    let typed = StoredValue::new(false);
+    Effect::new(move |_| {
+        composer.track();
+        let Some(el) = composer_ta.get() else { return };
+        if typed.get_value() {
+            typed.set_value(false);
+            return;
+        }
+        composer.with_untracked(|v| {
+            if el.value() != *v {
+                el.set_value(v);
+            }
+        });
+    });
     let scroll_pane: NodeRef<leptos::html::Div> = NodeRef::new();
     let scroll_col: NodeRef<leptos::html::Div> = NodeRef::new();
-    tail::install(scroll_pane, scroll_col);
+    let away_from_end = tail::install(scroll_pane, scroll_col);
     // Dictation, read-aloud and their status line (chat-voice WP7).
     let page_voice =
         chat_voice::provide_page_voice(current, composer, composer_ta, host.voice.is_some());
@@ -176,6 +217,18 @@ pub fn Chat() -> impl IntoView {
                 .map(|r| {
                     let m = new_msg(alloc_key(), &r.role, r.content);
                     m.db_id.set(Some(r.id));
+                    m.following.set(r.following);
+                    m.resend_deletes.set(r.resend_deletes);
+                    m.end.set(r.end);
+                    // A start the graphics card's setup stopped shows its
+                    // card after a reload, as it did live.
+                    if r.error_code.as_deref() == Some(crate::chat_machine::GPU_SETUP) {
+                        m.gpu_setup.set(r.error.clone());
+                    }
+                    m.error.set(r.error);
+                    m.error_code.set(r.error_code);
+                    m.error_facts.set(r.error_facts);
+                    m.variants.set(r.variants);
                     if r.role == "user" {
                         answering = r.context;
                         m.kb_refs.set(r.kb_refs);
@@ -223,7 +276,21 @@ pub fn Chat() -> impl IntoView {
             detail: d,
             left,
             keep_draft,
+            made,
         } = l;
+        // The conversation open until now, whose draft the composer holds.
+        let was_open = current.with_untracked(|c| c.as_ref().map(|t| t.id));
+        // A kept temporary chat is the same conversation under its new id.
+        let how = if carry_to.get_value() == Some(id) {
+            How::Carry
+        } else if made {
+            How::Made
+        } else {
+            How::Plain
+        };
+        carry_to.set_value(None);
+        // A stored conversation opened is the one the Chat opens next time.
+        super::pending::opened(id);
         // A reply still streaming into the left chat is stopped first.
         if let Some(left) = left {
             if streaming.get_untracked() == Some(left) {
@@ -231,6 +298,7 @@ pub fn Chat() -> impl IntoView {
                     a.abort();
                 }
             }
+            pending.clear(left);
             chat_temp::discard(http, left);
             temp_threads.update(|v| v.retain(|t| t.id != left));
         }
@@ -257,8 +325,12 @@ pub fn Chat() -> impl IntoView {
             }
         }
         // Reseed the composer's chips from this thread's own drafts —
-        // signals belong to the component (see `owner`).
+        // signals belong to the component (see `owner`) — and its text: the
+        // one left keeps what the composer held.
         if !keep_draft {
+            if drafts.switch(was_open, id, how) {
+                toasts.warn_for("Keeping the draft", draft::PARKED_NOTE);
+            }
             let chips = in_owner(owner, || {
                 d.draft_attachments
                     .into_iter()
@@ -266,16 +338,37 @@ pub fn Chat() -> impl IntoView {
                     .collect()
             });
             draft_attachments.set(chips.unwrap_or_default());
-            draft_kbs.set(Vec::new());
+            // Kept under a new id, the conversation keeps its knowledge picks.
+            if how != How::Carry {
+                draft_kbs.set(Vec::new());
+            }
         }
         place.show_thread(Some(id));
+        // A new conversation kept by its first Send: that Send goes now.
+        if send_after.get_value() == Some(id) {
+            send_after.set_value(None);
+            if let Some(s) = send_cb.get_value() {
+                request_animation_frame(move || s.run(()));
+            }
+        }
     });
     // Deep link: the host's address (the dashboard's `/chat?t=<id>`) opens
     // that thread on a cold load, otherwise the first one in the list; a
     // message in it (`?m=`) is revealed. Read once: the address is rewritten
     // on every switch.
-    let seed = opened.thread;
+    // A new conversation the address names is never opened here: this tab
+    // left it unsent (it was thrown away as the page went), or the page it
+    // was copied from still shows it (`pending`). The last one opens
+    // instead.
+    let (seed, left_behind) = pending.load(opened.thread);
     focus.set(opened.message);
+    // New conversations this tab left unsent before it loaded the page
+    // again go, as leaving them does.
+    for id in left_behind {
+        chat_temp::discard(http, id);
+    }
+    // And those this page leaves unsent go as it goes.
+    super::pending::discard_on_unload(pending, http);
     let opener = Opener::new(OpenEnv {
         current,
         msgs,
@@ -292,10 +385,23 @@ pub fn Chat() -> impl IntoView {
         show,
         http,
         place,
+        pending,
         refresh: Callback::new(move |()| refresh_threads()),
     });
     opener.mount();
     let retry_threads = Callback::new(move |()| opener.retry());
+    // A cold load that failed (lmgw was away) opens what it was asked for
+    // once the list reads again: the live updates read it again when they
+    // come back.
+    Effect::new(move |was_failed: Option<bool>| {
+        let state = threads_state.get();
+        let failed = matches!(state, Some(Err(_)));
+        let answered = matches!(state, Some(Ok(())));
+        if was_failed == Some(true) && answered {
+            opener.list_back();
+        }
+        failed || (was_failed == Some(true) && state.is_none())
+    });
 
     // The open thread deleted elsewhere: a draft in the composer waits for
     // a new chat made by its Send, never going into another conversation
@@ -313,51 +419,72 @@ pub fn Chat() -> impl IntoView {
         own,
         toasts,
         place,
-        fall_through: Callback::new(move |id| opener.fall_through(id, opener.now())),
+        fall_through: Callback::new(move |id| opener.fall_through_first(id, opener.now())),
     };
-    let delete_thread = move |id: i64| {
-        // The fall-through after it yields to an open started since (review
-        // CF-4).
-        let since = opener.now();
-        deleting.set_value(Some(id));
-        scope.spawn(async move {
-            if let Err(e) = http
-                .post::<Ack, _>(format!("/chat/api/threads/{id}/delete"), &json!({}))
-                .await
-            {
-                deleting.try_set_value(None);
-                toasts.err(format!("deleting the conversation failed: {e}"));
-                return;
-            }
-            let Some((ticket, read)) = list.fetch().await else {
-                return;
-            };
-            match read {
-                Ok(r) => {
-                    if list.latest.is(ticket) {
-                        list.take(r);
+    // A delete of conversation `id`: `done` hears how the request went and
+    // says a failure itself (a dialog's own line); without it the page
+    // toasts it. Deleted while open, `next` opens in its place (the list's
+    // neighbour of it), or none.
+    let delete_thread =
+        move |id: i64, next: Option<i64>, done: Option<Callback<Result<(), HttpError>>>| {
+            // The fall-through after it yields to an open started since (review
+            // CF-4).
+            let since = opener.now();
+            deleting.set_value(Some(id));
+            scope.spawn(async move {
+                if let Err(e) = http
+                    .post::<Ack, _>(format!("/chat/api/threads/{id}/delete"), &json!({}))
+                    .await
+                {
+                    deleting.try_set_value(None);
+                    match done {
+                        Some(d) => d.run(Err(e)),
+                        None => toasts.err_for("Deleting the conversation", e),
+                    }
+                    return;
+                }
+                if let Some(d) = done {
+                    d.run(Ok(()));
+                }
+                // Its draft goes with it.
+                draft::forget(id);
+                if current_id_now(current) == Some(id) {
+                    composer.set(String::new());
+                }
+                let Some((ticket, read)) = list.fetch().await else {
+                    return;
+                };
+                match read {
+                    Ok(r) => {
+                        if list.latest.is(ticket) {
+                            list.take(r);
+                        }
+                    }
+                    Err(e) => {
+                        // A failed re-read keeps the list as it was, less the
+                        // deleted row, rather than emptying it (code:A3).
+                        threads_state.set(Some(Err(e.to_string())));
+                        threads.update(|v| v.retain(|t| t.id != id));
+                        temp_threads.update(|v| v.retain(|t| t.id != id));
                     }
                 }
-                Err(e) => {
-                    // A failed re-read keeps the list as it was, less the
-                    // deleted row, rather than emptying it (code:A3).
-                    threads_state.set(Some(Err(e.to_string())));
-                    threads.update(|v| v.retain(|t| t.id != id));
-                    temp_threads.update(|v| v.retain(|t| t.id != id));
-                }
-            }
-            deleting.set_value(None);
-            // Whether it is still open is read now: the follower may have
-            // moved on from it already.
-            opener.fall_through(id, since);
-        });
-    };
+                deleting.set_value(None);
+                // Whether it is still open is read now: the follower may have
+                // moved on from it already.
+                opener.fall_through(id, since, next);
+            });
+        };
 
     // Pin/Unpin and Archive/Restore from a row's menu, or the open archived
     // thread's Restore. The server's answer is the updated thread: applied
     // to `current` when that is the one touched, then the list is re-read —
     // a pin or an archive both move where (or whether) a thread is listed.
     let pin_thread = move |id: i64, pinned: bool| {
+        let what = if pinned {
+            "Pinning the conversation"
+        } else {
+            "Unpinning the conversation"
+        };
         scope.spawn(async move {
             match post_thread(
                 http,
@@ -372,12 +499,18 @@ pub fn Chat() -> impl IntoView {
                             *t = updated;
                         }
                     });
+                    // In place of a failed attempt's toast.
+                    toasts.ok_for(
+                        what,
+                        if pinned {
+                            "Conversation pinned"
+                        } else {
+                            "Conversation unpinned"
+                        },
+                    );
                     refresh_threads();
                 }
-                Err(e) => toasts.err(format!(
-                    "{} failed: {e}",
-                    if pinned { "pin" } else { "unpin" }
-                )),
+                Err(e) => toasts.err_for(what, e),
             }
         });
     };
@@ -398,13 +531,19 @@ pub fn Chat() -> impl IntoView {
                             *t = updated;
                         }
                     });
+                    toasts.ok_for("Renaming the conversation", "Conversation renamed");
                     refresh_threads();
                 }
-                Err(e) => toasts.err(format!("rename failed: {e}")),
+                Err(e) => toasts.err_for("Renaming the conversation", e),
             }
         });
     };
     let archive_thread = move |id: i64, archived: bool| {
+        let what = if archived {
+            "Archiving the conversation"
+        } else {
+            "Restoring the conversation"
+        };
         scope.spawn(async move {
             match post_thread(
                 http,
@@ -419,12 +558,17 @@ pub fn Chat() -> impl IntoView {
                             *t = updated;
                         }
                     });
+                    toasts.ok_for(
+                        what,
+                        if archived {
+                            "Conversation archived"
+                        } else {
+                            "Conversation restored"
+                        },
+                    );
                     refresh_threads();
                 }
-                Err(e) => toasts.err(format!(
-                    "{} failed: {e}",
-                    if archived { "archive" } else { "restore" }
-                )),
+                Err(e) => toasts.err_for(what, e),
             }
         });
     };
@@ -439,7 +583,7 @@ pub fn Chat() -> impl IntoView {
             .post::<SettingsAck, _>(format!("/chat/api/threads/{id}/settings"), &body)
             .await?;
         if body.get("model_alias").is_none() {
-            toasts.ok("thread settings saved");
+            toasts.ok_for(SAVING_SETTINGS, "Conversation settings saved");
         }
         // `try_`: a no-op once the page is gone.
         current.try_update(|c| {
@@ -468,17 +612,21 @@ pub fn Chat() -> impl IntoView {
     let post_settings = move |id: i64, body: Value| async move {
         let saved = save_settings(id, body).await;
         if let Err(e) = &saved {
-            toasts.err(format!("saving the thread settings failed: {e}"));
+            toasts.err_for(SAVING_SETTINGS, e);
         }
         saved.is_ok()
     };
-    let patch_thread = move |body: Value| {
-        if let Some(id) = current_id_now(current) {
-            spawn_local(async move {
-                post_settings(id, body).await;
-            });
-        }
-    };
+    // The settings panel's Save: `done` hears the answer and says a refusal
+    // itself (its save pill).
+    let patch_thread = Callback::new(
+        move |(body, done): (Value, Callback<Result<(), HttpError>>)| {
+            if let Some(id) = current_id_now(current) {
+                spawn_local(async move {
+                    done.run(save_settings(id, body).await);
+                });
+            }
+        },
+    );
     // The picker's picks, saved one at a time in the order made, so the last
     // one is stored (`ModelPicks`, review CL-5).
     let picks = StoredValue::new(ModelPicks::default());
@@ -501,13 +649,28 @@ pub fn Chat() -> impl IntoView {
     // the picker following the stored model another writer set
     // (`chat_sync`), which `ModelPicks` is told of.
     let current_id = Memo::new(move |_| current.with(|c| c.as_ref().map(|t| t.id)));
+    // The host names its page after the open conversation.
+    if let Some(out) = title_out {
+        let title = Memo::new(move |_| {
+            current.with(|c| c.as_ref().map(|t| t.title.clone()).unwrap_or_default())
+        });
+        Effect::new(move |_| out.set(title.get()));
+        on_cleanup(move || {
+            out.try_set(String::new());
+        });
+    }
     // A profile edited elsewhere shows when another thread opens (the feed
     // carries no profile change; the directory also reads on focus).
-    Effect::new(move |prev: Option<()>| {
-        current_id.track();
-        if prev.is_some() {
-            profile_dir.refresh();
+    // Only a switch from one thread to another: the first open (from none)
+    // follows the directory's own first read.
+    Effect::new(move |prev: Option<Option<i64>>| {
+        let id = current_id.get();
+        if let Some(Some(was)) = prev {
+            if Some(was) != id {
+                profile_dir.refresh();
+            }
         }
+        id
     });
     let settings = SettingsDraft::new();
     Effect::new(move |prev: Option<Option<i64>>| {
@@ -522,7 +685,18 @@ pub fn Chat() -> impl IntoView {
     Effect::new(move |_| settings.voice.settle_seed(held_seed.get()));
     let settings_unsaved =
         Memo::new(move |_| current.with(|c| c.as_ref().is_some_and(|t| settings.differs_from(t))));
-    use_dirty_guard().watch_page("the thread settings", settings_unsaved.into());
+    use_dirty_guard().watch_page("the conversation settings", settings_unsaved.into());
+    // Another conversation opened over them asks first (`leave_dock`).
+    let leave_dock = super::leave_dock::LeaveDock::new(settings_unsaved.into());
+    leave_dock.wire(
+        Callback::new(move |()| crate::chat_settings::draft_patch(&settings)),
+        patch_thread,
+        Callback::new(move |()| {
+            if let Some(t) = current.get_untracked() {
+                settings.seed(&t);
+            }
+        }),
+    );
     Effect::new(move |prev: Option<(Option<i64>, String)>| {
         let sel = model_sel.get();
         let id = current_id.get();
@@ -531,6 +705,21 @@ pub fn Chat() -> impl IntoView {
                 picks.update_value(ModelPicks::left);
             } else if let Some(tid) = id.filter(|_| prev_sel != sel && !sel.is_empty()) {
                 pick_model(tid, sel.clone());
+                // A model picked for a conversation with nothing in it yet:
+                // the next step is to write.
+                if msgs.with_untracked(Vec::is_empty) {
+                    request_animation_frame(|| {
+                        let in_picker = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.active_element())
+                            .is_some_and(|a| {
+                                a.closest(".mp-btn, .mp-pop").ok().flatten().is_some()
+                            });
+                        if in_picker || lmgw_ui_kit::widgets::focus_lost() {
+                            super::focus_composer();
+                        }
+                    });
+                }
             }
         }
         (id, sel)
@@ -591,11 +780,14 @@ pub fn Chat() -> impl IntoView {
     let start_draft = move |name: String, size: Option<i64>| -> Option<(i64, DraftChip)> {
         let Some(t) = current.get_untracked() else {
             if rescue.with_untracked(|r| r.waiting.is_some()) {
-                toasts.warn(chat_sync::NO_FILES_YET);
+                toasts.warn_for("Uploading the attachment", chat_sync::NO_FILES_YET);
             } else if rescue.with_untracked(Rescue::opening) {
-                toasts.warn(chat_sync::OPENING);
+                toasts.warn_for("Uploading the attachment", chat_sync::OPENING);
             } else {
-                toasts.err("open or create a chat first");
+                toasts.warn_for(
+                    "Uploading the attachment",
+                    "Open or create a conversation first",
+                );
             }
             return None;
         };
@@ -607,7 +799,7 @@ pub fn Chat() -> impl IntoView {
     // accepted-types list) reads in full.
     let draft_failed = move |chip: &DraftChip, e: String| {
         chip.uploading.try_set(false);
-        toasts.err(e.clone());
+        toasts.err_for("Uploading the attachment", &e);
         chip.error.try_set(Some(e));
     };
     // `file` uploaded as a draft of thread `tid`, its chip told how it went.
@@ -651,7 +843,7 @@ pub fn Chat() -> impl IntoView {
                     )
                     .await
                 {
-                    toasts.err(format!("removing the attachment failed: {e}"));
+                    toasts.err_for("Removing the attachment", e);
                 }
             });
         }
@@ -714,7 +906,7 @@ pub fn Chat() -> impl IntoView {
             let path = format!("/chat/api/attachments/{}", a.id);
             match lmgw_ui_kit::http::file_of(http, &path, &a.name, &a.mime).await {
                 Ok(file) => post_draft(tid, chip, file).await,
-                Err(e) => draft_failed(&chip, format!("attaching {} failed: {e}", a.name)),
+                Err(e) => draft_failed(&chip, format!("Attaching {} failed: {e}", a.name)),
             }
             attaching.update(|v| v.retain(|&i| i != a.id));
         });
@@ -770,13 +962,26 @@ pub fn Chat() -> impl IntoView {
         own,
         http,
         origin,
+        switching: RwSignal::new(false),
+        down: chat_sync::outage::HostDown::of_host(),
     };
     let actions = ActionEnv {
         turn: turn_env,
         owner,
         next_key,
         refresh: Callback::new(move |()| refresh_threads()),
+        make: Callback::new(msgs_of_rows),
+        load: Callback::new(load_msgs),
     };
+    // The one delete dialog of the transcript (`msg_delete`).
+    let delete_ask = super::msg_delete::DeleteAsk::new(msgs);
+    // New chat, reached from a failed turn's block (made further down), and
+    // the same without the dock's question (a new conversation that was
+    // gone).
+    let new_cb = StoredValue::new(None::<Callback<&'static str>>);
+    let new_now = StoredValue::new(None::<Callback<&'static str>>);
+    // The latest reply's timings, shown or folded as last chosen.
+    let timings = lmgw_ui_kit::prefs::persisted_bool(crate::chat_actions::TIMINGS_PREF, false);
     let msg_ops = MsgOps {
         msgs,
         busy: Signal::derive(move || streaming.get().is_some()),
@@ -795,9 +1000,21 @@ pub fn Chat() -> impl IntoView {
             }
         }),
         resume: Callback::new(move |()| actions.resume()),
-        delete: Callback::new(move |key| actions.delete(key)),
+        delete: Callback::new(move |key| delete_ask.ask(key)),
+        switch: Callback::new(move |(key, to)| actions.choose_variant(key, to)),
+        new_conversation: Callback::new(move |()| {
+            if let Some(cb) = new_cb.get_value() {
+                cb.run("chat");
+            }
+        }),
         decide: Callback::new(move |v| actions.decide(v)),
         thread_model: model_sel.into(),
+        ctx_max: ctx_max.into(),
+        timings,
+        has_stats: Signal::derive(move || {
+            let here = current_id.get();
+            stats.with(|s| s.as_ref().is_some_and(|(t, _)| Some(*t) == here))
+        }),
     };
 
     // Leaving the Chat page discards the open temporary chat too.
@@ -816,6 +1033,7 @@ pub fn Chat() -> impl IntoView {
                 if let Some(a) = aborter.try_get_value().flatten() {
                     a.abort();
                 }
+                super::pending::forget(id);
                 chat_temp::discard(http, id);
             }
         });
@@ -834,14 +1052,13 @@ pub fn Chat() -> impl IntoView {
         current,
         opener,
         Callback::new(move |()| refresh_threads()),
-        Callback::new(delete_thread),
+        Callback::new(move |id| delete_thread(id, None, None)),
         deleting,
     );
     // The Send of a draft's new chat (`chat_sync::gone`): it makes the chat
     // as the folder's own New chat does, opens it with the draft, sets the
     // model picked, then runs the ordinary send below, reached through
     // `send_cb`.
-    let send_cb = StoredValue::new(None::<Callback<()>>);
     let send_now = Callback::new(move |()| {
         if let Some(s) = send_cb.get_value() {
             s.run(());
@@ -868,15 +1085,99 @@ pub fn Chat() -> impl IntoView {
     opener.rescued_lands(Callback::new(move |(ticket, o)| {
         chat_sync::rescued_open(landing, save_settings, ticket, o);
     }));
+    // A new conversation the gateway no longer has (it restarted, or
+    // another tab let it go): while it is still open, its text goes into a
+    // fresh new conversation, and the page says so. One already left keeps
+    // its text parked (`draft`).
+    let lost_new = move |id: i64| {
+        pending.clear(id);
+        if current_id_now(current) != Some(id) {
+            return;
+        }
+        toasts.warn_for("Saving the conversation", super::pending::LOST_NOTE);
+        if let Some(n) = new_now.get_value() {
+            n.run("chat");
+        }
+    };
+    // lmgw back after it was away: a new conversation still open is asked
+    // after, and one the gateway no longer has (a restart) is taken into a
+    // fresh one at once, before anything is typed into it.
+    super::pending::on_reconnect(move || {
+        let Some(id) = current_id_now(current).filter(|id| pending.is(*id)) else {
+            return;
+        };
+        scope.spawn(async move {
+            if let Err(e) = http
+                .get::<ThreadDetail>(format!("/chat/api/threads/{id}"))
+                .await
+            {
+                if e.is_not_found() {
+                    lost_new(id);
+                }
+            }
+        });
+    });
+    // The first Send of a new conversation: Keep, then the stored
+    // conversation opens and the Send goes there. A Keep that fails sends
+    // nothing, and the draft stays.
+    let keep_first = move |id: i64| {
+        if keep_busy.get_untracked() {
+            return;
+        }
+        let since = opener.choose();
+        keep_busy.set(true);
+        scope.spawn(async move {
+            let res = http
+                .post::<ThreadKept, _>(format!("/chat/api/threads/{id}/persist"), &json!({}))
+                .await;
+            keep_busy.try_set(false);
+            match res {
+                Ok(k) => {
+                    pending.clear(id);
+                    current.update(|c| {
+                        if let Some(t) = c.as_mut().filter(|t| t.id == id) {
+                            t.temporary = false;
+                        }
+                    });
+                    temp_threads.update(|v| v.retain(|t| t.id != id));
+                    carry_to.set_value(Some(k.id));
+                    send_after.set_value(Some(k.id));
+                    if !opener.follow(since, k.id) {
+                        carry_to.set_value(None);
+                        send_after.set_value(None);
+                    }
+                    refresh_threads();
+                }
+                // The gateway no longer has it (it restarted, or another tab
+                // let it go): its text goes into a fresh new conversation.
+                Err(e) if e.is_not_found() => lost_new(id),
+                Err(e) => toasts.err_for("Saving the conversation", e),
+            }
+        });
+    };
     let send = move |_| {
-        // The rescued draft's Send is under way: this one waits for it.
-        if making.get_untracked() {
+        // The rescued draft's Send is under way: this one waits for it, and
+        // so does a new conversation's while it is stored.
+        if making.get_untracked() || keep_busy.get_untracked() {
             return;
         }
         if let Some(busy) = streaming.get_untracked() {
             if current_id.get_untracked() != Some(busy) {
-                toasts.warn("a reply is still streaming in another conversation");
+                toasts.warn_for(
+                    "Sending",
+                    "A reply is still streaming in another conversation",
+                );
+            } else {
+                // Enter while this conversation's reply streams: the text
+                // stays, and the line says why nothing went.
+                page_voice.say_briefly("Wait for the reply, or stop it to send");
             }
+            return;
+        }
+        // A switch to another answer still out: what is sent goes under
+        // the answer it shows, so the Send waits for it; the text stays.
+        if turn_env.switching.get_untracked() {
+            page_voice.say_briefly("Wait until the other answer shows, then send");
             return;
         }
         // A dictation is finished or discarded first (chat-voice §5).
@@ -885,7 +1186,7 @@ pub fn Chat() -> impl IntoView {
         }
         let text = composer.get_untracked().trim().to_string();
         if draft_attachments.with_untracked(|v| v.iter().any(|c| c.uploading.get_untracked())) {
-            toasts.warn("attachments are still uploading");
+            toasts.warn_for("Sending", "Attachments are still uploading");
             return;
         }
         let ready: Vec<DraftChip> = draft_attachments
@@ -896,20 +1197,36 @@ pub fn Chat() -> impl IntoView {
         if text.is_empty() && ready.is_empty() {
             return;
         }
+        // No model to send to: the picker opens instead (Send is disabled
+        // for it, and Enter bypasses that button).
+        if current.with_untracked(|c| c.is_some()) && model_sel.with_untracked(String::is_empty) {
+            composer::open_model_picker();
+            return;
+        }
         if let Some(why) = attach_blockers.get_untracked().first() {
             // Send is disabled for this already; Enter bypasses that button,
             // so it must say why nothing happened instead of doing nothing
             // (review nit).
-            toasts.warn(why.clone());
+            toasts.warn_for("Sending", why.clone());
+            return;
+        }
+        // A new conversation is stored first; its open sends (`show`).
+        let first = current.with_untracked(|c| {
+            c.as_ref()
+                .filter(|t| t.temporary && pending.is(t.id))
+                .map(|t| t.id)
+        });
+        if let Some(id) = first {
+            keep_first(id);
             return;
         }
         let Some(t) = current.get_untracked() else {
             if rescue.with_untracked(|r| r.waiting.is_some()) {
                 chat_sync::send_new(send_new);
             } else if rescue.with_untracked(Rescue::opening) {
-                toasts.warn(chat_sync::OPENING);
+                toasts.warn_for("Sending", chat_sync::OPENING);
             } else {
-                toasts.err("open or create a chat first");
+                toasts.warn_for("Sending", "Open or create a conversation first");
             }
             return;
         };
@@ -942,6 +1259,7 @@ pub fn Chat() -> impl IntoView {
         let user_key = user.key;
         let assistant_key = assistant.key;
         let tid = t.id;
+        drafts.sent(tid);
         let user_db = user.db_id;
         let reply = assistant.clone();
         own.bump();
@@ -967,7 +1285,7 @@ pub fn Chat() -> impl IntoView {
             body,
             target: reply,
             continuing: false,
-            what: "send",
+            what: "Sending",
             inline: false,
         };
         spawn_local(async move {
@@ -1028,6 +1346,7 @@ pub fn Chat() -> impl IntoView {
                 .voice
                 .clone()
                 .map(|v| Callback::new(move |tid| (v.realtime_url)(tid))),
+            pending: Signal::derive(move || current_id.get().is_some_and(|id| pending.has(id))),
         },
     );
     let voice_mode = page_voice.voice_mode;
@@ -1058,12 +1377,27 @@ pub fn Chat() -> impl IntoView {
         tasks: thread_tasks,
         make: Callback::new(msgs_of_rows),
         load: Callback::new(load_msgs),
-        gone: Callback::new(move |id| gone.run(id)),
+        gone: Callback::new(move |id| {
+            // A new conversation not stored yet that is gone: its text goes
+            // into a fresh one.
+            if pending.is(id) {
+                lost_new(id);
+                return;
+            }
+            draft::forget(id);
+            gone.run(id)
+        }),
         deleting,
         toasts,
     });
-    let is_temporary =
-        Memo::new(move |_| current.with(|c| c.as_ref().is_some_and(|t| t.temporary)));
+    // A new conversation waiting for its first message is no temporary
+    // chat to the owner: no strip, no Keep.
+    let is_temporary = Memo::new(move |_| {
+        current.with(|c| {
+            c.as_ref()
+                .is_some_and(|t| t.temporary && !pending.has(t.id))
+        })
+    });
     let is_admin =
         Memo::new(move |_| current.with(|c| c.as_ref().is_some_and(|t| t.kind == "admin")));
     let mcp_names = Memo::new(move |_| {
@@ -1097,13 +1431,23 @@ pub fn Chat() -> impl IntoView {
                 folders.open_settings(id);
             } else {
                 toasts.err(format!(
-                    "folder {id} from the link is not in the list: it was deleted, or the \
+                    "Folder {id} from the link is not in the list: it was deleted, or the \
                      link is another gateway's"
                 ));
             }
         });
     }
     let query = RwSignal::new(String::new());
+    // The temporary chats the list shows: a new conversation waiting for
+    // its first message is not one.
+    let listed_temps = Memo::new(move |_| {
+        temp_threads.with(|v| {
+            v.iter()
+                .filter(|t| !pending.has(t.id))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
     let listed = Memo::new(move |_| {
         let today = today_local();
         let q = query.get();
@@ -1112,7 +1456,7 @@ pub fn Chat() -> impl IntoView {
         let mut out = if archived {
             Vec::new()
         } else {
-            temp_threads
+            listed_temps
                 .with(|t| chat_temp::temp_items(t, &lmgw_ui_kit::widgets::filter_words(&q), &today))
         };
         let collapsed = folders.collapsed();
@@ -1130,9 +1474,20 @@ pub fn Chat() -> impl IntoView {
         let temps = if view_archived.get() {
             0
         } else {
-            temp_threads.with(Vec::len)
+            listed_temps.with(Vec::len)
         };
-        lmgw_ui_kit::fmt::of(shown, threads.with(Vec::len) + temps)
+        let total = threads.with(Vec::len) + temps;
+        // Before the list has answered there is no count to say: nothing,
+        // never a 0 (a failed re-read keeps the list it had, and its count).
+        let known = match threads_state.get() {
+            Some(Ok(())) => true,
+            Some(Err(_)) => total > 0,
+            None => false,
+        };
+        if !known {
+            return String::new();
+        }
+        lmgw_ui_kit::fmt::of(shown, total)
     });
     // New chat follows the open thread's folder (chat-plane design §9.10):
     // into it as its menu's "New chat here", or an ongoing folder's new
@@ -1143,7 +1498,7 @@ pub fn Chat() -> impl IntoView {
     let new_label = Signal::derive(move || {
         folder_list.with(|f| chat_folders::new_chat_label(new_goes.get(), f))
     });
-    let on_new = Callback::new(move |kind: &'static str| {
+    let start_new = Callback::new(move |kind: &'static str| {
         let goes = current.with_untracked(|c| {
             folder_list.with_untracked(|f| chat_folders::new_chat_goes(kind, c.as_ref(), f))
         });
@@ -1153,20 +1508,47 @@ pub fn Chat() -> impl IntoView {
             chat_folders::NewChatIn::Ongoing(id) => folders.new_conversation(id),
         }
     });
+    // Every open the owner asks for leaves unsaved dock changes only after
+    // the question (`leave_dock`).
+    let on_new = Callback::new(move |kind: &'static str| {
+        leave_dock.ask(move || start_new.run(kind));
+    });
+    new_cb.set_value(Some(on_new));
+    new_now.set_value(Some(start_new));
     // The way back to an ongoing folder's current thread, while another
     // thread is open (§9.10).
     let back = Memo::new(move |_| {
         folder_list.with(|f| threads.with(|t| chat_folders::back_to(f, t, current_id.get())))
     });
-    let go_back = move |_| {
-        if let Some(b) = back.get_untracked() {
-            folders.expand(b.folder);
-            opener.open(b.thread);
+    // Another conversation than the open one asks first; the open one is no
+    // switch.
+    let ask_open = move |id: i64, go: Box<dyn Fn() + Send + Sync>| {
+        if current_id.get_untracked() == Some(id) {
+            go();
+        } else {
+            leave_dock.ask(go);
         }
     };
-    let on_open = Callback::new(move |id| opener.open(id));
-    let on_pick = Callback::new(move |(tid, mid): (i64, Option<i64>)| opener.reveal(tid, mid));
-    let on_delete = Callback::new(delete_thread);
+    let go_back = move |_| {
+        if let Some(b) = back.get_untracked() {
+            ask_open(
+                b.thread,
+                Box::new(move || {
+                    folders.expand(b.folder);
+                    opener.open(b.thread);
+                }),
+            );
+        }
+    };
+    let on_open = Callback::new(move |id| ask_open(id, Box::new(move || opener.open(id))));
+    let on_pick = Callback::new(move |(tid, mid): (i64, Option<i64>)| {
+        ask_open(tid, Box::new(move || opener.reveal(tid, mid)))
+    });
+    let on_delete = Callback::new(
+        move |(id, next, done): (i64, Option<i64>, Callback<Result<(), HttpError>>)| {
+            delete_thread(id, next, Some(done))
+        },
+    );
     let on_pin = Callback::new(move |(id, pinned): (i64, bool)| pin_thread(id, pinned));
     let on_archive = Callback::new(move |(id, archived): (i64, bool)| archive_thread(id, archived));
     let on_rename = Callback::new(move |(id, title): (i64, String)| rename_thread(id, title));
@@ -1181,18 +1563,21 @@ pub fn Chat() -> impl IntoView {
             v.iter()
                 .any(|c| c.id.get().is_some() && c.error.get().is_none())
         });
-        (!composer.get().trim().is_empty() || ready)
+        (composer.with(|c| !c.trim().is_empty()) || ready)
+            && !model_sel.with(String::is_empty)
             && !uploading_now.get()
             && attach_blockers.with(Vec::is_empty)
     });
     let send_disabled_reason = Signal::derive(move || {
         if streaming_elsewhere.get() {
-            "a reply is still streaming in another conversation — wait for it, or stop it there"
+            "A reply is still streaming in another conversation — wait for it, or stop it there"
                 .to_string()
         } else if let Some(why) = attach_blockers.get().first() {
             why.clone()
         } else if uploading_now.get() {
-            "attachments are still uploading".to_string()
+            "Attachments are still uploading".to_string()
+        } else if model_sel.with(String::is_empty) {
+            "Pick a model first".to_string()
         } else {
             String::new()
         }
@@ -1212,9 +1597,11 @@ pub fn Chat() -> impl IntoView {
         open: RwSignal::new(false),
     };
     // A thread opened (a pick, New chat, a search hit) puts the list away.
+    // None open in its place (the open one deleted from the list with no
+    // other to take it) leaves the list where the focus went.
     Effect::new(move |prev: Option<Option<i64>>| {
         let id = current_id.get();
-        if prev.is_some_and(|p| p != id) {
+        if id.is_some() && prev.is_some_and(|p| p != id) {
             threads_drawer.open.set(false);
         }
         id
@@ -1252,11 +1639,27 @@ pub fn Chat() -> impl IntoView {
     let list_start = window.as_ref().map(|w| w.start.clone());
     let (window_empty, window_open) = (window.clone(), window);
     let back_name = Signal::derive(move || back.get().map(|b| b.name));
+    // Nobody looking: the composer's hint stands still (`idle`).
+    let (away, page_hidden) = super::idle::watch();
+    // "No conversation open" only once the cold load said so: its list read
+    // answered with nothing to open, or its open answered. Never a claim
+    // while a deep-linked conversation is on its way.
+    let settled = opener.settled();
     let on_back = Callback::new(move |()| go_back(()));
     let held_now = Signal::derive(move || held.with(Option::is_some));
+    // The open conversation's model paused by the GPU hold: said over the
+    // composer and in an empty transcript.
+    let paused = super::held::use_held_line(model_sel);
 
     view! {
-        <div class="chat-shell" class:narrow=move || narrow.get() node_ref=shell>
+        <div
+            class="chat-shell"
+            class:narrow=move || narrow.get()
+            class:window-inactive=move || away.get()
+            class:page-hidden=move || page_hidden.get()
+            node_ref=shell
+        >
+            <super::announce::TurnAnnouncer msgs=msgs streaming=streaming current_id=current_id/>
             <SplitPane
                 side=Side::Left
                 persist="chat.threads"
@@ -1281,7 +1684,7 @@ pub fn Chat() -> impl IntoView {
                             state=threads_state
                             retry=retry_threads
                             total=Signal::derive(move || {
-                                threads.with(Vec::len) + temp_threads.with(Vec::len)
+                                threads.with(Vec::len) + listed_temps.with(Vec::len)
                             })
                             query=query
                             current=current_id
@@ -1297,7 +1700,7 @@ pub fn Chat() -> impl IntoView {
                                 // chats are active ones.
                                 let active = usize::try_from(active_count.get()).unwrap_or(0);
                                 let archived = usize::try_from(archived_count.get()).unwrap_or(0);
-                                (active + temp_threads.with(Vec::len), archived)
+                                (active + listed_temps.with(Vec::len), archived)
                             })
                             folders=folders
                             on_pick=on_pick
@@ -1313,24 +1716,36 @@ pub fn Chat() -> impl IntoView {
                                 <super::head::EmptyHead env=head_env window=window_empty.clone()/>
                                 <div class="chat-empty">
                                     <crate::chat_machine::EmptySlot/>
-                                    <div class="empty">
-                                        <Icon ico=Ico::Chat class="chat-empty-glyph"/>
-                                        <span class="chat-empty-title">"No conversation open"</span>
-                                        <span class="chat-empty-sub">"Pick a conversation or start a new one."</span>
-                                        <button class="btn primary" on:click=move |_| on_new.run("chat")>
-                                            "New chat"
-                                        </button>
-                                        <Show when=move || narrow.get()>
-                                            <narrow::DrawerButton
-                                                drawer=threads_drawer
-                                                other=settings_drawer
-                                                label="Conversations"
-                                                icon=narrow::ICON_LIST
-                                                badge=badge
-                                                class="chat-empty-list"
+                                    <Show
+                                        when=move || settled.get()
+                                        fallback=move || view! {
+                                            <Loading
+                                                what="the conversation"
+                                                retry=Callback::new(move |()| opener.retry())
+                                                center=true
                                             />
-                                        </Show>
-                                    </div>
+                                        }
+                                    >
+                                        <StatusPage
+                                            icon=Ico::Chat
+                                            title="No conversation open"
+                                            text="Pick a conversation or start a new one."
+                                        >
+                                            <button class="btn suggested" on:click=move |_| on_new.run("chat")>
+                                                "New conversation"
+                                            </button>
+                                            <Show when=move || narrow.get()>
+                                                <narrow::DrawerButton
+                                                    drawer=threads_drawer
+                                                    other=settings_drawer
+                                                    label="Conversations"
+                                                    icon=narrow::ICON_LIST
+                                                    badge=badge
+                                                    class="chat-empty-list"
+                                                />
+                                            </Show>
+                                        </StatusPage>
+                                    </Show>
                                 </div>
                             </div>
                         }
@@ -1387,7 +1802,7 @@ pub fn Chat() -> impl IntoView {
                     <SplitPane
                         side=Side::Right
                         persist="chat.settings"
-                        label="Thread settings"
+                        label="Conversation settings"
                         default_open=false
                         width=(280, 30, 420)
                         auto_collapse_below=480
@@ -1422,18 +1837,29 @@ pub fn Chat() -> impl IntoView {
                         <div class="chat-body">
                             <div class="chat-scroll" id="chat-scroll" node_ref=scroll_pane>
                                 <div class="chat-col" node_ref=scroll_col>
+                                    <Show when=move || msgs.with(Vec::is_empty)>
+                                        <super::empty::EmptyConversation model_sel=model_sel held=paused/>
+                                    </Show>
                                     <For each=move || msgs.get() key=|m| m.key let:m>
                                         <MsgView m=m vision_no=vision_no on_open=open_attachment ops=msg_ops/>
                                     </For>
                                 </div>
                             </div>
+                            <super::jump::JumpButton
+                                away=away_from_end
+                                has_msgs=Signal::derive(move || !msgs.with(Vec::is_empty))
+                                streaming=streaming_here
+                            />
+                            <super::msg_delete::MsgDeleteDialog ask=delete_ask actions=actions/>
                             <StatsRow stats=Signal::derive(move || {
                                 let here = current_id.get();
                                 stats
                                     .get()
                                     .filter(|(t, _)| Some(*t) == here)
                                     .map(|(_, s)| s)
-                            })/>
+                            })
+                            timings=timings
+                            />
                             <Show when=move || is_temporary.get()>
                                 <TempBanner
                                     thread=current_id
@@ -1455,7 +1881,10 @@ pub fn Chat() -> impl IntoView {
                                                 scope,
                                                 toasts,
                                                 Callback::new(move |kept| {
-                                                    opener.follow(since, kept);
+                                                    carry_to.set_value(Some(kept));
+                                                    if !opener.follow(since, kept) {
+                                                        carry_to.set_value(None);
+                                                    }
                                                 }),
                                                 Callback::new(move |()| refresh_threads()),
                                             );
@@ -1492,6 +1921,7 @@ pub fn Chat() -> impl IntoView {
                             <div class="composer-area" style:display=move || if voice_mode.get() { "none" } else { "contents" }>
                             // Notes about the draft sit above the bubble: they
                             // are messages, not something to type into.
+                            <super::held::HeldNote line=paused/>
                             <BlockerNote blockers=attach_blockers/>
                             <HintNote hints=attach_hints/>
                             <chat_voice::VoiceStatusLine pv=page_voice/>
@@ -1534,17 +1964,28 @@ pub fn Chat() -> impl IntoView {
                                         chat_voice::composer_title(Some(page_voice))()
                                             .unwrap_or_else(|| composer::KEYS.to_owned())
                                     }
-                                    prop:value=move || composer.get()
                                     on:input=move |ev| {
+                                        // The box holds what was typed: the
+                                        // signal follows it, and is not
+                                        // written back (`typed`).
+                                        typed.set_value(true);
                                         kb_pick.on_input(&ev);
-                                        // Now rather than a frame later: a new
-                                        // line shows without a scroll jump.
-                                        composer::fit(&event_target(&ev));
                                     }
                                     on:click=move |ev| kb_pick.on_caret(&ev)
-                                    on:keyup=move |ev| kb_pick.on_caret(&ev)
+                                    // A caret moved by a key that types
+                                    // nothing; typing is the input's.
+                                    on:keyup=move |ev| {
+                                        if composer::moves_caret(&ev.key()) {
+                                            kb_pick.on_caret(&ev);
+                                        }
+                                    }
                                     on:keydown=move |ev| {
                                         if kb_pick.on_key(&ev) {
+                                            return;
+                                        }
+                                        // An input method's Enter ends its
+                                        // composition: it sends nothing.
+                                        if ev.is_composing() || ev.key_code() == 229 {
                                             return;
                                         }
                                         if ev.key() == "Enter" && !ev.shift_key() {
@@ -1656,6 +2097,7 @@ pub fn Chat() -> impl IntoView {
             // A sent chip's own click: an image full-size, or a text file's
             // fetched content in a `<pre>`.
             <FolderDialogs env=folders/>
+            <super::leave_dock::LeaveDockDialog ask=leave_dock/>
             <SourceModal target=kbui.source plane=crate::knowledge_source::SourcePlane::Chat/>
             // `fill`: the body holds one `.fill-pane`, the only scroller (a
             // `<pre>` with its own max-height inside a scrolling body was two).
@@ -1674,7 +2116,7 @@ pub fn Chat() -> impl IntoView {
                         }
                             .into_any()
                     } else if viewer_loading.get() {
-                        view! { <div class="dim">"Loading…"</div> }.into_any()
+                        view! { <Loading what="the attachment"/> }.into_any()
                     } else {
                         view! { <pre class="preset attach-text fill-pane">{move || viewer_src.get()}</pre> }.into_any()
                     }

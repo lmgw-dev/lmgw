@@ -347,13 +347,23 @@ impl Core {
         const PARAM: &str = "session.audio.input.transcription.model";
         let gateway =
             |e: &crate::error::GatewayError| ErrorObject::from_gateway(e).with_param(PARAM);
-        let asr = asr::resolve_asr(state, requested)
+        let snap = state.snapshot();
+        // A name of the client's own is the key's to use before it is
+        // resolved (`asr::asked_alias`): outside the scope, one that exists,
+        // one of another task and an unknown one get the one refusal.
+        if let Some(name) = asr::asked_alias(&snap, requested) {
+            policy::check(state, ctx, name, RequestClass::Audio)
+                .await
+                .map_err(|e| gateway(&e))?;
+        }
+        let key = ctx.current_key_name(&snap);
+        let asr = asr::resolve_asr(state, requested, key.as_deref())
             .await
             .map_err(|e| gateway(&e))?;
         if let Some(alias) = asr.alias.as_deref().filter(|_| asr.alias != current.alias) {
             policy::check(state, ctx, alias, RequestClass::Audio)
                 .await
-                .map_err(|e| gateway(&e))?;
+                .map_err(|e| gateway(&policy::unnamed(e, policy::asr_chosen_by(&asr))))?;
         }
         asr::log_resolution(self.session.id.as_deref().unwrap_or("?"), requested, &asr);
         Ok(asr)

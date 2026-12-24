@@ -878,6 +878,9 @@ fn video_only_row_is_published_as_video_generation() {
         .expect("capabilities");
     assert_eq!(caps.task, "video_generation");
     assert_eq!(caps.output_modalities, Some(strings(&["video"])));
+    // No /v1 route serves a clip, and the images routes refuse a pipeline
+    // that draws no still (video-generation design §3).
+    assert!(caps.endpoints.is_empty(), "{:?}", caps.endpoints);
 
     // A row that does both is an image generator that can also do video: the
     // published task is what the routes can serve.
@@ -887,7 +890,23 @@ fn video_only_row_is_published_as_video_generation() {
         .capabilities
         .expect("capabilities");
     assert_eq!(caps.task, "image_generation");
+    assert_eq!(caps.endpoints, ["/v1/images/generations"]);
+    assert_eq!(caps.output_modalities, Some(strings(&["image", "video"])));
+
+    // `modes` is not checked when a row is saved. A row whose modes name
+    // neither word is the image row it always was, not a video row.
+    let mut other = image("old-row");
+    other.modes = vec!["txt2img".into()];
+    let derived = capabilities::for_image(&other, None);
+    let caps = derived.capabilities.expect("capabilities");
+    assert_eq!(caps.task, "image_generation");
+    assert_eq!(caps.endpoints, ["/v1/images/generations"]);
     assert_eq!(caps.output_modalities, Some(strings(&["image"])));
+    assert!(
+        !derived.notes.iter().any(|n| n.contains("Video lab")),
+        "{:?}",
+        derived.notes
+    );
 }
 
 /// The owner's override deep-merges over the derived object exactly as it does

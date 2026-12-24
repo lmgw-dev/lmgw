@@ -60,7 +60,7 @@ async fn an_empty_title_is_a_400_and_changes_nothing() {
         let (s, v) = post(&w, &owner, &title_path(id), json!({ "title": t })).await;
         assert_eq!((s, v["code"].as_str()), (400, Some("bad_request")), "{v}");
     }
-    assert_eq!(title_of(&w, id).await, "New chat");
+    assert_eq!(title_of(&w, id).await, "New conversation");
 }
 
 #[tokio::test]

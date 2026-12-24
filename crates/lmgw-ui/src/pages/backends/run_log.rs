@@ -571,7 +571,7 @@ fn AfterRun(
                     // out): `try_run` is a no-op then.
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(format!("make current: {e}")),
+                Err(e) => toasts.err_for("Making it current", e),
             }
         });
     };
@@ -592,7 +592,7 @@ fn AfterRun(
                     }
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(format!("verify: {e}")),
+                Err(e) => toasts.err_for("Verifying", e),
             }
         });
     };
@@ -601,10 +601,17 @@ fn AfterRun(
         spawn_local(async move {
             match api::set_class_default(class, &tag).await {
                 Ok(v) => {
-                    toasts.ok(format!("{class} default is now {tag} — {}", v.message));
+                    toasts.ok_for(
+                        "Setting the default image",
+                        format!(
+                            "{tag} is the default for {} — {}",
+                            super::class_label(class),
+                            v.message
+                        ),
+                    );
                     reload.try_run(());
                 }
-                Err(e) => toasts.err(format!("{class} default: {e}")),
+                Err(e) => toasts.err_for("Setting the default image", e),
             }
         });
     };
@@ -712,12 +719,13 @@ fn AfterRun(
                                         <button
                                             class="btn"
                                             title=format!(
-                                                "Settings → Runtimes: {class} image = {}. Running {class} models keep their image until they restart.",
+                                                "{} becomes {}. Running models of the class keep their image until they restart.",
+                                                super::class_image_path(class),
                                                 moving_sv.get_value(),
                                             )
                                             on:click=move |_| set_default(class)
                                         >
-                                            {format!("Set as default for {class}")}
+                                            {format!("Set as default for {}", super::class_label(class))}
                                         </button>
                                     }
                                 })

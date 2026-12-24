@@ -376,7 +376,7 @@ pub fn map(opts: &Map<String, Value>) -> Result<Mapped, Invalid> {
                         );
                     }
                     // Audio and video are transcribed by the speech-to-text
-                    // model chosen under Settings › Documents whatever the
+                    // model chosen under Settings › Document conversion whatever the
                     // pipeline (WP7); other files take the native one.
                     "asr" => {
                         m.note(n.with(OptionOutcome::Mapped, "speech-to-text model"));

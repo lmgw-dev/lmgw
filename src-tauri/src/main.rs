@@ -5,10 +5,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_out;
+/// The window's caption from the page's title, isolated for the desktop.
+mod caption;
+/// Closing the main window: to the tray, said once, or minimized without one.
+mod close_hint;
 #[cfg(target_os = "linux")]
 mod context_menu;
 mod desktop_palette;
 mod dev_guard;
+/// The shell's message dialogs, over the window while it is shown.
+mod dialogs;
 /// Every download of the window asks where to save it (Save As).
 mod downloads;
 mod gateway;
@@ -28,6 +34,8 @@ mod reveal;
 /// Links handed to the shell's `open` verb on Windows (Windows design §4.4).
 #[cfg(any(windows, test))]
 mod shell_open;
+/// The tray menu's lines that change while lmgw runs.
+mod tray_text;
 mod updater;
 /// The main window's own frame (the shell's by default on Linux, `LMGW_WINDOW=kwin` for the desktop's).
 mod window_chrome;
@@ -50,7 +58,7 @@ fn bind_addr(state: &SharedState) -> SocketAddr {
         .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8787)))
 }
 
-/// Where a **newly created** window — or the tray's *Open in Browser* — opens:
+/// Where a **newly created** window — or the tray's *Open in browser* — opens:
 /// the login route, carrying a nonce this process just minted (principals
 /// design §3.4), on the address this process is bound to (`addr`, from
 /// [`Gateway::status`]).
@@ -130,7 +138,17 @@ fn show_main_window(app: &tauri::AppHandle) {
         WebviewUrl::External(url.parse().expect("valid local url")),
     )
     .title("lmgw")
+    // The caption follows the page ("gemma4-12b — Models — lmgw"), in the
+    // task switcher and the title bar alike, whoever draws the frame.
+    .on_document_title_changed(|window, title| {
+        if let Err(e) = window.set_title(&caption::caption(&title)) {
+            tracing::debug!("window caption: {e}");
+        }
+    })
     .inner_size(width, height)
+    // Below this the header bar's buttons would leave the window
+    // (with the shell's own frame `window_chrome` sets it on the content).
+    .min_inner_size(window_chrome::MIN_SIZE.0, window_chrome::MIN_SIZE.1)
     .maximized(maximized)
     // The UI links out to the backend containers' own web UIs
     // (target="_blank"). Inside the shell those must go to the system
@@ -388,6 +406,13 @@ impl MachineTray {
 /// The tray's Quit item, said "Quitting…" while the quit runs.
 struct QuitItem(MenuItem<tauri::Wry>);
 
+/// The tray's first line and who it says the tray is (`head`): the updater
+/// says its download there (`updater::download_line`).
+pub(crate) struct StatusLine {
+    pub(crate) item: MenuItem<tauri::Wry>,
+    pub(crate) head: String,
+}
+
 /// What the tray's status line and tooltip say while the quit runs.
 const QUITTING: &str = "quitting: stopping the gateway, then the model containers…";
 
@@ -613,7 +638,7 @@ fn main() {
             // start; a release build keeps its tray and says why.
             let gateway = Gateway::default();
             let bound = tauri::async_runtime::block_on(gateway.start(state.clone(), addr));
-            let tray_label = dev_guard::tray_label(debug_build);
+            let tray_label = dev_guard::tray_head(&state.data_dir, debug_build);
             let head = match &bound {
                 Ok(bound) => format!("{tray_label} · {bound}"),
                 Err(why) if debug_build => {
@@ -640,16 +665,16 @@ fn main() {
             // --- tray menu (§12) ---
             let status_item = MenuItem::with_id(app, "status", head, false, None::<&str>)?;
             let runtime_item =
-                MenuItem::with_id(app, "runtime-status", "models: …", false, None::<&str>)?;
-            let open = MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
-            let browser = MenuItem::with_id(app, "browser", "Open in Browser", true, None::<&str>)?;
+                MenuItem::with_id(app, "runtime-status", "Models: …", false, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open dashboard", true, None::<&str>)?;
+            let browser = MenuItem::with_id(app, "browser", "Open in browser", true, None::<&str>)?;
             // Per-model containers (§3.6/§8): "start" is the group verb, which
             // starts the models flagged `warm_start` — never every configured
             // model, which could ask for more VRAM than the box has.
             let models_start = MenuItem::with_id(
                 app,
                 "models-start",
-                "Start warm-start models",
+                "Start the models that start with lmgw",
                 true,
                 None::<&str>,
             )?;
@@ -662,14 +687,14 @@ fn main() {
             let hold_item = CheckMenuItem::with_id(
                 app,
                 "hold",
-                "Hold GPU · pause local models",
+                "GPU hold · pause local models",
                 true,
                 hold_active,
                 None::<&str>,
             )?;
             // Not in the menu until the verdict leaves `ready`
             // (`machine_tray`, machine-check design §2.4): the tick below
-            // adds it above "Open Dashboard" and takes it out again.
+            // adds it above "Open dashboard" and takes it out again.
             let machine_item = MenuItem::with_id(
                 app,
                 "machine-attention",
@@ -688,7 +713,7 @@ fn main() {
                 app,
                 "check-updates",
                 if updates {
-                    "Check for Updates…"
+                    updater::check_item(false).0
                 } else {
                     "Updates: off in a debug build"
                 },
@@ -696,6 +721,12 @@ fn main() {
                 None::<&str>,
             )?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            app.manage(StatusLine {
+                item: status_item.clone(),
+                head: tray_label.clone(),
+            });
+            // Says "Checking…" while a check it started runs.
+            let check_item = check_updates.clone();
             // Said "Quitting…" while the quit runs (`quit_feedback`).
             app.manage(QuitItem(quit.clone()));
             let menu = Menu::with_items(
@@ -754,7 +785,7 @@ fn main() {
                                 let url = login_url(&state, &addr);
                                 // Not the URL: it carries a login nonce.
                                 if let Err(e) = xdg_open(&url) {
-                                    tracing::warn!("Open in Browser: xdg-open: {e}");
+                                    tracing::warn!("Open in browser: xdg-open: {e}");
                                 }
                             }
                             Err(why) => gateway::not_serving(app, &why),
@@ -845,7 +876,9 @@ fn main() {
                         // Re-reads bind_addr (review m3: the window follows the
                         // new bind, or closes when there is none).
                         "restart" => gateway::restart(app, (*state).clone()),
-                        "check-updates" if updates => updater::check_now(app.clone()),
+                        "check-updates" if updates => {
+                            updater::check_now(app.clone(), check_item.clone())
+                        }
                         "quit" => app.exit(0),
                         _ => {}
                     }
@@ -853,6 +886,7 @@ fn main() {
                 .build(app)?;
 
             // Keep tray status lines fresh.
+            let quit_for_status = quit.clone();
             let state_for_status = state.clone();
             let app_for_status = app.handle().clone();
             let menu_for_status = menu.clone();
@@ -900,29 +934,36 @@ fn main() {
                     if change != machine_tray::Change::None {
                         refresh_tooltip(&app_for_status, snap.settings.hold.active);
                     }
-                    let attention = machine.sentence();
-                    let _ = status_item.set_text(machine_tray::status_line(
-                        &match gateway.status() {
-                            Ok(addr) => format!(
-                                "{tray_label} · {addr} · {} req/min · {} active",
-                                stats.req_last_minute, stats.active_requests
-                            ),
-                            Err(_) => format!("{tray_label} · not serving"),
-                        },
-                        attention.as_deref(),
-                    ));
+                    // An update's download keeps its line.
+                    if let Some(version) = updater::downloading() {
+                        let _ = status_item.set_text(updater::download_line(&tray_label, &version));
+                    } else {
+                        let attention = machine.sentence();
+                        let _ = status_item.set_text(machine_tray::status_line(
+                            &match gateway.status() {
+                                Ok(addr) => format!(
+                                    "{tray_label} · {addr} · {} req/min · {} active",
+                                    stats.req_last_minute, stats.active_requests
+                                ),
+                                Err(_) => format!("{tray_label} · not serving"),
+                            },
+                            attention.as_deref(),
+                        ));
+                    }
                     // One line for N containers (§3.2): the count, and how many
                     // of them are serving something right now.
                     let busy = runtime.iter().filter(|v| v.in_flight > 0).count();
-                    let hold_suffix = if snap.settings.hold.active {
-                        " · on hold"
-                    } else {
-                        ""
-                    };
-                    let _ = runtime_item.set_text(format!(
-                        "models: {} running, {busy} busy{hold_suffix}",
-                        runtime.len()
+                    let _ = runtime_item.set_text(tray_text::models_line(
+                        runtime.len(),
+                        busy,
+                        snap.settings.hold.active,
                     ));
+                    // Quit stops the models that run: it says how many. Up to
+                    // one tick old, as the line above; a quit begun since the
+                    // check at the top keeps its "Quitting…".
+                    if !gateway.quitting() {
+                        let _ = quit_for_status.set_text(tray_text::quit_label(runtime.len()));
+                    }
                     // Sync the checkbox/icon/tooltip only on change (§6): a
                     // toggle from the dashboard or MCP reaches the tray
                     // within one tick without re-setting the icon every 5 s.
@@ -950,10 +991,16 @@ fn main() {
         .on_window_event(|window, event| {
             // Its size is written before a close hides it.
             window_size::on_event(window, event);
-            // Closing the window hides to tray; the gateway keeps running.
+            // Closing the window hides it to the tray (or minimizes it with
+            // no tray to come back from, `close_hint`); the gateway keeps
+            // running.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.label() == "main" {
+                    close_hint::on_close(window);
+                } else {
+                    let _ = window.hide();
+                }
             }
         })
         .build(context)

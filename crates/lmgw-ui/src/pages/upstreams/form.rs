@@ -11,7 +11,23 @@ use leptos::prelude::*;
 use lmgw_api_types::UpstreamView;
 use serde_json::{json, Value};
 
-use super::{kind_after_protocol, OPENAI_COMPATIBLE};
+use super::{kind_after_protocol, OPENAI, OPENAI_COMPATIBLE};
+use crate::pages::collection::web_address_ok;
+
+/// What a Base URL that does not read says, under the field.
+pub(super) const NOT_A_URL: &str =
+    "Not a URL: it needs http:// or https://, like https://api.openai.com/v1";
+
+/// The address a named provider answers at, which picking its protocol puts
+/// into an empty Base URL (the forms `config/routes.rs` documents).
+pub(super) fn provider_url(protocol: &str) -> Option<&'static str> {
+    match protocol {
+        OPENAI => Some("https://api.openai.com/v1"),
+        "anthropic" => Some("https://api.anthropic.com"),
+        "gemini" => Some("https://generativelanguage.googleapis.com"),
+        _ => None,
+    }
+}
 
 /// Every value the form edits, as text (switches as "true"/"false"), in
 /// one order: what the baseline and the dirty count compare.
@@ -56,6 +72,15 @@ pub(super) struct UpForm {
     pub timeout_error: Memo<Option<String>>,
     /// Why the headers do not read, if they do not.
     pub headers_error: Memo<Option<String>>,
+    /// The name another upstream has already, said under Name.
+    pub name_error: Memo<Option<String>>,
+    /// Why the Base URL does not read, once it was left or a save tried.
+    pub url_error: Memo<Option<String>>,
+    /// The Base URL was left (or a save tried): its error shows from then on.
+    url_left: RwSignal<bool>,
+    /// The Base URL the last protocol pick put in, which the next pick may
+    /// replace; a typed one it never does.
+    filled: StoredValue<Option<String>>,
 }
 
 /// The headers as the row edits them, one `Name: Value` per line.
@@ -136,7 +161,8 @@ pub(super) fn blank() -> UpstreamView {
 }
 
 impl UpForm {
-    pub fn new(from: &UpstreamView) -> Self {
+    /// `taken`: the names the other upstreams have.
+    pub fn new(from: &UpstreamView, taken: Signal<Vec<String>>) -> Self {
         let v = values_of(from);
         let name = RwSignal::new(v[0].clone());
         let protocol = RwSignal::new(v[1].clone());
@@ -180,6 +206,17 @@ impl UpForm {
         });
         let timeout_error = Memo::new(move |_| parse_timeout(&timeout.get()).err());
         let headers_error = Memo::new(move |_| parse_headers(&headers.get()).err());
+        let name_error = Memo::new(move |_| {
+            let n = name.get();
+            let n = n.trim();
+            (!n.is_empty() && taken.with(|t| t.iter().any(|x| x.trim() == n)))
+                .then(|| format!("An upstream named '{n}' exists already"))
+        });
+        let url_left = RwSignal::new(false);
+        let url_error = Memo::new(move |_| {
+            let bad = base_url.with(|u| !u.trim().is_empty() && !web_address_ok(u));
+            (bad && url_left.get()).then(|| NOT_A_URL.to_string())
+        });
         let form = Self {
             name,
             protocol,
@@ -198,6 +235,10 @@ impl UpForm {
             dirty,
             timeout_error,
             headers_error,
+            name_error,
+            url_error,
+            url_left,
+            filled: StoredValue::new(None),
         };
         form.follow_protocol();
         form
@@ -206,9 +247,12 @@ impl UpForm {
     /// The kind follows the protocol into and out of llama.cpp and the
     /// OpenAI platform (llama egress design §5, openai egress design §1.5):
     /// the form always posts `kind`, so without the reset a switch would post
-    /// a pair the server refuses, such as openai + audio_cpp.
+    /// a pair the server refuses, such as openai + audio_cpp. A named
+    /// provider's address goes into an empty Base URL, or in place of the
+    /// one the last pick put there; a typed one stays.
     fn follow_protocol(self) {
         let (protocol, kind, followed) = (self.protocol, self.kind, self.followed);
+        let (base_url, filled) = (self.base_url, self.filled);
         Effect::new(move |_| {
             let p = protocol.get();
             let Some(prev) = followed.try_get_value() else {
@@ -220,8 +264,42 @@ impl UpForm {
                 if k != kind.get_untracked() {
                     kind.set(k);
                 }
+                let now = base_url.get_untracked();
+                let ours = filled.get_value().is_some_and(|f| f == now.trim());
+                if now.trim().is_empty() || ours {
+                    let next = provider_url(&p).unwrap_or_default();
+                    filled.set_value(provider_url(&p).map(str::to_string));
+                    if next != now {
+                        base_url.set(next.to_string());
+                    }
+                }
             }
         });
+    }
+
+    /// A provider tile's pick: its protocol, with the kind following it, and
+    /// its address (`None`: the owner types one) into a Base URL that is
+    /// empty or holds the last pick's; a typed one stays.
+    pub fn pick_provider(self, protocol: &str, url: Option<&str>) {
+        let prev = self.followed.get_value();
+        if prev != protocol {
+            // Followed here, so the protocol's own fill leaves the URL be.
+            self.followed.set_value(protocol.to_string());
+            let k = kind_after_protocol(&prev, protocol, &self.kind.get_untracked());
+            if k != self.kind.get_untracked() {
+                self.kind.set(k);
+            }
+            self.protocol.set(protocol.to_string());
+        }
+        let now = self.base_url.get_untracked();
+        let ours = self.filled.get_value().is_some_and(|f| f == now.trim());
+        if now.trim().is_empty() || ours {
+            self.filled.set_value(url.map(str::to_string));
+            let next = url.unwrap_or_default();
+            if next != now {
+                self.base_url.set(next.to_string());
+            }
+        }
     }
 
     /// Whether `key` has an unsaved change.
@@ -237,14 +315,61 @@ impl UpForm {
 
     /// The values that do not read: they block Save.
     pub fn invalid(self) -> Signal<usize> {
-        let (t, h) = (self.timeout_error, self.headers_error);
+        let errors = [
+            self.timeout_error,
+            self.headers_error,
+            self.name_error,
+            self.url_error,
+        ];
+        Signal::derive(move || errors.iter().filter(|e| e.with(Option::is_some)).count())
+    }
+
+    /// The Base URL was left: from now on a URL that does not read says so.
+    /// A create that moves to the new row unmounts the focused field, and
+    /// its focusout comes after the form's owner is gone: `try_`.
+    pub fn url_left(self) {
+        if self.url_left.try_get_untracked() == Some(false) {
+            let _ = self.url_left.try_set(true);
+        }
+    }
+
+    /// Whether the Base URL as typed is no web address: a save tried with it
+    /// shows the error and stops.
+    pub fn url_refused(self) -> bool {
+        let bad = self
+            .base_url
+            .with_untracked(|u| !u.trim().is_empty() && !web_address_ok(u));
+        if bad {
+            self.url_left();
+        }
+        bad
+    }
+
+    /// Why Save waits, from the required fields that are empty: "Name and
+    /// base URL are needed"; empty when neither is, and while a field holds
+    /// what does not read (the pill counts the fields to fix then).
+    pub fn missing(self) -> Signal<String> {
+        let (name, url, invalid) = (self.name, self.base_url, self.invalid());
         Signal::derive(move || {
-            usize::from(t.with(Option::is_some)) + usize::from(h.with(Option::is_some))
+            if invalid.get() > 0 {
+                return String::new();
+            }
+            let n = name.with(|v| v.trim().is_empty());
+            let u = url.with(|v| v.trim().is_empty());
+            match (n, u) {
+                (true, true) => "Name and base URL are needed",
+                (true, false) => "Name is needed",
+                (false, true) => "Base URL is needed",
+                (false, false) => "",
+            }
+            .to_string()
         })
     }
 
     fn write(self, values: &[String]) {
         let flag = |s: &str| s == "true";
+        // A whole row's Base URL is its own, not a pick's.
+        self.filled.set_value(None);
         self.name.set(values[0].clone());
         // A whole row's protocol and kind are a pair already.
         self.followed.set_value(values[1].clone());
@@ -259,6 +384,24 @@ impl UpForm {
         self.supports_responses.set(flag(&values[9]));
         self.catalog_all_modalities.set(flag(&values[10]));
         self.enabled.set(flag(&values[11]));
+    }
+
+    /// The values as they stand, tracked, in [`KEYS`]'s order as typed.
+    pub fn values(self) -> Vec<String> {
+        vec![
+            self.name.get(),
+            self.protocol.get(),
+            self.kind.get(),
+            self.base_url.get(),
+            self.api_key.get(),
+            self.headers.get(),
+            self.timeout.get(),
+            self.expose_all.get().to_string(),
+            self.expose_prefix.get(),
+            self.supports_responses.get().to_string(),
+            self.catalog_all_modalities.get().to_string(),
+            self.enabled.get().to_string(),
+        ]
     }
 
     fn read_untracked(self) -> Vec<String> {
@@ -378,6 +521,18 @@ mod tests {
         // Text typed after the body was built differs from the baseline.
         assert_ne!(b[0], "ab");
         assert_eq!(b.len(), sent.len());
+    }
+
+    #[test]
+    fn a_named_provider_has_its_address_and_the_others_none() {
+        assert_eq!(provider_url("openai"), Some("https://api.openai.com/v1"));
+        assert_eq!(provider_url("anthropic"), Some("https://api.anthropic.com"));
+        assert_eq!(
+            provider_url("gemini"),
+            Some("https://generativelanguage.googleapis.com")
+        );
+        assert_eq!(provider_url("openai_compatible"), None);
+        assert_eq!(provider_url("llama_cpp"), None);
     }
 
     #[test]

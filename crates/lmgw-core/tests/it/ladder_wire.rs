@@ -116,7 +116,7 @@ async fn a_rung_that_cannot_be_planned_is_still_a_400_with_its_sentence() {
     for (query, said) in [
         (
             "gguf_path=plain.gguf&ctx_size=0",
-            "ctx_size must be a positive token count",
+            "The context size must be a positive token count",
         ),
         ("gguf_path=missing.gguf&ctx_size=4096", "missing.gguf"),
         (

@@ -1,0 +1,57 @@
+# Web search for lmgw's MCP clients: a SearXNG beside lmgw, for the Docker layout of
+# ../docker-compose.yml (docs/server.md section 14, "Web search"). Optional: copy this file and
+# the searxng/ directory beside docker-compose.yml, and Compose reads both files by itself.
+#
+# SearXNG asks the public search engines and has no MCP of its own. The MCP side is an MCP
+# server row in lmgw (the docs say how to make it): the mcp-searxng bridge, which lmgw runs in
+# its nested Podman and which reaches this service as http://searxng:8080.
+#
+# Beside this file:
+#   searxng/settings.yml        what differs from SearXNG's defaults (JSON answers on, limiter off)
+#   secrets/searxng.env         SearXNG's secret key, made once:
+#                                 (umask 077; echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > secrets/searxng.env)
+#
+# Starting it leaves the lmgw container as it is (its models keep running):
+#   docker compose up -d --no-deps searxng
+services:
+  searxng:
+    # SearXNG has no releases: every commit of its main branch is a tag. Pinned, so that a
+    # restart does not change what runs; move the tag to update.
+    image: docker.io/searxng/searxng:2026.12.1-21ec6283b
+    container_name: lmgw-searxng
+    restart: unless-stopped
+    # No ports: the service is reached over this project's network only, by lmgw and the
+    # containers lmgw starts. Every query it gets goes to the public search engines.
+    env_file:
+      - ./secrets/searxng.env
+    # The image starts as root, to chown what is mounted and to read extra CA certificates into
+    # its trust store, and stays root. Neither is needed here: the settings file is mounted
+    # read-only and the cache volume starts as the image's directory, which is this user's.
+    # Without the line and with cap_drop, root cannot write the cache ("Permission denied").
+    user: searxng:searxng
+    cap_drop:
+      - ALL
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - lmgw-searxng-cache:/var/cache/searxng
+      # Where a proxy re-signs TLS (TLS inspection), SearXNG refuses the engines' certificates
+      # ("self signed certificate in certificate chain" in its log) until its bundle holds the
+      # proxy's CA. Mount one that holds the public CAs and that one over the image's: the
+      # host's own bundle where the host trusts the proxy (the line below), or a file made for it.
+      # - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  lmgw-searxng-cache:
+    name: lmgw-searxng-cache

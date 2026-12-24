@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use serde_json::Value;
 
 use crate::widgets::schema_form::task_scope;
-use crate::widgets::{ConfirmButton, ModelPicker, Select};
+use crate::widgets::{field_ctx, ConfirmButton, ModelPicker, Select};
 
 use super::doc::Operation;
 use super::draft::{
@@ -236,6 +236,7 @@ pub fn ApiTry(
     let request_body = components.with_value(|c| body_schema(&op, c));
     let model_slot = components.with_value(|c| ModelSlot::for_op(&op, c));
     let model_picker = model_slot.map(|slot| model_field(slot, draft, op.model_task.as_deref()));
+    let extra_id = field_ctx::unique_id("api-extra");
 
     view! {
         <section class="api-try">
@@ -262,9 +263,10 @@ pub fn ApiTry(
                     }
                 })}
             <div class="field">
-                <label>"Extra headers" <span class="field-unit">"Name: value, one per line"</span></label>
+                <label for=extra_id.clone()>"Extra headers" <span class="field-unit">"Name: value, one per line"</span></label>
                 <textarea
                     class="input mono ta"
+                    id=extra_id
                     rows=3
                     prop:value=move || draft.extra_headers.get()
                     on:input=move |ev| draft.extra_headers.set(event_target_value(&ev))
@@ -326,7 +328,13 @@ fn model_field(slot: ModelSlot, draft: Draft, task: Option<&str>) -> AnyView {
                     <span class="field-unit">"fix the JSON body to pick a model"</span>
                 </Show>
             </label>
-            <ModelPicker value=model_value tasks=task_scope(task) allow_custom=true disabled=json_unusable/>
+            <ModelPicker
+                value=model_value
+                label="Model"
+                tasks=task_scope(task)
+                allow_custom=true
+                disabled=json_unusable
+            />
         </div>
     }
     .into_any()
@@ -342,9 +350,10 @@ fn json_body_view(op: &Operation, draft: Draft, components: StoredValue<Value>) 
             .body_text
             .with(|t| t.trim().is_empty() || serde_json::from_str::<Value>(t).is_ok())
     });
+    let body_id = field_ctx::unique_id("api-body");
     view! {
         <div class="field">
-            <label>
+            <label for=body_id.clone()>
                 "Body"
                 <span class="field-unit">"application/json"</span>
                 <button
@@ -360,6 +369,7 @@ fn json_body_view(op: &Operation, draft: Draft, components: StoredValue<Value>) 
             </label>
             <textarea
                 class="input mono ta"
+                id=body_id
                 rows=move || draft.body_text.with(|t| t.lines().count().max(4) as i32)
                 prop:value=move || draft.body_text.get()
                 on:input=move |ev| draft.body_text.set(event_target_value(&ev))
@@ -410,8 +420,9 @@ fn param_input(p: Value, values: RwSignal<HashMap<String, String>>) -> AnyView {
         }
         None => None,
     };
+    let id = field_ctx::unique_id("api-param");
     let label = view! {
-        <label title=description>{name.clone()} {required.then_some(" *")}</label>
+        <label for=id.clone() title=description>{name.clone()} {required.then_some(" *")}</label>
     };
     let control = match choices {
         Some(choices) => {
@@ -431,8 +442,16 @@ fn param_input(p: Value, values: RwSignal<HashMap<String, String>>) -> AnyView {
             let options = std::iter::once((String::new(), "unset".to_string()))
                 .chain(choices.into_iter().map(|c| (c.clone(), c)))
                 .collect::<Vec<_>>();
-            view! { <Select value=local options=Signal::derive(move || options.clone()) placeholder="unset"/> }
-                .into_any()
+            let named = name.clone();
+            view! {
+                <Select
+                    value=local
+                    options=Signal::derive(move || options.clone())
+                    placeholder="unset"
+                    label=named
+                />
+            }
+            .into_any()
         }
         None => {
             let key = name.clone();
@@ -440,6 +459,7 @@ fn param_input(p: Value, values: RwSignal<HashMap<String, String>>) -> AnyView {
             view! {
                 <input
                     class="input mono"
+                    id=id
                     prop:value=move || values.with(|m| m.get(&key).cloned().unwrap_or_default())
                     on:input=move |ev| {
                         values.update(|m| {
@@ -499,12 +519,14 @@ fn multipart_fields_view(schema: &Value, components: &Value, draft: Draft) -> An
             let name = f.name.clone();
             if f.is_file {
                 let field = name.clone();
+                let id = field_ctx::unique_id("api-part");
                 view! {
                     <div class="field">
-                        <label>{name.clone()}</label>
+                        <label for=id.clone()>{name.clone()}</label>
                         <input
                             type="file"
                             class="input"
+                            id=id
                             multiple=f.multiple
                             on:change=move |ev| set_files(draft, &field, picked_files(&ev))
                         />
@@ -515,11 +537,13 @@ fn multipart_fields_view(schema: &Value, components: &Value, draft: Draft) -> An
             } else {
                 let field = name.clone();
                 let field2 = name.clone();
+                let id = field_ctx::unique_id("api-part");
                 view! {
                     <div class="field">
-                        <label>{name.clone()}</label>
+                        <label for=id.clone()>{name.clone()}</label>
                         <input
                             class="input"
+                            id=id
                             prop:value=move || {
                                 draft.multipart_fields.with(|m| m.get(&field).cloned().unwrap_or_default())
                             }
@@ -541,13 +565,18 @@ fn multipart_fields_view(schema: &Value, components: &Value, draft: Draft) -> An
 /// A raw (`Req::Raw`) body: one file input, plus the content-type field it
 /// defaults to the file's own `type` (§6.6).
 fn raw_body_view(draft: Draft) -> AnyView {
+    let (file_id, type_id) = (
+        field_ctx::unique_id("api-file"),
+        field_ctx::unique_id("api-ctype"),
+    );
     view! {
         <div class="field-grid">
             <div class="field">
-                <label>"File"</label>
+                <label for=file_id.clone()>"File"</label>
                 <input
                     type="file"
                     class="input"
+                    id=file_id
                     on:change=move |ev| {
                         let files = picked_files(&ev);
                         if let Some(f) = files.first() {
@@ -561,9 +590,10 @@ fn raw_body_view(draft: Draft) -> AnyView {
                 {picked_names(draft, "file".to_string())}
             </div>
             <div class="field">
-                <label>"Content-Type"</label>
+                <label for=type_id.clone()>"Content-Type"</label>
                 <input
                     class="input mono"
+                    id=type_id
                     prop:value=move || draft.raw_content_type.get()
                     on:input=move |ev| draft.raw_content_type.set(event_target_value(&ev))
                 />

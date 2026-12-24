@@ -7,6 +7,12 @@ use leptos::prelude::*;
 use lmgw_api_types::McpServerView;
 use serde_json::{json, Value};
 
+use crate::pages::collection::web_address_ok;
+
+/// What a URL that does not read says, under the field.
+pub(super) const NOT_A_URL: &str =
+    "Not a URL: it needs http:// or https://, like https://mcp.example/mcp";
+
 /// The values, in the order [`McpForm::values`] and the baseline hold them.
 const KEYS: [&str; 17] = [
     "name",
@@ -41,6 +47,10 @@ pub(super) struct McpForm {
     pub dirty: Memo<Vec<&'static str>>,
     pub timeout_error: Memo<Option<String>>,
     pub idle_error: Memo<Option<String>>,
+    /// Why the URL of an HTTP or SSE server does not read, once it was left
+    /// or a save tried.
+    pub url_error: Memo<Option<String>>,
+    url_left: RwSignal<bool>,
 }
 
 fn values_of(s: &McpServerView) -> Vec<String> {
@@ -56,7 +66,7 @@ fn values_of(s: &McpServerView) -> Vec<String> {
         s.url.clone().unwrap_or_default(),
         s.headers.clone(),
         s.tool_prefix.clone(),
-        s.timeout_ms.to_string(),
+        secs_text(s.timeout_ms),
         s.idle_seconds.to_string(),
         s.sampling_alias.clone().unwrap_or_default(),
         s.autostart.to_string(),
@@ -69,16 +79,34 @@ fn digits(text: &str) -> String {
     text.trim().replace([' ', '\u{2009}', ',', '_'], "")
 }
 
+/// A call's timeout (stored in milliseconds) as the form shows it: in
+/// seconds, as the idle stop beside it is ("60", "1.5").
+fn secs_text(ms: u64) -> String {
+    if ms.is_multiple_of(1000) {
+        (ms / 1000).to_string()
+    } else {
+        format!("{}", ms as f64 / 1000.0)
+    }
+}
+
+/// The timeout typed in seconds, in milliseconds.
 pub(super) fn parse_timeout(text: &str) -> Result<u64, String> {
-    digits(text)
-        .parse()
-        .map_err(|_| "a whole number of milliseconds".to_string())
+    match digits(text).parse::<f64>() {
+        Ok(s) if s.is_finite() && s >= 0.0 => Ok((s * 1000.0).round() as u64),
+        _ => Err("a number of seconds".to_string()),
+    }
 }
 
 pub(super) fn parse_idle(text: &str) -> Result<i64, String> {
     digits(text)
         .parse()
         .map_err(|_| "a whole number of seconds (0 = never)".to_string())
+}
+
+/// A URL typed for an HTTP or SSE server that is no web address (an empty
+/// one is "Needed", said by its row).
+fn url_refusable(transport: &str, url: &str) -> bool {
+    matches!(transport, "http" | "sse") && !url.trim().is_empty() && !web_address_ok(url)
 }
 
 /// What a new server starts as (the modal editor's defaults).
@@ -113,6 +141,8 @@ impl McpForm {
         });
         let timeout = texts[11];
         let idle = texts[12];
+        let (transport, url) = (texts[1], texts[8]);
+        let url_left = RwSignal::new(false);
         Self {
             texts,
             autostart,
@@ -122,7 +152,34 @@ impl McpForm {
             dirty,
             timeout_error: Memo::new(move |_| parse_timeout(&timeout.get()).err()),
             idle_error: Memo::new(move |_| parse_idle(&idle.get()).err()),
+            url_error: Memo::new(move |_| {
+                (url_left.get() && url_refusable(&transport.get(), &url.get()))
+                    .then(|| NOT_A_URL.to_string())
+            }),
+            url_left,
         }
+    }
+
+    /// The URL was left: from now on a URL that does not read says so.
+    /// A create that moves to the new row unmounts the focused field, and
+    /// its focusout comes after the form's owner is gone: `try_`.
+    pub fn url_left(self) {
+        if self.url_left.try_get_untracked() == Some(false) {
+            let _ = self.url_left.try_set(true);
+        }
+    }
+
+    /// Whether the URL as typed is no web address on a server reached by
+    /// one: a save tried with it shows the error and stops.
+    pub fn url_refused(self) -> bool {
+        let bad = url_refusable(
+            &self.text("transport").get_untracked(),
+            &self.text("url").get_untracked(),
+        );
+        if bad {
+            self.url_left();
+        }
+        bad
     }
 
     /// The text field `key` holds.
@@ -145,10 +202,8 @@ impl McpForm {
     }
 
     pub fn invalid(self) -> Signal<usize> {
-        let (t, i) = (self.timeout_error, self.idle_error);
-        Signal::derive(move || {
-            usize::from(t.with(Option::is_some)) + usize::from(i.with(Option::is_some))
-        })
+        let errors = [self.timeout_error, self.idle_error, self.url_error];
+        Signal::derive(move || errors.iter().filter(|e| e.with(Option::is_some)).count())
     }
 
     fn values(self) -> Vec<String> {
@@ -242,11 +297,26 @@ mod tests {
 
     #[test]
     fn numbers_read_grouped_and_refuse_words() {
-        assert_eq!(parse_timeout("60 000"), Ok(60_000));
+        assert_eq!(parse_timeout("60"), Ok(60_000));
+        assert_eq!(parse_timeout("1.5"), Ok(1_500));
+        assert_eq!(parse_timeout("1 200"), Ok(1_200_000));
         assert!(parse_timeout("a minute").is_err());
+        assert!(parse_timeout("-1").is_err());
+        assert_eq!(secs_text(60_000), "60");
+        assert_eq!(secs_text(1_500), "1.5");
         assert_eq!(parse_idle("0"), Ok(0));
         assert_eq!(parse_idle("-1"), Ok(-1));
         assert!(parse_idle("").is_err());
+    }
+
+    #[test]
+    fn only_a_url_an_http_or_sse_server_dials_is_checked() {
+        assert!(url_refusable("http", "mcp.example/mcp"));
+        assert!(url_refusable("sse", "ftp://x"));
+        assert!(!url_refusable("http", "https://mcp.example/mcp"));
+        assert!(!url_refusable("http", "  "));
+        assert!(!url_refusable("stdio", "not a url"));
+        assert!(!url_refusable("device", "not a url"));
     }
 
     #[test]

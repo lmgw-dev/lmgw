@@ -21,7 +21,9 @@ use serde_json::json;
 // The pairing form says a scope in words too.
 use super::key_line::reach;
 use super::*;
-use crate::widgets::{use_toasts, InfoRow, Modal, ModalFooter, PrefGroup, StackRow};
+use crate::widgets::{
+    err_line, use_toasts, Busy, ConfirmDelete, InfoRow, Modal, ModalFooter, PrefGroup, StackRow,
+};
 
 /// The pure decisions: where, the URL list, what to turn on, the pairing's
 /// words, the certificate's notice.
@@ -36,7 +38,7 @@ mod qr;
 mod qr_card;
 /// The link strip above the rows.
 mod strip;
-/// New token…, the re-pair with its two choices.
+/// New key…, the re-pair with its two choices.
 mod token_dialog;
 /// The transfers lmgw relays between devices (device transfers design
 /// §11.1).
@@ -64,15 +66,15 @@ fn admin_level_warning(level: &str) -> &'static str {
              this machine as the lmgw user — MCP servers with a command, containers, agents and \
              builds — through the admin tools, as well as read it. The self-admin level set in \
              Settings (Network & access → Self-admin tools) still caps it. It sees and uses the \
-             Chat threads and folders that carry the self-admin toolset, in text and in voice, \
-             attaches it itself and changes those threads and folders. Admin Chat stays hidden \
+             Chat conversations and folders that carry the self-admin toolset, in text and in voice, \
+             attaches it itself and changes those conversations and folders. Admin Chat stays hidden \
              from every device."
         }
         _ => {
             "This device can then read lmgw's configuration and state through the admin tools; \
-             it changes nothing. It sees and uses the Chat threads and folders that carry the \
+             it changes nothing. It sees and uses the Chat conversations and folders that carry the \
              self-admin toolset, in text and in voice, but does not attach the toolset or \
-             change those threads' settings and messages or those folders' defaults. Admin Chat \
+             change those conversations' settings and messages or those folders' defaults. Admin Chat \
              stays hidden from every device."
         }
     }
@@ -133,7 +135,7 @@ pub(super) struct DeviceActs {
     pub ask: Callback<(Ending, KeyRow)>,
     /// Let a disabled device in again, at once.
     pub enable: Callback<KeyRow>,
-    /// New token…, with its choices.
+    /// New key…, with its choices.
     pub new_token: Callback<KeyRow>,
     /// Set the admin-tools level: read only and full after a confirmation,
     /// off at once.
@@ -142,23 +144,24 @@ pub(super) struct DeviceActs {
     /// the level's dropdown goes back to what the device has. A level that
     /// was applied stays shown until the re-read brings it.
     pub admin_asked: RwSignal<u32>,
-    /// A Delete landed for this id.
-    pub deleted: RwSignal<Option<i64>>,
 }
 
 /// The device actions and their dialogs (the pairing form, the QR card,
-/// New token…, the admin-tools question, Disable and Delete), for the page
+/// New key…, the admin-tools question, Disable and Delete), for the page
 /// to place once.
 pub(super) fn device_acts(
     keys: Src<KeysResponse>,
     refresh: RwSignal<u32>,
+    // The keys list, which a Delete asks where the selection goes.
+    list_nav: StoredValue<Option<crate::widgets::list_pane::ListNav<i64>>>,
+    nav: crate::widgets::list_pane::Nav,
 ) -> (DeviceActs, impl IntoView) {
     let toasts = use_toasts();
     let pair_open = RwSignal::new(false);
     // The QR card: the link just minted, shown here and nowhere else.
     let session = RwSignal::new(None::<QrSession>);
     let card_open = RwSignal::new(false);
-    // New token…, with its choices.
+    // New key…, with its choices.
     let retoken = RwSignal::new(None::<KeyRow>);
     let retoken_open = RwSignal::new(false);
     // The clock the words about expiry read, moved on every 20 s.
@@ -171,12 +174,18 @@ pub(super) fn device_acts(
         on_cleanup(move || h.clear());
     }
     let asking = RwSignal::new(None::<(Ending, KeyRow)>);
-    let ask_open = RwSignal::new(false);
+    // One question each: Disable, and Delete (the shared delete question).
+    let disable_open = RwSignal::new(false);
+    let delete_open = RwSignal::new(false);
+    // Why the asked Disable or Delete did not go through, each in its own
+    // question: a dialog's `error` set while it is closed becomes a toast,
+    // so one signal for both would hand every failure to the closed one.
+    let disable_error = RwSignal::new(None::<String>);
+    let delete_error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let granting = RwSignal::new(None::<(KeyRow, &'static str)>);
     let grant_open = RwSignal::new(false);
     let admin_asked = RwSignal::new(0u32);
-    let deleted = RwSignal::new(None::<i64>);
     // A grant question closed without its yes (Cancel, Escape) puts the
     // dropdown back. Its yes takes the question (`granting`) before it
     // closes, so the dropdown keeps the level it applied until the re-read
@@ -195,16 +204,22 @@ pub(super) fn device_acts(
             let body = json!({ "id": r.id, "enabled": true });
             match crate::api::post::<KeySaved, _>("/api/op/key_set", &body).await {
                 Ok(_) => {
-                    toasts.ok(format!("device '{}' enabled", bare(&r.name)));
+                    toasts.ok_for(
+                        "Enabling the device",
+                        format!("Device '{}' enabled", bare(&r.name)),
+                    );
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Enabling the device", e),
             }
         });
     };
     let ask = Callback::new(move |(what, r): (Ending, KeyRow)| {
         asking.set(Some((what, r)));
-        ask_open.set(true);
+        match what {
+            Ending::Disable => disable_open.set(true),
+            Ending::Delete => delete_open.set(true),
+        }
     });
     let enable = Callback::new(move |r: KeyRow| enable(r));
     let new_token = Callback::new(move |r: KeyRow| {
@@ -222,26 +237,29 @@ pub(super) fn device_acts(
                     // The question closes on its yes, done.
                     granting.set(None);
                     grant_open.set(false);
-                    toasts.ok(if admin_on(level) {
-                        format!(
-                            "device '{}' uses lmgw's admin tools: {}",
-                            bare(&r.name),
-                            admin_level_words(level)
-                        )
-                    } else {
-                        format!(
-                            "device '{}' no longer uses lmgw's admin tools; its threads with the \
-                             toolset left it",
+                    toasts.ok_for(
+                        "Setting its admin tools",
+                        if admin_on(level) {
+                            format!(
+                                "Device '{}' uses lmgw's admin tools: {}",
+                                bare(&r.name),
+                                admin_level_words(level)
+                            )
+                        } else {
+                            format!(
+                            "Device '{}' no longer uses lmgw's admin tools; its conversations with \
+                             the toolset left it",
                             bare(&r.name)
                         )
-                    });
+                        },
+                    );
                     refresh.update(|v| *v = v.wrapping_add(1));
                 }
                 Err(e) => {
                     granting.set(None);
                     grant_open.set(false);
                     admin_asked.update(|n| *n = n.wrapping_add(1));
-                    toasts.err(e.to_string());
+                    toasts.err_for("Setting its admin tools", e);
                 }
             }
         });
@@ -259,11 +277,17 @@ pub(super) fn device_acts(
             set_admin_tools(r, level);
         }
     };
-    let confirm = move |_| {
+    let confirm = move || {
         let Some((what, r)) = asking.get_untracked() else {
             return;
         };
+        if busy.get_untracked() {
+            return;
+        }
         busy.set(true);
+        // A deleted device's page goes with it: its neighbour in the list
+        // is selected.
+        let plan = (what == Ending::Delete).then(|| super::keys::delete_plan(list_nav, nav, r.id));
         spawn_local(async move {
             let res = match what {
                 Ending::Disable => {
@@ -279,19 +303,35 @@ pub(super) fn device_acts(
                 }
             };
             busy.try_set(false);
-            ask_open.try_set(false);
+            let doing = match what {
+                Ending::Disable => "Disabling the device",
+                Ending::Delete => "Deleting the device",
+            };
+            if res.is_ok() {
+                disable_open.try_set(false);
+                delete_open.try_set(false);
+            }
+            if let Some(plan) = plan {
+                plan(res.is_ok());
+            }
             match res {
                 Ok(()) => {
-                    toasts.ok(match what {
-                        Ending::Disable => format!("device '{}' disabled", bare(&r.name)),
-                        Ending::Delete => format!("device '{}' deleted", bare(&r.name)),
-                    });
-                    if what == Ending::Delete {
-                        deleted.try_set(Some(r.id));
-                    }
+                    toasts.ok_for(
+                        doing,
+                        match what {
+                            Ending::Disable => format!("Device '{}' disabled", bare(&r.name)),
+                            Ending::Delete => format!("Device '{}' deleted", bare(&r.name)),
+                        },
+                    );
                     refresh.try_update(|v| *v = v.wrapping_add(1));
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => {
+                    let error = match what {
+                        Ending::Disable => disable_error,
+                        Ending::Delete => delete_error,
+                    };
+                    error.try_set(Some(err_line(doing, e)));
+                }
             }
         });
     };
@@ -303,7 +343,6 @@ pub(super) fn device_acts(
         new_token,
         admin_tools,
         admin_asked,
-        deleted,
     };
     let dialogs = view! {
         <PairDevice
@@ -338,7 +377,7 @@ pub(super) fn device_acts(
                             </p>
                             <p class="notice warn">{admin_level_warning(level)}</p>
                             <p class="dim">
-                                "Taking them back later stops its turns and closes its voice sessions on such threads, and they leave its lists."
+                                "Taking them back later stops its turns and closes its voice sessions on such conversations, and they leave its lists."
                             </p>
                         }
                     })
@@ -347,7 +386,12 @@ pub(super) fn device_acts(
                 <button class="btn ghost" on:click=move |_| grant_open.set(false)>
                     "Cancel"
                 </button>
-                <button class="btn danger" disabled=move || busy.get() on:click=grant>
+                <button
+                    class="btn danger"
+                    aria-disabled=Busy::new(busy).aria_disabled()
+                    aria-busy=Busy::new(busy).aria_busy()
+                    on:click=Busy::new(busy).press(grant)
+                >
                     {move || {
                         match granting.get().map(|(_, l)| l) {
                             Some("full") => "Allow full admin tools",
@@ -357,45 +401,54 @@ pub(super) fn device_acts(
                 </button>
             </ModalFooter>
         </Modal>
-        <Modal open=ask_open title="End this device's connections">
+        <Modal open=disable_open title="Disable device" error=disable_error>
             {move || {
                 asking
                     .get()
-                    .map(|(what, r)| {
-                        let name = bare(&r.name).to_string();
-                        let (lead, after) = match what {
-                            Ending::Disable => (
-                                format!("Disable device '{name}'?"),
-                                "Every request it makes is refused (401 device_disabled) until \
-                                 you enable it again here. Its key, policy and history stay.",
-                            ),
-                            Ending::Delete => (
-                                format!("Delete device '{name}'?"),
-                                "Its key and policy are deleted; pairing it again starts from \
-                                 nothing. Its spend stays in Usage.",
-                            ),
-                        };
+                    .map(|(_, r)| {
                         view! {
-                            <p><b>{lead}</b></p>
+                            <p><b>{format!("Disable device '{}'?", bare(&r.name))}</b></p>
                             <p class="notice warn">
                                 "Its Chat feed, voice sessions and tool link close now."
                             </p>
-                            <p class="dim">{after}</p>
+                            <p class="dim">
+                                "Every request it makes is refused until you enable it again \
+                                 here. Its key, policy and history stay."
+                            </p>
                         }
                     })
             }}
             <ModalFooter>
-                <button class="btn ghost" on:click=move |_| ask_open.set(false)>
+                <button class="btn ghost" on:click=move |_| disable_open.set(false)>
                     "Cancel"
                 </button>
-                <button class="btn danger" disabled=move || busy.get() on:click=confirm>
-                    {move || match asking.get().map(|(w, _)| w) {
-                        Some(Ending::Disable) => "Disable the device",
-                        _ => "Delete the device",
-                    }}
+                <button
+                    class="btn danger"
+                    aria-disabled=Busy::new(busy).aria_disabled()
+                    aria-busy=Busy::new(busy).aria_busy()
+                    on:click=Busy::new(busy).press(move |_| confirm())
+                >
+                    "Disable the device"
                 </button>
             </ModalFooter>
         </Modal>
+        <ConfirmDelete
+            open=delete_open
+            kind="device"
+            name=Signal::derive(move || {
+                asking
+                    .with(|a| a.as_ref().map(|(_, r)| bare(&r.name).to_string()))
+                    .unwrap_or_default()
+            })
+            consequence=Signal::stored(
+                "Its Chat feed, voice sessions and tool link close now. Its key and policy are \
+                 deleted; pairing it again starts from nothing. Its spend stays in Usage."
+                    .to_string(),
+            )
+            busy=busy
+            error=delete_error
+            on_confirm=Callback::new(move |()| confirm())
+        />
     };
     (acts, dialogs)
 }
@@ -474,7 +527,7 @@ pub(super) fn DeviceChips(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) ->
         if admin_on(r.self_admin.as_str()) {
             let level = admin_level_words(r.self_admin.as_str());
             v.push(view! {
-                <span class="chip warn" title=format!("lmgw's admin tools at {level}: the Chat threads and folders with the self-admin toolset; the self-admin level set in Settings caps it")>
+                <span class="chip warn" title=format!("lmgw's admin tools at {level}: the Chat conversations and folders with the self-admin toolset; the self-admin level set in Settings caps it")>
                     {format!("admin tools: {level}")}
                 </span>
             }
@@ -482,8 +535,8 @@ pub(super) fn DeviceChips(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) ->
         }
         if wide_open(&r) {
             v.push(view! {
-                <span class="chip warn" title="Every alias and no budget: a stolen device key spends on every alias without a ceiling. Set a budget where a cloud alias is reachable.">
-                    "every alias · no budget"
+                <span class="chip warn" title="Every model and no budget: a stolen device key spends on every model without a ceiling. Set a budget where a cloud model is reachable.">
+                    "Every model · no budget"
                 </span>
             }
             .into_any());
@@ -494,7 +547,7 @@ pub(super) fn DeviceChips(row: Memo<Option<KeyRow>>, keys: Src<KeysResponse>) ->
             .is_some_and(|p| p.state == DevicePairingState::V1)
         {
             v.push(view! {
-                <span class="chip warn" title="Paired with a link from before TLS: its old key opens nothing. New token… pairs it again.">
+                <span class="chip warn" title="Paired with a link from before TLS: its old key opens nothing. New key… pairs it again.">
                     "v1: pair again"
                 </span>
             }
@@ -521,7 +574,7 @@ fn seen_words(r: &KeyRow) -> (String, String) {
     match seen {
         Some(ms) => (
             format!("Last seen {}", crate::fmt::rel_time(ms / 1000.0)),
-            crate::fmt::local_datetime(ms / 1000.0),
+            crate::fmt::iso_datetime(ms / 1000.0),
         ),
         None => ("Never connected".into(), String::new()),
     }
@@ -591,7 +644,7 @@ pub(super) fn DeviceGroups(
         <PrefGroup title="Connection">
             <Show when=auth_off>
                 <div class="prow notice-row warn devices-auth">
-                    "Require API key is off: anyone who reaches this gateway's address uses /v1 "
+                    "Require a client key on /v1 is off: anyone who reaches this gateway's address uses /v1 "
                     "without a key, whatever this device's scope and budget say. Switch it on under "
                     <a href="/settings">"Settings → Network & access"</a>
                     "."
@@ -621,7 +674,7 @@ pub(super) fn DeviceGroups(
                 <div class="prow-text">
                     <span class="prow-title">"lmgw's admin tools"</span>
                     <span class="prow-sub">
-                        "The Chat threads and folders with the self-admin toolset; the self-admin level set in Settings caps it. Read only and Full ask first"
+                        "The Chat conversations and folders with the self-admin toolset; the self-admin level set in Settings caps it. Read only and Full ask first"
                     </span>
                 </div>
                 <div class="prow-end">

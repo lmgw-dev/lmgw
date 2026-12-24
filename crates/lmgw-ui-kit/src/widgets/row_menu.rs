@@ -88,6 +88,29 @@ fn next_enabled(enabled: &[bool], from: Option<usize>, down: bool) -> Option<usi
     None
 }
 
+/// How long typed letters keep adding to one type-ahead search.
+const TYPEAHEAD_MS: f64 = 700.0;
+
+fn is_letter(ev: &web_sys::KeyboardEvent, key: &str) -> bool {
+    !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() && key.chars().count() == 1 && key != " "
+}
+
+/// The enabled item a type-ahead buffer lands on: one letter (or the same one
+/// again) steps to the next label starting with it after `cur`, wrapping; a
+/// longer buffer narrows from `cur` itself.
+fn typeahead(items: &[MenuItem], cur: Option<usize>, buf: &str) -> Option<usize> {
+    let n = items.len();
+    let first = buf.chars().next()?;
+    let (prefix, from) = if buf.chars().all(|c| c == first) {
+        (first.to_string(), cur.map_or(0, |c| c + 1))
+    } else {
+        (buf.to_string(), cur.unwrap_or(0))
+    };
+    (0..n)
+        .map(|k| (from + k) % n)
+        .find(|&i| !items[i].disabled && items[i].label.to_lowercase().starts_with(&prefix))
+}
+
 /// The index of item `i` among the list's children: a separator is a child
 /// of its own in front of the item it rules off.
 fn child_index(items: &[MenuItem], i: usize) -> usize {
@@ -103,8 +126,23 @@ fn child_index(items: &[MenuItem], i: usize) -> usize {
 /// one visible row button, the rest in here). The menu is a [`Popover`], so
 /// it opens over the table card's edge instead of being cut off by it.
 ///
-/// Keyboard: ↑↓ Home End move, Enter/Space picks, Esc and Tab close. A
-/// danger item asks in place: its first pick turns it into "<label>? ✓", the
+/// Keyboard: opened by Enter, Space or ↓ it starts on the first enabled
+/// item, by ↑ on the last; ↑↓ Home End move, a letter jumps to the next item
+/// starting with it, Enter/Space picks, Esc and Tab close. The item the
+/// keyboard is on is the menu's `aria-activedescendant`. After a pick the
+/// focus is back on the button, unless the item moved it (opened a dialog,
+/// focused a field); when the item's work took the button away (the row
+/// re-rendered), the page hands the focus on ([`super::focus_later`]).
+/// `for_name` names the button after its row: "<title> for <name>", "More
+/// actions for gemma4-12b" with the default title, so the name reads well
+/// without a title of the caller's. A row's menu passes it: without it the
+/// button is named by its tooltip alone, the same on every row.
+///
+/// ```ignore
+/// <RowMenu items=items for_name=row.name.clone()/>
+/// ```
+///
+/// A danger item asks in place: its first pick turns it into "<label>? ✓", the
 /// second runs it, and while armed its `title` (what follows) shows under
 /// it; closing the menu disarms it. The second press of a
 /// double-click (or a held Enter) is not that second pick. Something that
@@ -129,8 +167,15 @@ pub fn RowMenu(
     /// a list. For a button with a `label`.
     #[prop(optional)]
     chevron: bool,
+    /// The row it belongs to, for the button's accessible name ("More
+    /// actions for gemma4-12b"); its tooltip stays `title`.
+    #[prop(optional, into)]
+    for_name: Option<TextProp>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
+    let list_id = StoredValue::new(super::field_ctx::unique_id("menu"));
+    let item_id = move |i: usize| format!("{}-{i}", list_id.get_value());
+    let typed = StoredValue::new((String::new(), 0.0_f64));
     let btn: NodeRef<html::Button> = NodeRef::new();
     let list: NodeRef<html::Div> = NodeRef::new();
     let active = RwSignal::new(None::<usize>);
@@ -176,6 +221,18 @@ pub fn RowMenu(
         open.set(false);
         focus_btn();
         item.on_select.run(());
+        // The item's work may re-render the menu's row a moment later; the
+        // button that is still there then gets the focus the re-render
+        // dropped. A focus the item moved elsewhere is left alone.
+        request_animation_frame(move || {
+            if super::focus::focus_lost() {
+                if let Some(b) = btn.try_get_untracked().flatten() {
+                    if b.is_connected() {
+                        super::focus::focus_el(&b);
+                    }
+                }
+            }
+        });
     };
     let set_active = move |i: Option<usize>| {
         active.set(i);
@@ -207,9 +264,27 @@ pub fn RowMenu(
                 focus_btn();
                 return;
             }
+            k if is_letter(&ev, k) => {
+                let now = js_sys::Date::now();
+                let (mut buf, at) = typed.get_value();
+                if now - at > TYPEAHEAD_MS {
+                    buf.clear();
+                }
+                buf.push_str(&k.to_lowercase());
+                typed.set_value((buf.clone(), now));
+                let hit = items.with_untracked(|v| typeahead(v, cur, &buf));
+                if hit.is_some() {
+                    set_active(hit);
+                }
+            }
             _ => return,
         }
         ev.prevent_default();
+    };
+    // Opened from the keyboard: on an item at once, so Enter picks it.
+    let open_on = move |down: bool| {
+        open.set(true);
+        active.set(step(None, down));
     };
 
     view! {
@@ -227,18 +302,27 @@ pub fn RowMenu(
                 }
                 node_ref=btn
                 title=title
+                aria-label=for_name.map(|n| move || format!("{title} for {}", n.get()))
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
+                aria-controls=move || open.get().then(|| list_id.get_value())
                 on:pointerdown=move |_| was_open.set_value(open.get_untracked())
-                on:click=move |_| {
+                on:click=move |ev| {
                     let reopen = !was_open.get_value();
                     was_open.set_value(false);
-                    open.set(reopen && !open.get_untracked());
+                    let now = reopen && !open.get_untracked();
+                    // Enter or Space (a click with no pointer press) opens on
+                    // the first item.
+                    if now && ev.detail() == 0 {
+                        open_on(true);
+                    } else {
+                        open.set(now);
+                    }
                 }
                 on:keydown=move |ev| {
                     if !open.get_untracked() && matches!(ev.key().as_str(), "ArrowDown" | "ArrowUp") {
                         ev.prevent_default();
-                        open.set(true);
+                        open_on(ev.key() == "ArrowDown");
                     }
                 }
             >
@@ -267,9 +351,11 @@ pub fn RowMenu(
                 <div
                     class="pop-list menu-list"
                     role="menu"
+                    id=move || list_id.get_value()
                     tabindex="-1"
                     node_ref=list
                     data-autofocus
+                    aria-activedescendant=move || active.get().map(item_id)
                     on:keydown=on_key
                 >
                     {move || {
@@ -288,6 +374,7 @@ pub fn RowMenu(
                                         .then(|| view! { <div class="menu-sep" role="separator"></div> })}
                                     <div
                                         class="menu-item"
+                                        id=item_id(i)
                                         class:danger=m.danger || m.destructive
                                         class:armed=is_armed
                                         class:active=move || active.get() == Some(i)
@@ -346,6 +433,22 @@ mod tests {
         assert_eq!(next_enabled(&[true, false, true], Some(0), true), Some(2));
         assert_eq!(next_enabled(&enabled, None, false), Some(2));
         assert_eq!(next_enabled(&[false, false], None, true), None);
+    }
+
+    #[test]
+    fn a_letter_jumps_to_the_next_enabled_item_starting_with_it() {
+        let items = [
+            MenuItem::new("Rename…", || {}),
+            MenuItem::new("Duplicate", || {}),
+            MenuItem::new("Delete…", || {}).disabled(true),
+            MenuItem::new("Download", || {}),
+        ];
+        assert_eq!(typeahead(&items, None, "d"), Some(1));
+        // The disabled one is skipped.
+        assert_eq!(typeahead(&items, Some(1), "d"), Some(3));
+        assert_eq!(typeahead(&items, Some(3), "d"), Some(1));
+        assert_eq!(typeahead(&items, Some(1), "do"), Some(3));
+        assert_eq!(typeahead(&items, None, "x"), None);
     }
 
     #[test]

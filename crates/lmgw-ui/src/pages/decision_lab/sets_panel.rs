@@ -11,6 +11,7 @@ use lmgw_api_types::lab_store::LabPresetView;
 use super::page::Lab;
 use super::sets::{self, set_of, SetsLoad};
 use crate::widgets::ConfirmButton;
+use crate::widgets::Loading;
 
 /// A set's line under its name: "3 questions · decide/laya · 1 of 3
 /// thresholds measured".
@@ -41,12 +42,15 @@ pub(super) fn set_summary(p: &LabPresetView) -> String {
 pub(super) fn SetsPanel(lab: Lab) -> impl IntoView {
     let dirty = Memo::new(move |_| sets::questions_dirty(lab));
     view! {
-        <h3 class="lab-h3">"Question sets"</h3>
+        <h2 class="lab-h3">"Question sets"</h2>
         {move || match lab.sets.load.get() {
-            SetsLoad::Loading => view! { <p class="mini-note dim">"Reading the sets…"</p> }.into_any(),
+            SetsLoad::Loading => view! {
+                <Loading what="the question set list" retry=Callback::new(move |()| sets::reload(lab))/>
+            }
+            .into_any(),
             SetsLoad::Failed(e) => view! {
                 <p class="mini-note bad">
-                    {format!("The sets did not load: {e} ")}
+                    {format!("Could not load the question sets: {e} ")}
                     <button class="btn ghost sm" on:click=move |_| sets::reload(lab)>"Retry"</button>
                 </p>
             }
@@ -110,7 +114,11 @@ fn SetRow(lab: Lab, p: LabPresetView, dirty: Memo<bool>) -> impl IntoView {
                         on:input=move |ev| name.set(event_target_value(&ev))
                         on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
                             "Enter" => rename(),
-                            "Escape" => renaming.set(false),
+                            // Its own Esc: the drawer it is in stays open.
+                            "Escape" => {
+                                ev.prevent_default();
+                                renaming.set(false);
+                            }
                             _ => {}
                         }
                     />

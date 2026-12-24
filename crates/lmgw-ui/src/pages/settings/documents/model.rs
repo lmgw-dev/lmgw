@@ -134,8 +134,8 @@ pub(super) fn ModelRow(reader: PageReader) -> impl IntoView {
         saving.set(true);
         spawn_local(async move {
             match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
-                Ok(_) => toasts.ok(done),
-                Err(e) => toasts.err(e.to_string()),
+                Ok(_) => toasts.ok_for("Saving the page reader", done),
+                Err(e) => toasts.err_for("Saving the page reader", e),
             }
             saving.try_set(false);
             // The row is drawn again from what is stored now, a refused

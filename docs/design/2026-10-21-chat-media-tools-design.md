@@ -1524,6 +1524,11 @@ Answered by the owner 2026-10-21:
 - **Video** (`vid_gen`, Wan 2.1 T2V 1.3B is the shipped recipe): same server, same
   job API, minutes per job and an encoded container as the result; it needs its own
   tool and card. Not in this build (decision 6).
+  *Amended 2026-12-11:* the job loop of §5 now follows a clip job too
+  ([2026-12-11-video-generation-design.md](2026-12-11-video-generation-design.md) §4),
+  for the Video lab and the load test; a `progress` frame gains the optional `stage`
+  (the image server's own word, on builds that report one). The Chat tool and its
+  card are still not built.
 - **Slot save and restore across evictions**: its own `docs/ideas.md` entry
   (decision 3); with it, the chat model's return after a picture would not
   re-prefill the thread.

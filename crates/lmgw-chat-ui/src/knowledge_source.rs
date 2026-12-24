@@ -134,7 +134,13 @@ fn SourceBody(target: SourceRef, open: RwSignal<bool>, plane: SourcePlane) -> im
     let res = LocalResource::new(move || plane.read(http, path.clone()));
     view! {
         {move || match res.get() {
-            None => view! { <div class="empty">"Loading…"</div> }.into_any(),
+            None => view! {
+                <lmgw_ui_kit::widgets::Loading
+                    what="the excerpt"
+                    retry=Callback::new(move |()| res.refetch())
+                />
+            }
+            .into_any(),
             Some(Err(e)) => view! { <div class="notice err">{e.to_string()}</div> }.into_any(),
             Some(Ok(s)) => view! { <SourceView s=s open=open plane=plane/> }.into_any(),
         }}

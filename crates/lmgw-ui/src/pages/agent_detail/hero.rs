@@ -105,7 +105,7 @@ pub(super) fn Hero(d: Memo<AgentDetail>, run: RunState) -> impl IntoView {
                     <Icon ico=kind_icon(&kind)/>
                 </div>
                 <div class="hero-text">
-                    <h1>{name}</h1>
+                    <h2>{name}</h2>
                     <div class="sub mono-sub" title=sub.clone()>{sub.clone()}</div>
                     // Read once and then only looked up: folded to two lines,
                     // with its "more".

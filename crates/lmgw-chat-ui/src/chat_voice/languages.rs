@@ -69,11 +69,18 @@ pub(super) fn LanguageFields(
                 .collect_view()
         }
     };
+    // The labels name their boxes (the dock and a folder's form may both
+    // hold these fields: ids of their own).
+    let (spoken_id, reply_id) = (
+        lmgw_ui_kit::widgets::FieldCtx::new("I speak".into(), Signal::stored(false)).id,
+        lmgw_ui_kit::widgets::FieldCtx::new("Replies in".into(), Signal::stored(false)).id,
+    );
     view! {
         <div class="field-grid" style="--field-min:160px">
             <div class="field" data-voice-language="">
-                <label title="the language you speak: speech recognition is told it">"I speak"</label>
+                <label for=spoken_id.clone() title="the language you speak: speech recognition is told it">"I speak"</label>
                 <input
+                    id=spoken_id
                     class="input mono"
                     placeholder="inherit"
                     maxlength="4"
@@ -85,8 +92,9 @@ pub(super) fn LanguageFields(
                 {notes("asr")}
             </div>
             <div class="field" data-voice-reply-language="">
-                <label title="the language the model answers in and the voice speaks">"Replies in"</label>
+                <label for=reply_id.clone() title="the language the model answers in and the voice speaks">"Replies in"</label>
                 <input
+                    id=reply_id
                     class="input mono"
                     placeholder=move || reply_placeholder(now().as_ref())
                     maxlength="4"
@@ -116,11 +124,11 @@ mod tests {
     fn each_line_says_what_is_in_effect_and_where_from() {
         assert_eq!(
             spoken_line(&sourced(Some("de"), Some(VoiceSource::Thread))),
-            "in effect: de · this thread"
+            "in effect: de · this conversation"
         );
         assert_eq!(
             spoken_line(&sourced(None, Some(VoiceSource::Thread))),
-            "in effect: auto — speech recognition detects · this thread"
+            "in effect: auto — speech recognition detects · this conversation"
         );
         assert_eq!(
             spoken_line(&sourced(None, None)),

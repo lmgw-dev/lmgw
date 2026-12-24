@@ -17,9 +17,12 @@ pub(super) const KINDS: &[(&str, &str, Ico)] = &[
     ("owner", "Owner keys", Ico::Key),
     ("key", "Client keys", Ico::Key),
     ("device", "Devices", Ico::Globe),
-    ("agent", "Agent tokens", Ico::Bot),
-    ("internal", "Internal identities", Ico::Wrench),
+    ("agent", "Agent keys", Ico::Bot),
+    ("internal", INTERNAL, Ico::Wrench),
 ];
+
+/// The heading of the internal identities, folded by default.
+pub(super) const INTERNAL: &str = "Internal";
 
 /// A kind's icon.
 pub(super) fn kind_icon(kind: &str) -> Ico {
@@ -42,7 +45,7 @@ pub(super) fn kind_word(kind: &str) -> &'static str {
     match kind {
         "owner" => "Owner key",
         "device" => "Paired device",
-        "agent" => "Agent token",
+        "agent" => "Agent key",
         "internal" => "Internal identity",
         _ => "Client key",
     }
@@ -145,7 +148,7 @@ pub(super) fn SpendMeter(
     }
 }
 
-/// "every alias", "only chatty, gemma*", "every alias but …" — what a scope
+/// "every model", "only chatty, gemma*", "every model but …" — what a scope
 /// lets through, in words.
 pub(super) fn reach(mode: &str, patterns: &str, every: &str) -> String {
     let list = patterns
@@ -170,7 +173,7 @@ pub(super) fn scope_text(r: &KeyRow) -> String {
     if r.kind == "owner" {
         return "every capability".to_string();
     }
-    let mut s = reach(&r.scope_mode, &r.scope_patterns, "alias");
+    let mut s = reach(&r.scope_mode, &r.scope_patterns, "model");
     let client = matches!(r.kind.as_str(), "key" | "device");
     if client && r.tool_scope_mode != "all" && !r.tool_scope_mode.is_empty() {
         s.push_str(&format!(
@@ -214,19 +217,24 @@ pub(super) fn hour_key_unix(k: &str) -> Option<f64> {
 }
 
 /// When a key was last used, as the rollup knows it: to the hour.
-/// "used 5d ago", "used this hour", "never used".
-pub(super) fn used_words(k: Option<&str>) -> String {
+/// "5 d ago", "this hour", "never": the value beside "Last used".
+pub(super) fn last_used_words(k: Option<&str>) -> String {
     let Some(t) = k.and_then(hour_key_unix) else {
-        return match k {
-            Some(k) => format!("used {k}"),
-            None => "never used".to_string(),
-        };
+        return k.map_or_else(|| "never".to_string(), str::to_string);
     };
     let now = js_sys::Date::now() / 1000.0;
     if now - t < 3600.0 {
-        "used this hour".to_string()
+        "this hour".to_string()
     } else {
-        format!("used {}", crate::fmt::rel_time(t))
+        crate::fmt::rel_time(t)
+    }
+}
+
+/// The same in a key's line: "used 5 d ago", "used this hour", "never used".
+pub(super) fn used_words(k: Option<&str>) -> String {
+    match k {
+        None => "never used".to_string(),
+        Some(_) => format!("used {}", last_used_words(k)),
     }
 }
 
@@ -236,7 +244,7 @@ pub(super) fn used_tip(k: Option<&str>) -> String {
         .map(|t| {
             format!(
                 "in the hour from {} (local time)",
-                crate::fmt::local_datetime(t)
+                crate::fmt::iso_datetime(t)
             )
         })
         .unwrap_or_else(|| "no request recorded".to_string())
@@ -258,7 +266,7 @@ pub(super) fn kind_tip(kind: &str) -> &'static str {
         // An owner key is the dashboard's own session and the self-admin
         // credential (principals §3.1).
         "owner" => "An owner credential: holds every capability, and is the only kind a browser session is accepted for",
-        "agent" => "An agent's own token: its scope and enabled flag follow the agent",
+        "agent" => "An agent's own key: its scope and enabled flag follow the agent",
         "device" => "A paired client app's key: the Chat API and /v1 under its own scope and budget",
         _ => "A client key: what a caller presents on /v1, under its scope and budget",
     }
@@ -331,7 +339,7 @@ mod tests {
     #[test]
     fn the_scope_line_says_what_narrows() {
         let mut r = row("key", "a");
-        assert_eq!(scope_text(&r), "every alias");
+        assert_eq!(scope_text(&r), "every model");
         r.scope_mode = "allow".into();
         r.scope_patterns = "chatty\ngemma*".into();
         r.tool_scope_mode = "deny".into();
@@ -374,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_scope_reads_as_what_it_lets_through() {
-        assert_eq!(reach("all", "", "alias"), "every alias");
+        assert_eq!(reach("all", "", "model"), "every model");
         assert_eq!(
             reach("allow", "chatty\ngemma*", "alias"),
             "only chatty, gemma*"

@@ -46,7 +46,7 @@ async fn the_stored_conversations_are_the_documented_types() {
     );
     let (status, refused) = get(&gw, "/api/responses/chain?id=nope").await;
     assert_eq!(status, 400, "{refused}");
-    assert_eq!(refused["message"], "no such conversation");
+    assert_eq!(refused["message"], "No such conversation");
 
     let rich = json!({
         "output": [

@@ -347,7 +347,7 @@ async fn an_absent_image_with_pull_never_blocks_start_instead_of_downloading() {
     assert_ne!(status, 200, "{res}");
     let msg = res.to_string();
     assert!(msg.contains("image_absent_pull_never"), "{msg}");
-    assert!(msg.contains("run.pull is 'never'"), "{msg}");
+    assert!(msg.contains("never downloads its image"), "{msg}");
 }
 
 impl Spawner for FakeSpawner {
@@ -2174,7 +2174,7 @@ async fn a_container_that_prints_its_own_secrets_file_does_not_leak_the_token() 
     let text = d.to_string();
     assert!(
         !text.contains(&token),
-        "the agent's token is in the run detail: {text}"
+        "the agent's key is in the run detail: {text}"
     );
     let log = log(&d);
     assert_eq!(

@@ -18,7 +18,10 @@ use crate::ir::Usage;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
 
+use super::hand_on::{self, Ask};
 use super::*;
+
+mod handed;
 
 /// The field a legacy completion's client put its output format in:
 /// llama.cpp's top-level `json_schema` when the body has it, else
@@ -204,8 +207,24 @@ async fn serve_legacy(
 ) -> Response {
     let proto = ClientProto::OpenaiChat;
     let format_param = sent_format_param(&body);
+    let req = handed::Req {
+        state: &state,
+        ctx: &ctx,
+        alias: &alias,
+        started,
+        streamed,
+        format: format_param,
+    };
+    // A hop remembered out of quota with a fallback is skipped to it before
+    // anything is sent; a failure at the send is handed on below.
+    let check = crate::gate::RouteCheck::LegacyCompletions;
+    let handing = Ask::public(&ctx, &alias, check, RequestClass::Chat, started);
+    let opened = match req.before(&handing, opened, unanswered).await {
+        Ok(o) => o,
+        Err(answer) => return answer,
+    };
     let crate::gate::Opened {
-        route,
+        mut route,
         hold: admission,
         mut headers,
     } = opened;
@@ -213,13 +232,15 @@ async fn serve_legacy(
     unanswered.stage("waiting for the model's answer");
     // A guarded row's or a ladder's fit rewrites the body's max-output
     // fields; wherever the gate reroutes the request instead gets the body
-    // as the client sent it. Only a ladder row or a candidate alias's model
-    // can be rerouted here, so no other row pays for the copy.
+    // as the client sent it. Only a ladder row, a candidate alias's model
+    // and a cloud hop with a fallback can be rerouted here, so no other row
+    // pays for the copy.
     let pristine = (admission
         .as_ref()
         .and_then(crate::vram::LocalHold::rung)
         .is_some()
-        || crate::gate::candidate::reroutable(admission.as_ref()))
+        || crate::gate::candidate::reroutable(admission.as_ref())
+        || hand_on::may_hand_on(&state, &handing, &route))
     .then(|| body.clone());
 
     // The format in the spelling the route's server reads (structured-output
@@ -227,33 +248,7 @@ async fn serve_legacy(
     // What it would drop was refused before admission (`takes_body`); this
     // refusal is for a route admission swapped in.
     if let Err(e) = crate::egress::legacy_completions_body(route.upstream.protocol, &mut body) {
-        let out = legacy_error_response(proto, &e, format_param);
-        unanswered.logging();
-        record(
-            LogParams {
-                state: &state,
-                proto,
-                ctx: &ctx,
-                alias,
-                route: Some(&route),
-                started,
-                streamed,
-                class: RequestClass::Chat,
-                timings: None,
-                max_tokens_clamped: None,
-                fallback: headers.fallback_reason(),
-                rung: None,
-                degraded: None,
-                quantities: Default::default(),
-                service_tier: Default::default(),
-            },
-            e.http_status().as_u16(),
-            None,
-            Usage::default(),
-            Some((e.kind(), e.log_text())),
-        )
-        .await;
-        return headers.stamp(out);
+        return req.refused(unanswered, Some(&route), &headers, &e).await;
     }
 
     // The gate's per-send half on the raw body: a guarded row's clamp, count
@@ -335,6 +330,11 @@ async fn serve_legacy(
     .await;
     headers.set_rung(lease.rung());
     let rung = lease.rung_log();
+    // A cloud hop that could not be reached or is out of quota: its
+    // fallback serves the request as if the client had named it, with the
+    // body as the client sent it; nothing ran on this one.
+    let send_result =
+        handed::after_send(&state, &handing, (&mut route, &mut headers), send_result).await;
 
     let resp = match send_result {
         Ok(crate::gate::Sent::Upstream(r)) => {
@@ -356,34 +356,8 @@ async fn serve_legacy(
         // A refusal instead (a candidate alias's deferral), under its own
         // headers.
         Ok(crate::gate::Sent::Rerouted(Err(f))) => {
-            headers = f.headers;
-            let out = legacy_error_response(proto, &f.error, format_param);
-            unanswered.logging();
-            record(
-                LogParams {
-                    state: &state,
-                    proto,
-                    ctx: &ctx,
-                    alias,
-                    route: Some(f.route.as_deref().unwrap_or(&route)),
-                    started,
-                    streamed,
-                    class: RequestClass::Chat,
-                    timings: None,
-                    max_tokens_clamped: None,
-                    fallback: headers.fallback_reason(),
-                    rung: None,
-                    degraded: None,
-                    quantities: Default::default(),
-                    service_tier: Default::default(),
-                },
-                f.error.http_status().as_u16(),
-                None,
-                Usage::default(),
-                Some((f.error.kind(), f.error.log_text())),
-            )
-            .await;
-            return headers.stamp(out);
+            let route = Some(f.route.as_deref().unwrap_or(&route));
+            return req.refused(unanswered, route, &f.headers, &f.error).await;
         }
         Err(e) => {
             let out = legacy_error_response(proto, &e, format_param);

@@ -541,8 +541,11 @@ async fn starts_of_different_models_overlap() {
 // Failed starts
 // ---------------------------------------------------------------------------
 
+/// A launch that failed started nothing of this start: its error is the
+/// launcher's own words, and the name's log — an earlier container's, if
+/// any — is not read into it.
 #[tokio::test]
-async fn a_failed_start_carries_the_log_tail_and_leaves_nothing_behind() {
+async fn a_failed_start_carries_the_launchers_words_and_leaves_nothing_behind() {
     let health = healthy().await;
     let fake = Arc::new(Fake::default());
     fake.run_replies
@@ -559,11 +562,11 @@ async fn a_failed_start_carries_the_log_tail_and_leaves_nothing_behind() {
     let msg = err.to_string();
     assert!(msg.contains("no such file or directory"), "{msg}");
     assert!(
-        msg.contains("CUDA error: out of memory"),
-        "the error must carry the container's own log tail: {msg}"
+        !msg.contains("CUDA error"),
+        "an earlier container's log: {msg}"
     );
-    assert!(err.logs().iter().any(|l| l.contains("CUDA error")));
-    assert!(fake.verbs().contains(&"logs".to_string()));
+    assert!(err.logs().is_empty(), "{:?}", err.logs());
+    assert!(!fake.verbs().contains(&"logs".to_string()));
     assert!(
         reg.list().is_empty(),
         "a failed start must not leave a claimed entry behind"

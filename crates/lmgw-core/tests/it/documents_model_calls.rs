@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::chat_attach_kinds::pdf_bytes;
 use crate::common::serve;
 use crate::documents_model_help::{
-    codes, convert, gateway, has_poppler, request, settings, state_with, Model, PATH,
+    codes, convert, gateway, has_poppler, request, settings, state_with, Model, ALIAS, PATH,
 };
 
 #[tokio::test]
@@ -64,6 +64,10 @@ async fn a_key_that_may_not_use_the_model_keeps_tier_0_and_is_told() {
         codes(d).contains(&("model_not_allowed".to_string(), vec![2])),
         "{d}"
     );
+    // Told the model is one it may not use, not which one.
+    let warnings = d["warnings"].to_string();
+    assert!(warnings.contains("page-reading model"), "{warnings}");
+    assert!(!warnings.contains(ALIAS), "{warnings}");
     assert!(
         m.bodies().await.is_empty(),
         "the key never reached the model"

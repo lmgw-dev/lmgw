@@ -11,7 +11,8 @@ use wasm_bindgen::JsCast;
 
 use super::client::{reads_on, LabHistory, Load};
 use crate::fmt::{fmt_bytes, grouped};
-use crate::widgets::ConfirmButton;
+use crate::widgets::Busy;
+use crate::widgets::{ConfirmButton, ConfirmDelete, LoadError, Loading};
 
 /// The history. `card` renders one group by its id; the card reads the group
 /// from the history itself, so a run landing re-renders that card only.
@@ -84,27 +85,37 @@ pub(in crate::pages) fn HistoryList(
     };
 
     view! {
-        {move || match history.load.get() {
-            Load::Failed(e) => {
-                view! {
-                    <div class="notice err">
-                        {format!("The history did not load: {e}")}
-                        " "
-                        <button class="btn ghost sm" on:click=move |_| history.reload()>
-                            "Retry"
-                        </button>
-                    </div>
-                }
-                    .into_any()
-            }
-            Load::Loading if ids.with(Vec::is_empty) => {
-                view! { <div class="dim lh-loading">"Reading the history…"</div> }.into_any()
-            }
-            _ => ().into_any(),
-        }}
+        <LoadError
+            what="the run history"
+            error=Signal::derive(move || match history.load.get() {
+                Load::Failed(e) => Some(e),
+                _ => None,
+            })
+            retry=Callback::new(move |()| history.reload())
+        />
+        <Show when=move || history.load.get() == Load::Loading && ids.with(Vec::is_empty)>
+            <Loading what="the run history" retry=Callback::new(move |()| history.reload())/>
+        </Show>
         {orphans}
+        <ConfirmDelete
+            open=history.deleting.open
+            kind="run"
+            name=Signal::derive(move || {
+                history.delete_of.get().map(|(_, t)| t).unwrap_or_default()
+            })
+            consequence=Signal::derive(|| "Its results and files go with it.".to_string())
+            busy=history.deleting.busy
+            error=history.deleting.error
+            on_confirm=Callback::new(move |()| {
+                if let Some((id, _)) = history.delete_of.get_untracked() {
+                    history.delete(id);
+                }
+            })
+        />
+        // Each card under a box-less holder that names its group: a delete
+        // hands the focus on to the neighbour's menu by it.
         <For each=move || ids.get() key=|id| *id let:id>
-            {card.run(id)}
+            <div class="lh-item" data-group=id.to_string()>{card.run(id)}</div>
         </For>
         <div class="lh-more dim" node_ref=sentinel>
             {move || {
@@ -113,7 +124,7 @@ pub(in crate::pages) fn HistoryList(
                     return Some(
                         view! {
                             <span class="lh-older-failed">
-                                {format!("couldn't load older groups: {e}")}
+                                {format!("Could not load the older groups: {e}")}
                                 " · "
                                 <button
                                     class="btn ghost sm"
@@ -132,8 +143,9 @@ pub(in crate::pages) fn HistoryList(
                         view! {
                             <button
                                 class="btn ghost sm"
-                                disabled=move || history.more.get()
-                                on:click=move |_| history.load_older()
+                                aria-disabled=Busy::new(history.more).aria_disabled()
+                                aria-busy=Busy::new(history.more).aria_busy()
+                                on:click=Busy::new(history.more).press(move |_| history.load_older())
                             >
                                 {move || {
                                     if history.more.get() {

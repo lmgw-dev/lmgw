@@ -1,10 +1,15 @@
 //! What [`super::find`] found, as `model_find`'s answer (find-a-model
 //! design §4.5, §5, §9.2, D19, D20, D22, D23, D120, D123, D124, D125).
 //!
-//! The card's marks are by size (D8's, through [`fit::by_size`]): the page
-//! asks `hf_repo` with `fit=true` for the header's (D123). Both measures are
-//! taken (D120): the card shows the file that fits beside what runs now,
-//! and the whole card's pick when it differs.
+//! The card's marks are by size (D8's, through [`fit::by_size`]) when its
+//! file fits by its size: the page asks `hf_repo` with `fit=true` for the
+//! header's (D123). When the walk read the upload's headers because size
+//! alone said no, the card is theirs ([`exact`], D17 revised 2026-12-11).
+//! Both measures are taken (D120): the card shows the file that fits beside
+//! what runs now, and the whole card's pick when it differs.
+
+mod exact;
+mod nothing;
 
 use lmgw_api_types::model_find::{share_name, share_text, share_url};
 use lmgw_api_types::model_find::{
@@ -263,19 +268,8 @@ fn sentence(found: &Found, card: Option<&ModelCard>, token_set: bool) -> String 
                 ""
             }
         ),
-        FindAnswer::NothingFits => nothing_fits(found, card, &name),
-        FindAnswer::NoFileInBand => {
-            let (upload, what) = match &found.outside_band {
-                Some(c) => (c.upload.id.as_str(), walk::outside_band(&c.files)),
-                None => ("", String::new()),
-            };
-            format!(
-                "lmgw found {name} on Hugging Face, but none of its files is one lmgw picks by \
-                 itself: every file is {what}. {} The files are listed at \
-                 huggingface.co/{upload}.",
-                walk::band_words()
-            )
-        }
+        FindAnswer::NothingFits => nothing::nothing_fits(found, card, &name),
+        FindAnswer::NoFileInBand => nothing::outside_band(found, &name),
         FindAnswer::OtherKind => format!(
             "{name} is a {} model on Hugging Face, which Find a model doesn't set up yet. \
              Picture models are added from Models \u{2192} Add from recipe, speech models from \
@@ -330,42 +324,6 @@ fn hub_page_sentence(page: &HubPage) -> String {
         ),
         HubPage::Other { address } => format!("{address} isn't a model's page. {PASTE}"),
     }
-}
-
-/// `NothingFits`' sentence: the model closest to fitting, its size and the
-/// card's (D17, refined in the review round).
-fn nothing_fits(found: &Found, card: Option<&ModelCard>, name: &str) -> String {
-    let Some(c) = card.filter(|c| c.fit.capacity_bytes > 0 && c.fit.uses_bytes > 0) else {
-        return format!("{name} doesn't fit your graphics card.");
-    };
-    let lead = match (found.stopped.is_some(), found.walk_len) {
-        (true, _) => format!(
-            "Of the models by {} with this name that lmgw could check, {name} comes closest \
-             to fitting your graphics card, and it doesn't fit: ",
-            c.by
-        ),
-        (false, n) if n > 1 => format!(
-            "None of the {n} models by {} with this name fits your graphics card. The one \
-             closest to fitting is {name}: ",
-            c.by
-        ),
-        _ => format!("{name} doesn't fit your graphics card: "),
-    };
-    let needs = fmt_bytes(c.fit.uses_bytes.saturating_add(c.fit.headroom_bytes));
-    let what = match c.file.is_empty() {
-        true => format!(
-            "at 4 bits per weight, the narrowest file lmgw picks, it needs about {needs} with \
-             the headroom"
-        ),
-        false => format!(
-            "its smallest file, {}, needs {needs} with the headroom",
-            c.quant.as_deref().unwrap_or(&c.file)
-        ),
-    };
-    format!(
-        "{lead}{what}, and the card has {}.",
-        fmt_bytes(c.fit.capacity_bytes)
-    )
 }
 
 /// The projector D121 picks among the tree's, and the first drafter.
@@ -426,15 +384,18 @@ fn picks(chosen: &Chosen, beside: Option<Room>, whole: Option<Room>) -> [Option<
     }
 }
 
-/// "Why this file".
-fn why(file: &WeightsFile, chosen: &Chosen, origin: &Original, asked: bool) -> String {
+/// "Why this file", for a card marked by size: the size pick's rule, or,
+/// where the file is over the card by its size (`NothingFits`), that it is
+/// the smallest and what its header would settle, read or not and why.
+fn why(file: &WeightsFile, chosen: &Chosen, origin: &Original, asked: bool, over: bool) -> String {
     let label = hf::quant_label(&file.file).unwrap_or_else(|| file.file.clone());
-    let rule = if asked {
-        "the file the address names".to_string()
-    } else {
-        "the largest file of at least 4 bits per weight, up to the Q8 class, that fits by its \
-         size"
-            .to_string()
+    let rule = match (asked, over) {
+        (true, _) => "the file the address names",
+        (false, false) => {
+            "the largest file of at least 4 bits per weight, up to the Q8 class, that fits by its \
+             size"
+        }
+        (false, true) => "the smallest file of at least 4 bits per weight, up to the Q8 class",
     };
     let width = match (file.bits, origin.model.parameters()) {
         (Some(b), Some(p)) => format!(
@@ -446,11 +407,20 @@ fn why(file: &WeightsFile, chosen: &Chosen, origin: &Original, asked: bool) -> S
               the header is read."
             .into(),
     };
-    format!(
-        "{label} from {}: {rule}.{width} lmgw hasn't read the file's header yet; reading it \
-         (1 to 16 MiB) checks the fit exactly and may pick another file.",
-        chosen.upload.id
-    )
+    let header = match (over, &chosen.unread) {
+        (false, _) => " lmgw hasn't read the file's header yet; reading it (1 to 16 MiB) checks \
+                       the fit exactly and may pick another file."
+            .to_string(),
+        (true, Some(why)) => format!(
+            " By its size it is over the graphics card if all of it went on the card; only its \
+             header says how much of it stays off the card, and lmgw couldn't read it ({why})."
+        ),
+        (true, None) => " By its size it is over the graphics card if all of it went on the \
+                         card; only its header says how much of it stays off the card, and lmgw \
+                         hasn't read it yet."
+            .to_string(),
+    };
+    format!("{label} from {}: {rule}.{width}{header}", chosen.upload.id)
 }
 
 /// The card's file and its fits by size.
@@ -580,22 +550,43 @@ fn card(found: &Found, inputs: &Inputs, lists: &Lists) -> Option<ModelCard> {
                 None => "Hugging Face lists no size for it".into(),
             },
         );
-        c.why =
-            "lmgw didn't ask for this model's files: even its narrowest file wouldn't fit.".into();
+        c.why = nothing::passed_over_why(found);
         return Some(c);
     };
     let asked = chosen.asked_file.is_some();
-    let s = shown(chosen, inputs.card.as_ref(), |f| {
-        format!(
-            "marked by its size alone: lmgw hasn't read {}'s header yet",
-            hf::quant_label(&f.file).unwrap_or_else(|| f.file.clone())
-        )
-    });
+    let (s, exact_why) = match &chosen.exact {
+        Some(ex) => {
+            let (s, why) = exact::shown(chosen, &ex.marks, inputs.card.as_ref());
+            (s, Some(why))
+        }
+        None => (
+            shown(chosen, inputs.card.as_ref(), |f| {
+                let label = hf::quant_label(&f.file).unwrap_or_else(|| f.file.clone());
+                match &chosen.unread {
+                    Some(why) => format!(
+                        "marked by its size alone: lmgw couldn't read the headers of {}'s files \
+                         ({why})",
+                        chosen.upload.id
+                    ),
+                    None => {
+                        format!("marked by its size alone: lmgw hasn't read {label}'s header yet")
+                    }
+                }
+            }),
+            None,
+        ),
+    };
     c.upload = chosen.upload.id.clone();
     c.private = c.private || chosen.upload.private;
     c.gated = chosen.upload.gated();
     c.fit = s.fit;
     c.whole_card = s.whole_card;
+    // A file the card shows by an estimate from another file's header (an
+    // address's file, D77): its fit is a bound, not the file's own.
+    c.estimated_from = chosen.exact.as_ref().and_then(|ex| {
+        let f = s.file.as_ref()?;
+        ex.marks.of(&f.file)?.estimated_from.clone()
+    });
     let comps = companions(chosen, &origin.kind);
     if comps.iter().any(|(c, _)| c.role == "mmproj") {
         c.can.push("reads pictures".into());
@@ -608,7 +599,10 @@ fn card(found: &Found, inputs: &Inputs, lists: &Lists) -> Option<ModelCard> {
         c.named_file = is_asked.then(|| f.file.clone());
         c.quant = hf::quant_label(&f.file);
         c.parts = f.parts;
-        c.why = why(f, chosen, origin, is_asked);
+        let over = !walk::fits(f, Inputs::room(inputs.card.as_ref()));
+        c.why = exact_why
+            .clone()
+            .unwrap_or_else(|| why(f, chosen, origin, is_asked, over));
         c.download = hf::rate::estimate(
             f.bytes.unwrap_or(0).saturating_add(comp_bytes),
             &inputs.engine,
@@ -622,19 +616,27 @@ fn card(found: &Found, inputs: &Inputs, lists: &Lists) -> Option<ModelCard> {
                 url,
             });
         }
-        if let Some(a) = chosen.asked().filter(|_| !is_asked) {
+        if let Some(a) = chosen
+            .asked()
+            .filter(|_| !is_asked && chosen.exact.is_none())
+        {
             let room = inputs
                 .card
                 .as_ref()
                 .map(|k| (k.room(FitMeasure::WholeCard), k.keep(FitMeasure::WholeCard)));
             c.fit.notes.push(match (a.bytes, room) {
                 (Some(b), Some((room, headroom))) => format!(
-                    "{}, the file the address names, needs {} with the headroom, and the card \
-                     has {}, so the card shows the file of the same upload that fits by its \
-                     size",
+                    "{}, the file the address names, needs {} with the headroom by its size \
+                     alone, and the card has {}{}, so the card shows the file of the same \
+                     upload that fits by its size",
                     a.file,
                     fmt_bytes(b.saturating_add(headroom)),
-                    fmt_bytes(room)
+                    fmt_bytes(room),
+                    chosen
+                        .unread
+                        .as_deref()
+                        .map(|why| format!("; lmgw couldn't read its header ({why})"))
+                        .unwrap_or_default()
                 ),
                 _ => format!(
                     "{}, the file the address names, has no size Hugging Face lists in full, \
@@ -808,6 +810,8 @@ mod tests {
             renamed: Vec::new(),
             more_uploads: false,
             asked_file: Some("m-Q8_0.gguf".into()),
+            exact: None,
+            unread: None,
         });
         // 16 GiB held by lmgw's own models: 8 GiB beside them, 24 on the
         // card once they unload (the whole card: what other programs hold

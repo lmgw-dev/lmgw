@@ -50,7 +50,7 @@ pub(super) fn tools() -> Vec<Builtin> {
                  queue into the audio models directory, at the revision named in its answer \
                  (the spec's pin, else main); a pin the hub no longer has fails the download \
                  rather than falling back to main. When the audio class's image (Settings → \
-                 Runtimes → Audio → Image) is not on this machine, download also starts its \
+                 Model containers → Audio → Image) is not on this machine, download also starts its \
                  download, a multi-gigabyte image_pull job of its own that starts no model, \
                  also when every file is installed already; 'engine' in the answer names the \
                  image and the job, or says why it could not begin or why podman could not \
@@ -301,7 +301,10 @@ pub(super) fn tools() -> Vec<Builtin> {
                 ),
                 (
                     "warm_start",
-                    bool_p("Start this model's container when lmgw launches."),
+                    bool_p(
+                        "Start with lmgw: loads the model when lmgw starts, so the first \
+                         request does not wait.",
+                    ),
                 ),
                 (
                     "fallback",

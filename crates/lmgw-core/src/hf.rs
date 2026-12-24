@@ -95,7 +95,7 @@ pub fn models_dir_for_target(settings: &crate::config::Settings, target: &str) -
 }
 
 /// A target's models dir as the dashboard names it, for a message that says
-/// where to set it: `Settings → Runtimes → Chat → Models dir`. The label,
+/// where to set it: `Settings → Model containers → Chat → Models dir`. The label,
 /// never the settings key (`router.models_dir`): the message reaches the
 /// dashboard, which shows no keys. The names are lmgw-api-types'
 /// [`settings_labels`](lmgw_api_types::settings_labels), which the Settings
@@ -572,7 +572,7 @@ pub async fn check_update_at(
     revision: &str,
 ) -> Result<bool, String> {
     let token = state.snapshot().settings.hf_token.clone();
-    let remote = remote_etag(&state.http, &token, &row.repo, revision, &row.file).await?;
+    let remote = remote_etag(&state.fetch_http, &token, &row.repo, revision, &row.file).await?;
     let changed = match (&row.etag, &remote) {
         (Some(local), Some(remote)) => local != remote,
         (None, Some(_)) => true,

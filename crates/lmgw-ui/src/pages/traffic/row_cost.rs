@@ -330,6 +330,7 @@ mod tests {
             service_tier: None,
             price_note: None,
             pricing: None,
+            chat_thread_id: None,
         }
     }
 

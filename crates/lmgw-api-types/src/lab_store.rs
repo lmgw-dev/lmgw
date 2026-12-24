@@ -61,10 +61,18 @@ pub enum LabKind {
     Audio,
     /// The Documents lab: `/v1/documents/convert` and the docling route.
     Documents,
+    /// The Video lab: clips made by stable-diffusion.cpp's `vid_gen`.
+    Video,
 }
 
 impl LabKind {
-    pub const ALL: [Self; 4] = [Self::Decision, Self::Image, Self::Audio, Self::Documents];
+    pub const ALL: [Self; 5] = [
+        Self::Decision,
+        Self::Image,
+        Self::Audio,
+        Self::Documents,
+        Self::Video,
+    ];
 
     /// The stored and routed spelling.
     pub fn as_str(self) -> &'static str {
@@ -73,6 +81,7 @@ impl LabKind {
             Self::Image => "image",
             Self::Audio => "audio",
             Self::Documents => "documents",
+            Self::Video => "video",
         }
     }
 
@@ -127,7 +136,8 @@ pub struct LabArtifactView {
     pub ord: i64,
     /// The upload's name, or the one lmgw gave an output.
     pub name: String,
-    /// The media type, sniffed from the bytes.
+    /// The media type, sniffed from the bytes; a Video lab clip's is the one
+    /// its image server named, of the four it makes.
     pub mime: String,
     /// The file's size in bytes.
     pub size: u64,

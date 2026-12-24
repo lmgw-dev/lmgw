@@ -110,9 +110,14 @@ impl Container {
 
     /// Remove the container of a handshake that failed or ran out of time,
     /// at once.
-    pub(super) async fn discard(mut self) {
+    pub(super) async fn discard(self) {
+        self.remove_now("its handshake failed").await;
+    }
+
+    /// Remove the container at once, with no grace, `after` what.
+    async fn remove_now(mut self, after: &str) {
         self.disarmed = true;
-        remove(&self.id, 0, "its handshake failed").await;
+        remove(&self.id, 0, after).await;
     }
 }
 
@@ -179,6 +184,28 @@ pub(super) async fn close(
     if let Some(container) = container {
         container.stop().await;
     }
+}
+
+/// Close a session at the quit: as [`close`], but the container is removed
+/// at the same time, with no grace ([`Container::discard`]'s `--time 0`), so
+/// a server that ignores its stdin closing and its stop signal (a `node` as
+/// a container's PID 1 does) does not hold the quit for its `timeout_ms`.
+/// Its stdin closing is all the notice it gets.
+pub(super) async fn quit(
+    running: Option<RunningService<RoleClient, GatewayClientHandler>>,
+    container: Option<Container>,
+) {
+    let cancel = async {
+        if let Some(running) = running {
+            let _ = running.cancel().await;
+        }
+    };
+    let remove = async {
+        if let Some(container) = container {
+            container.remove_now("lmgw quits").await;
+        }
+    };
+    futures::future::join(cancel, remove).await;
 }
 
 /// What one sweep did. `listed = false` means podman could not answer,

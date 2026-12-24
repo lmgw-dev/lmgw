@@ -168,7 +168,8 @@ protocol already has the feature (Rejected).
   continuation for a client without a voice session.
 - **T13. History edits leave result rows standing.** An edit or regenerate truncates replies, not
   results; the owner may delete a result row by hand. *Why:* T6; a regenerated reply then answers
-  the same result again.
+  the same result again. A result that waits while a regenerate runs enters after its new answer,
+  also when the call that started its task is on the line the regenerate set aside.
 - **T14. Wire names `task.*`, not `job.*`:** feed `task.started` and `task.done`, realtime
   `lmgw.task.done`, the label field `server_label` (as `approval.*` has it). The model-facing text
   keeps "job". *Why:* they are MCP Tasks, and lmgw already has background "jobs" (downloads,

@@ -79,8 +79,10 @@ pub struct ModelCapabilities {
     /// cloud alias has one only through an alias's capabilities override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<SpeechCaps>,
-    /// Where the facts came from: `gguf+config`, `catalog`, `config`, or
-    /// `owner` (an alias's capabilities override).
+    /// Where the facts came from: `gguf+config`, `gguf+props+config` (the
+    /// same, with the tool-call and effort-level facts as the model's own
+    /// llama-server stated them in `/props` the last time it started),
+    /// `catalog`, `config`, or `owner` (an alias's capabilities override).
     pub source: String,
 }
 
@@ -143,8 +145,10 @@ pub struct ToolCallCaps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<bool>,
     /// The native syntax family the template renders (`qwen-xml`,
-    /// `hermes-json`, …), `provider` for cloud, `unknown` when the template
-    /// renders tools with none of the known markers. Informational.
+    /// `hermes-json`, `mistral`, `llama3`, `lfm2`, `gpt-oss`, `deepseek`,
+    /// `granite`, `gemma`, `inkling`), `provider` for cloud, `unknown` when
+    /// the template renders tools with none of the known markers.
+    /// Informational.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
 }

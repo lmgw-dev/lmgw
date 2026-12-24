@@ -435,15 +435,20 @@ pub async fn send_user_message_by(
         None => Vec::new(),
     };
 
+    // At the end of the conversation as it is followed, after what entered
+    // just now.
+    let parent = super::chat_tree::line_end_in(&mut tx, thread_id).await?;
     let res = sqlx::query(
-        "INSERT INTO chat_messages (thread_id, role, content, reasoning, kb_refs, voice, origin) \
-         VALUES (?1, 'user', ?2, '', ?3, ?4, ?5)",
+        "INSERT INTO chat_messages \
+           (thread_id, role, content, reasoning, kb_refs, voice, origin, parent_id) \
+         VALUES (?1, 'user', ?2, '', ?3, ?4, ?5, ?6)",
     )
     .bind(thread_id)
     .bind(content)
     .bind(super::chat_knowledge::id_list_json(kb_refs))
     .bind(super::chat_voice::message_voice_json(voice))
     .bind(origin)
+    .bind(parent)
     .execute(&mut *tx)
     .await?;
     let msg_id = res.last_insert_rowid();

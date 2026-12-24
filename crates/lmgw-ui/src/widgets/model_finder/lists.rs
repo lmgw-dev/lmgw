@@ -89,9 +89,11 @@ pub(super) fn ChoiceList(f: Finder, others: bool) -> impl IntoView {
                 {move || more_label().map(|l| view! {
                     <button
                         class="btn ghost sm mf-more"
-                        disabled=move || f.lists_busy.get() || f.waiting_secs().is_some()
+                        disabled=move || !f.lists_busy.get() && f.waiting_secs().is_some()
+                        aria-disabled=crate::widgets::Busy::new(f.lists_busy).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(f.lists_busy).aria_busy()
                         title="Asks Hugging Face the same search again for the next entries"
-                        on:click=move |_| f.more(others)
+                        on:click=crate::widgets::Busy::new(f.lists_busy).press(move |_| f.more(others))
                     >
                         {move || if f.lists_busy.get() { "Asking…".to_string() } else { l.clone() }}
                     </button>

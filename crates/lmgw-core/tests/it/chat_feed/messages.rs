@@ -86,7 +86,7 @@ fn hidden_messages(frames: &[Frame], id: i64) -> Vec<&Frame> {
 /// The ids a `message.*` frame names, in order.
 fn ids_of(f: &Frame) -> Vec<i64> {
     match f.event.as_str() {
-        "message.deleted" => f.data["message_ids"]
+        "message.deleted" | "message.line" => f.data["message_ids"]
             .as_array()
             .unwrap()
             .iter()
@@ -182,9 +182,9 @@ async fn a_turn_s_messages_arrive_whole_with_the_thread_s_title() {
 }
 
 /// An edit is `message.updated`, a delete `message.deleted`, and a
-/// regenerate's cut the ids it took; a catch-up renders each as things are
-/// now: a message gone by then is left out, and an event left with none is
-/// not sent.
+/// regenerate `message.added` for its answer and `message.updated` for the
+/// one it set aside; a catch-up renders each as things are now: a message
+/// gone by then is left out, and an event left with none is not sent.
 #[tokio::test]
 async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
     let w = world(|_| {}).await;
@@ -217,7 +217,7 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
     )
     .await;
     assert_eq!(status, 200, "{v}");
-    // Regenerated: the reply goes, a new one comes.
+    // Regenerated: the reply steps aside, a new one comes.
     let (status, said) = sse(
         &w,
         &owner_client,
@@ -229,7 +229,7 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
     let again = said.iter().find(|(e, _)| e == "done").unwrap().1["message_id"]
         .as_i64()
         .unwrap();
-    // The new reply deleted by itself.
+    // The new reply deleted, and the earlier one chosen again.
     let (status, v) = post(
         &w,
         &owner_client,
@@ -243,9 +243,14 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
         ("message.added".to_string(), vec![user]),
         ("message.added".to_string(), vec![reply]),
         ("message.updated".to_string(), vec![reply]),
-        ("message.deleted".to_string(), vec![reply]),
         ("message.added".to_string(), vec![again]),
+        ("message.updated".to_string(), vec![reply]),
+        // The line moved: rendered as it is at delivery, so its ids depend
+        // on when it was read.
+        ("message.line".to_string(), vec![]),
         ("message.deleted".to_string(), vec![again]),
+        ("message.updated".to_string(), vec![reply]),
+        ("message.line".to_string(), vec![]),
     ];
     // The last delete always renders: it reads nothing.
     live.until(|f| {
@@ -256,7 +261,10 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
     .await;
     let got: Vec<(String, Vec<i64>)> = message_events(&live.frames)
         .into_iter()
-        .map(|f| (f.event.clone(), ids_of(f)))
+        .map(|f| match f.event.as_str() {
+            "message.line" => (f.event.clone(), vec![]),
+            _ => (f.event.clone(), ids_of(f)),
+        })
         .collect();
     // Each reply's record may have rendered before or after a later write
     // removed it: what arrives live is the writes in order, a record left
@@ -285,11 +293,17 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
     );
     documented("message.deleted", &deleted.data);
 
-    // Caught up from the start: both replies are gone, so their added and
-    // updated records are not sent; the deletes are.
+    // Caught up from the start: the second answer is gone, so its added
+    // record is not sent; the first answer's records are, as it is now, and
+    // the delete is.
     let mut caught = Feed::open(&w, &owner_client, &format!("?since={start}"), None).await;
     caught
-        .until(|f| f.iter().filter(|f| f.event == "message.deleted").count() >= 2)
+        .until(|f| {
+            message_events(f)
+                .last()
+                .is_some_and(|f| f.event == "message.line")
+                && f.iter().any(|f| f.event == "message.deleted")
+        })
         .await;
     let got: Vec<(String, Vec<i64>)> = message_events(&caught.frames)
         .into_iter()
@@ -299,8 +313,13 @@ async fn edits_and_deletes_arrive_and_a_catch_up_renders_them_now() {
         got,
         vec![
             ("message.added".to_string(), vec![user]),
-            ("message.deleted".to_string(), vec![reply]),
+            ("message.added".to_string(), vec![reply]),
+            ("message.updated".to_string(), vec![reply]),
+            ("message.updated".to_string(), vec![reply]),
+            ("message.line".to_string(), vec![user, reply]),
             ("message.deleted".to_string(), vec![again]),
+            ("message.updated".to_string(), vec![reply]),
+            ("message.line".to_string(), vec![user, reply]),
         ]
     );
 }

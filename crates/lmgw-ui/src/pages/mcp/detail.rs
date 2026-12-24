@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use super::tools::{summary, Band, Inventory};
 use super::{kept_query, Page, Sel};
 use crate::widgets::nav_split::{track_scroll, DetailHead};
-use crate::widgets::{ActionRow, Ico, Icon, PrefGroup};
+use crate::widgets::{ActionRow, Ico, Icon, PrefGroup, StatusPage};
 
 #[component]
 pub(super) fn DetailPane(
@@ -82,7 +82,7 @@ fn Overview(page: Page, narrow: Memo<bool>, back: Callback<()>) -> impl IntoView
                         <Icon ico=Ico::Wrench/>
                     </div>
                     <div class="hero-text">
-                        <h1>"Tool inventory"</h1>
+                        <h2>"Tool inventory"</h2>
                         <div class="sub">
                             "Every tool lmgw serves on /mcp, by where it comes from. A tool switched off is neither listed nor callable; a switch applies at once."
                         </div>
@@ -144,7 +144,7 @@ fn BuiltinDetail(
                         <Icon ico=if label == "docs" { Ico::Book } else { Ico::Sliders }/>
                     </div>
                     <div class="hero-text">
-                        <h1>{move || name.get()}</h1>
+                        <h2>{move || name.get()}</h2>
                         <div class="sub">
                             <code>{format!("{label}__*")}</code>
                             " · built in"
@@ -204,12 +204,15 @@ fn Gone(narrow: Memo<bool>, back: Callback<()>) -> impl IntoView {
         <DetailHead narrow=narrow back=back title="Not here" scrolled=scrolled/>
         <div class="detail-scroll mdetail-scroll">
             <div class="detail-flow">
-                <div class="mdetail-empty">
-                    <p>"This server is not in the gateway's config: it was deleted, or the link names one that never was."</p>
+                <StatusPage
+                    icon=Ico::Wrench
+                    title="MCP server not found"
+                    text="This server is not in the gateway's config: it was deleted, or the link names one that never was."
+                >
                     <button type="button" class="btn" on:click=move |_| back.run(())>
                         "Back to the list"
                     </button>
-                </div>
+                </StatusPage>
             </div>
         </div>
     }

@@ -31,8 +31,8 @@ async fn a_device_bearer_opens_nothing_on_the_plain_listener() {
     .await
     .unwrap();
     w.state.reload_snapshot().await.unwrap();
-    let v1 = "device 'desk' was paired with a link from before TLS, which this lmgw no longer \
-              accepts — pair it again on Usage → Keys → Devices";
+    let v1 = "Device 'desk' was paired with a link from before TLS, which this lmgw no longer \
+              accepts: pair it again with Pair a device… in lmgw under Connect → Apps & devices";
 
     let resp = bearer(old)
         .get(format!("{}/chat/api/threads", w.gw))

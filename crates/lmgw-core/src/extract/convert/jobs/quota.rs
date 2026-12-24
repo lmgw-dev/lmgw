@@ -185,12 +185,12 @@ pub fn per_key_limit(state: &SharedState) -> (u32, bool) {
 fn storage_words(s: &Storage, limit: u64) -> String {
     if s.by_hand {
         format!(
-            "Settings › Documents › Storage for conversion jobs ({}, documents_job_storage_mib)",
+            "Settings › Document conversion › Storage for conversion jobs ({}, documents_job_storage_mib)",
             fmt_bytes(limit)
         )
     } else {
         format!(
-            "Settings › Documents › Storage for conversion jobs ({}: half of the {} the jobs \
+            "Settings › Document conversion › Storage for conversion jobs ({}: half of the {} the jobs \
              store and the {} free on the data directory's disk together; set \
              documents_job_storage_mib to change it)",
             fmt_bytes(limit),
@@ -231,10 +231,12 @@ pub async fn admit(
     if *n >= most {
         ledger.sub(input_bytes);
         let setting = if by_hand {
-            format!("Settings › Documents › Jobs per key ({most}, documents_jobs_per_key)")
+            format!(
+                "Settings › Document conversion › Jobs per key ({most}, documents_jobs_per_key)"
+            )
         } else {
             format!(
-                "Settings › Documents › Jobs per key ({most}: the tool pool's size; set \
+                "Settings › Document conversion › Jobs per key ({most}: the tool pool's size; set \
                  documents_jobs_per_key to change it)"
             )
         };
@@ -330,7 +332,7 @@ pub fn no_room_message(state: &SharedState) -> String {
     }
 }
 
-/// Settings › Documents' facts.
+/// Settings › Document conversion' facts.
 pub async fn facts(state: &SharedState) -> JobBounds {
     state.convert_jobs.ledger.ready(state).await;
     let s = storage_limit(state);

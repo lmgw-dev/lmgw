@@ -31,6 +31,7 @@ pub(super) fn ErrorsCard(
     view! {
         <div class="card chart-card u-errors">
             <ChartHead
+                level=2
                 title="Refusals & errors"
                 note="Refusals amber, failures red"
                 explain="By kind: lmgw refusing is amber, something failing is red."
@@ -48,8 +49,14 @@ pub(super) fn ErrorsCard(
                     }
                 }
             />
-            <CardErr err=errors.err/>
-            <div class="chart-box" node_ref=node class:stale=move || errors.stale()>
+            <CardErr err=errors.err retry=errors.retry what="the refusal and error series"/>
+            <div
+                class="chart-box"
+                node_ref=node
+                class:stale=move || errors.stale()
+                style:min-height=pending_room(errors, "u-errors", Some(width), move || chart_height(width.get()) + LEGEND_ROOM + FOOT_ROOM)
+            >
+                <CardLoading src=errors what="the refusal and error series"/>
                 {move || {
                     let w = width.get();
                     let Some(r) = errors.data.get() else { return ().into_any() };

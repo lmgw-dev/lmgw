@@ -1,4 +1,5 @@
 [
+ {"js": "'The in-app guard on Settings: a dirty draft asks before the sidebar leaves Settings, a category tab never asks and keeps the draft, Leave and discard goes, a number typed and not left counts. Any dev instance or dev copy; every draft is discarded, nothing is saved. Run: scripts/ui-drive.py scripts/drive/inapp-guard.json --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"},
  {
   "nav": "/"
  },
@@ -29,7 +30,7 @@
   "label": "A: Overview\u2192Settings (link), edit, sidebar Traffic asks"
  },
  {
-  "click": "dialog[open] .btn.primary"
+  "click": "dialog[open] .modal-foot .btn:not(.danger):not(.suggested)"
  },
  {
   "wait": 0.3

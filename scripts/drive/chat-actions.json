@@ -1,6 +1,6 @@
 [
  {
-  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-actions.json --token <token>'"
+  "js": "'SETUP: ECHO=1 STREAM_DELAY=0.02 scripts/mock-openai.py 9291 &  then  scripts/chat-actions-setup.sh <owner token> <base> <mock port> <data dir>  (dev instance on :8899). Run: scripts/ui-drive.py scripts/drive/chat-actions.json --token <token>'"
  },
  {
   "nav": "/chat"
@@ -136,7 +136,7 @@
   "wait": 0.3
  },
  {
-  "expect": "document.querySelector('.msg-edit-note').textContent.includes('discards 3 later messages')",
+  "expect": "document.querySelector('.msg-edit-note').textContent==='Saving deletes everything after it (3 messages).'",
   "label": "the editor says how many messages go"
  },
  {
@@ -227,54 +227,118 @@
   "label": "two replies"
  },
  {
-  "click": ".chat-col .msg-actions .confirm button[title^=\"Answer again\"]",
+  "expect": "document.querySelectorAll('.chat-col .msg-actions button[aria-label=\"Regenerate\"]')[1].title==='Answer again — this answer and what follows it are kept as an earlier version'",
+  "label": "Regenerate on a reply says the answer is kept"
+ },
+ {
+  "expect": "document.querySelectorAll('.chat-col .msg-actions button[aria-label=\"Regenerate\"]')[0].title==='Answer this message again — the earlier answer and what follows it are kept as an earlier version'",
+  "label": "Regenerate on a user message says the same"
+ },
+ {
+  "click": ".chat-col .msg-actions button[aria-label=\"Regenerate\"][title^=\"Answer again\"]",
   "nth": 0
  },
  {
-  "wait": 0.6
+  "wait": 0.3
  },
  {
-  "expect": "!![...document.querySelectorAll('.msg-actions .confirm .btn.danger')].find(b=>b.textContent.includes('discards 2 later messages'))",
-  "label": "regenerate confirms and states the count"
+  "expect": "!document.querySelector('.msg-actions .confirm .btn.danger')",
+  "label": "regenerate asks nothing first: nothing is lost"
  },
  {
-  "shot": "chat-actions-confirm"
+  "shot": "chat-actions-regenerate"
  },
  {
-  "click": ".msg-actions .confirm .btn.danger"
- },
- {
-  "wait": 1.5
+  "wait": 1.2
  },
  {
   "expect": "[...document.querySelectorAll('.msg-user-text')].map(e=>e.textContent).join('|')==='hello ONE'&&[...document.querySelectorAll('.chat-col .msg-assistant .md')].map(e=>e.textContent.trim()).length===1",
-  "label": "confirmed: everything after is gone, one fresh reply"
+  "label": "the line shows the new answer; the earlier one and what followed it are aside"
  },
  {
-  "click": ".chat-col .msg-actions .confirm button[title=\"Delete this message\"]",
+  "js": "(async()=>{window.__v=false;try{window.__v=await ((async()=>{const id=new URLSearchParams(location.search).get('t');const d=await (await fetch('/chat/api/threads/'+id)).json();const m=d.messages;return m.length===2&&m[1].variants&&m[1].variants.count===3&&m[0].following===5})())}catch(e){window.__v=String(e)}})()"
+ },
+ {
+  "expect": "window.__v===true",
+  "label": "and the server keeps the earlier answer with what followed it"
+ },
+ {
+  "click": ".chat-col .msg-actions button[aria-label=\"Delete\"]",
+  "nth": 0
+ },
+ {
+  "until": "!!document.querySelector('dialog.modal[open] .confirm-q')",
+  "timeout": 5,
+  "label": "Delete asks in the one delete dialog"
+ },
+ {
+  "expect": "(()=>{const q=document.querySelector('dialog.modal[open] .confirm-q').textContent;return q.startsWith(\"Delete 'hello ONE'? It is removed from the conversation.\")&&q.includes('The 5 messages under it go with it, 4 of them not shown: earlier answers and what followed them.')})()",
+  "label": "a delete of the first message counts the answers kept aside too, and says they are not shown"
+ },
+ {
+  "expect": "document.activeElement&&document.activeElement.textContent.trim()==='Keep it'",
+  "label": "the focus starts on Keep it, so Enter keeps"
+ },
+ {
+  "key": "Enter"
+ },
+ {
+  "wait": 0.4
+ },
+ {
+  "expect": "!document.querySelector('dialog.modal[open]')&&document.querySelectorAll('.chat-col .msg-item').length===2",
+  "label": "Enter kept it: nothing deleted"
+ },
+ {
+  "click": ".chat-col .msg-actions button[aria-label=\"Delete\"]",
   "nth": 1
+ },
+ {
+  "until": "!!document.querySelector('dialog.modal[open] .confirm-q')",
+  "timeout": 5
+ },
+ {
+  "expect": "document.querySelector('dialog.modal[open] .confirm-q').textContent===\"Delete 'Echo: hello ONE'? It is removed from the conversation. Its 2 other answers stay, and the one before it takes its place.\"",
+  "label": "the last answer of three: nothing goes with it, the one before it takes its place"
+ },
+ {
+  "click": "dialog.modal[open] .btn.danger"
+ },
+ {
+  "until": "!document.querySelector('dialog.modal[open]')",
+  "timeout": 5
  },
  {
   "wait": 0.6
  },
  {
-  "click": ".msg-actions .confirm .btn.danger"
+  "js": "(async()=>{window.__v=false;try{window.__v=await ((async()=>{const id=new URLSearchParams(location.search).get('t');const d=await (await fetch('/chat/api/threads/'+id)).json();const m=d.messages;return m.length===4&&m[2].content==='third'})())}catch(e){window.__v=String(e)}})()"
  },
  {
-  "wait": 1
+  "expect": "window.__v===true",
+  "label": "Delete took the new answer: the earlier one is chosen again, with what followed it"
  },
  {
-  "expect": "[...document.querySelectorAll('.msg-user-text')].map(e=>e.textContent).length===1&&[...document.querySelectorAll('.chat-col .msg-assistant .md')].map(e=>e.textContent.trim()).length===0",
-  "label": "Delete removes just that message"
+  "expect": "[...document.querySelectorAll('.msg-user-text')].map(e=>e.textContent).join('|')==='hello ONE|third'&&document.querySelectorAll('.chat-col .msg-item').length===4",
+  "label": "the page shows the answer that took its place, with what followed it"
  },
  {
-  "js": "(async()=>{window.__v=false;try{window.__v=await ((async()=>{const id=new URLSearchParams(location.search).get('t');const d=await (await fetch('/chat/api/threads/'+id)).json();const m=d.messages;return m.length===1&&m[0].role==='user'})())}catch(e){window.__v=String(e)===''}})()"
+  "expect": "document.querySelector('.chat-col .msg-assistant .msg-pager-n').textContent.trim()==='Answer 2 / 2'",
+  "label": "its pager counts the answers left"
  },
  {
-  "expect": "window.__v",
-  "label": "and it is gone server-side"
+  "expect": "!!document.activeElement&&document.activeElement.closest('.msg-item')===document.querySelectorAll('.chat-col .msg-item')[0]",
+  "label": "the focus goes to the message before it"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^=\"New temporary chat\"]"},
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^=\"New temporary conversation\"]"
+ },
  {
   "wait": 1.2
  },
@@ -355,7 +419,15 @@
   "expect": "![...document.querySelectorAll('.thread-group')].some(g=>g.textContent.startsWith('Temporary'))",
   "label": "no Temporary group left"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^=\"New temporary chat\"]"},
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^=\"New temporary conversation\"]"
+ },
  {
   "wait": 1.2
  },
@@ -399,7 +471,15 @@
   "expect": "!document.querySelector('.temp-strip')",
   "label": "the banner is gone with it"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^=\"New temporary chat\"]"},
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^=\"New temporary conversation\"]"
+ },
  {
   "wait": 1.2
  },
@@ -426,7 +506,15 @@
   "expect": "window.__v",
   "label": "X discards it"
  },
- {"click": ".chat-list-more button"}, {"wait": 0.3}, {"click": ".menu-item[title^=\"New temporary chat\"]"},
+ {
+  "click": ".chat-list-more button"
+ },
+ {
+  "wait": 0.3
+ },
+ {
+  "click": ".menu-item[title^=\"New temporary conversation\"]"
+ },
  {
   "wait": 1.2
  },

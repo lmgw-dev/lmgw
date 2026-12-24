@@ -110,6 +110,7 @@ async fn the_spa_is_served_at_the_root_and_the_api_backs_its_pages() {
         "/chat",
         "/audio-lab",
         "/image-lab",
+        "/video-lab",
         "/decision-lab",
         "/documents-lab",
         "/voice-lab",
@@ -162,6 +163,7 @@ async fn the_spa_is_served_at_the_root_and_the_api_backs_its_pages() {
         // being wired up is a page with an empty picker.
         "/audio-lab/api/models",
         "/image-lab/api/models",
+        "/video-lab/api/models",
         "/voice-lab/api/sentences",
         "/voice-lab/api/rounds",
         "/voice-lab/api/samples",
@@ -705,6 +707,51 @@ async fn local_model_set_saves_the_cache_ram_control() {
     assert!(!chat_argv(m).iter().any(|a| a == "--cache-ram"));
 }
 
+/// The editor's "Lookup tables" control: each choice is the value the
+/// select posts, saved and rendered as `--lazy-mode`; "Server default"
+/// clears it, so llama.cpp's own default applies.
+#[tokio::test]
+async fn local_model_set_saves_the_lookup_tables_control() {
+    let state = AppState::init_for_tests().await.unwrap();
+    let id = store::insert_local_model(&state.db, &local("qwen4", "qwen4.gguf"))
+        .await
+        .unwrap();
+    state.reload_snapshot().await.unwrap();
+    let base = serve(state.clone()).await;
+    let saved = || async {
+        store::list_local_models(&state.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.model_id == "qwen4")
+            .unwrap()
+    };
+
+    for value in ["off", "on", "auto"] {
+        let (status, body) = op(
+            &base,
+            "local_model_set",
+            json!({"action": "update", "id": id, "lazy_mode": value}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let m = saved().await;
+        assert_eq!(m.params.lazy_mode.as_deref(), Some(value));
+        assert!(has_pair(&chat_argv(m), "--lazy-mode", value), "{value}");
+    }
+
+    let (status, body) = op(
+        &base,
+        "local_model_set",
+        json!({"action": "update", "id": id, "clear": "lazy_mode"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let m = saved().await;
+    assert_eq!(m.params.lazy_mode, None);
+    assert!(!chat_argv(m).iter().any(|a| a == "--lazy-mode"));
+}
+
 /// The unified-KV controls (unified-KV design §3.1) — same "form field name
 /// bound to a struct field" reasoning as the tests above, through the same
 /// op the editor's select and per-slot-cap input post to.
@@ -912,7 +959,7 @@ async fn mcp_server_create_round_trips_through_config_plane() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("http/sse servers need a url"),
+            .contains("A URL is needed"),
         "{body}"
     );
     assert_eq!(
@@ -1170,9 +1217,9 @@ async fn the_container_prefix_is_validated_and_a_change_says_what_it_does_not_do
     assert_eq!(status, 200, "{body}");
     let message = body["message"].as_str().unwrap_or_default();
     assert!(
-        message.contains("1 model container(s) are running")
+        message.contains("while 1 model container is running")
             && message.contains("reconciliation")
-            && message.contains("stop the running models"),
+            && message.contains("Stop the running models"),
         "the change has to name what it leaves behind: {message}"
     );
 }
@@ -2204,7 +2251,7 @@ async fn hold_set_op_round_trips_and_a_bad_active_is_a_readable_400() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("pass active: true or false"),
+            .contains("Pass active: true or false"),
         "{body}"
     );
 
@@ -2214,7 +2261,7 @@ async fn hold_set_op_round_trips_and_a_bad_active_is_a_readable_400() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("pass active: true or false"),
+            .contains("Pass active: true or false"),
         "{body}"
     );
 }

@@ -14,6 +14,7 @@ use crate::widgets::{use_toasts, Ico, Icon, NumberRow, PrefGroup};
 use super::knowledge::use_kb;
 use lmgw_chat_ui::knowledge_source::{SourceModal, SourceRef};
 
+use crate::widgets::Busy;
 use lmgw_api_types::knowledge::{KnowledgeExcerpt as Excerpt, KnowledgeSearchResult as Retrieval};
 
 /// The budget as typed: empty for none, else a whole number of tokens.
@@ -53,7 +54,7 @@ pub fn SearchTab() -> impl IntoView {
             }
             Ok(None) => {}
             Err(e) => {
-                toasts.err(e);
+                toasts.err_for("Search", e);
                 return;
             }
         }
@@ -64,14 +65,14 @@ pub fn SearchTab() -> impl IntoView {
                     .await;
             if !ctx.scope.alive() {
                 if let Err(e) = res {
-                    toasts.err(e.to_string());
+                    toasts.err_for("Search", e);
                 }
                 return;
             }
             busy.set(false);
             match res {
                 Ok(r) => result.set(Some(r)),
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Search", e),
             }
         });
     };
@@ -98,8 +99,8 @@ pub fn SearchTab() -> impl IntoView {
                 <button
                     type="button"
                     class="btn suggested pill"
-                    disabled=move || busy.get() || query.with(|q| q.trim().is_empty())
-                    on:click=move |_| run()
+                    disabled=move || query.with(|q| q.trim().is_empty()) aria-disabled=Busy::new(busy).aria_disabled() aria-busy=Busy::new(busy).aria_busy()
+                    on:click=Busy::new(busy).press(move |_| run())
                 >
                     {move || if busy.get() { "Searching…" } else { "Search" }}
                 </button>

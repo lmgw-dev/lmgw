@@ -45,7 +45,7 @@ pub struct ConvertOptions {
     pub pages: Option<String>,
     /// Whether a model reads pages tier 0 reads badly. Absent: the setting
     /// (`missing_or_tables` once a page-reading model is chosen under
-    /// Settings › Documents, off without one).
+    /// Settings › Document conversion, off without one).
     pub model_help: Option<ModelHelp>,
     pub ocr: Ocr,
     /// tesseract language codes (`eng`, `deu`) text recognition reads: at
@@ -69,7 +69,7 @@ pub struct ConvertOptions {
     /// (docling's `images_scale`, default 2.0, so 144 dpi). More than 0.
     pub images_scale: f64,
     /// Describe each exported picture with the picture-description model
-    /// (Settings › Documents, "Describe pictures with"): one call per
+    /// (Settings › Document conversion, "Describe pictures with"): one call per
     /// picture, as the request's key. No model chosen: the pictures stay
     /// without a description and a `model_not_chosen` note says so.
     pub describe_pictures: bool,
@@ -455,7 +455,7 @@ pub enum ErrorCode {
     /// A docling `http` source whose host answered an HTTP error; the message
     /// has the status only (`source_http_status`).
     SourceHttpStatus,
-    /// The file needs a model and none is chosen under Settings › Documents
+    /// The file needs a model and none is chosen under Settings › Document conversion
     /// (an audio or video file without a speech-to-text model, WP7). 415,
     /// as a format with no tool is.
     ModelNotChosen,

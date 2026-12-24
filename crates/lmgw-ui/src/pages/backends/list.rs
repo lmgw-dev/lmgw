@@ -17,7 +17,7 @@ use lmgw_api_types::builds::{BuildRunStatus, BuildView};
 use super::route::Sel;
 use super::{engine_label, extra_short, phase_label, use_bk, Bk};
 use crate::widgets::list_pane::{
-    GroupHead, ListBox, ListHead, ListNav, ListNotice, ListRefs, ListSearch,
+    GroupHead, ListBox, ListEmpty, ListHead, ListNav, ListNotice, ListRefs, ListSearch,
 };
 use crate::widgets::{filter_words, Dot, Ico, Icon, ListRow, MenuItem, RowMenu};
 
@@ -35,14 +35,14 @@ pub fn display_name(v: &BuildView) -> String {
 pub fn build_state(v: &BuildView, live: Option<&super::LiveRun>) -> (Dot, String) {
     if let Some(l) = live {
         let word = match (l.detail.phase, l.percent) {
-            (lmgw_api_types::builds::BuildPhase::Waiting, _) => "waiting".to_string(),
+            (lmgw_api_types::builds::BuildPhase::Waiting, _) => "Waiting".to_string(),
             (p, Some(pct)) => format!("{} {pct}%", phase_label(p)),
             (p, None) => phase_label(p).to_string(),
         };
         return (Dot::Busy, word);
     }
     let Some(r) = v.last_run.as_ref() else {
-        return (Dot::Stopped, "never run".to_string());
+        return (Dot::Stopped, "Never run".to_string());
     };
     let dot = match r.status {
         BuildRunStatus::Running => Dot::Busy,
@@ -65,7 +65,7 @@ pub fn build_meta(v: &BuildView) -> String {
         n => parts.push(format!("+ {n} extras")),
     }
     if v.update.as_ref().is_some_and(|u| u.has_update()) {
-        parts.push("update".to_string());
+        parts.push("Update available".to_string());
     }
     parts.join(" · ")
 }
@@ -126,6 +126,7 @@ pub fn ListPane(
     });
 
     let nav = ListNav::new(refs, order, sel, narrow, open, |s: &Sel| s.path());
+    bk.list_nav.set(Some(nav));
 
     let sub = move || {
         let Some(n) = bk.builds.with(|b| b.as_ref().map(Vec::len)) else {
@@ -312,28 +313,30 @@ pub fn ListPane(
         />
         <ListNotice
             error=bk.builds_err
-            stale=Signal::derive(move || bk.builds.with(Option::is_some))
-            failed="Loading the builds failed: "
-            refresh_failed="Refreshing the builds failed: "
+            what="the build list"
             retry=Callback::new(move |()| bk.load_builds())
         />
         <ListBox nav=nav label="Builds and images" class="bk-list">
-            <GroupHead label="Builds" n=Signal::derive(move || shown.with(Vec::len))/>
-            <Show when=move || !loaded() && bk.builds_err.with(Option::is_none)>
-                <div class="mlist-empty-class">"Loading…"</div>
-            </Show>
-            <Show when=move || loaded() && shown.with(Vec::is_empty)>
-                <div class="mlist-empty-class">
-                    {move || {
-                        let q = query.get();
-                        if q.trim().is_empty() {
-                            "No builds yet: start one with +, or from a repository on the right.".to_string()
-                        } else {
-                            format!("No build matches \u{201c}{}\u{201d}", q.trim())
-                        }
-                    }}
-                </div>
-            </Show>
+            // No count until the list is read: a 0 before it would say none.
+            {move || {
+                if loaded() {
+                    view! { <GroupHead label="Builds" n=Signal::derive(move || shown.with(Vec::len))/> }
+                        .into_any()
+                } else {
+                    view! { <GroupHead label="Builds"/> }.into_any()
+                }
+            }}
+            <ListEmpty
+                loaded=Signal::derive(loaded)
+                error=bk.builds_err
+                empty=Signal::derive(move || shown.with(Vec::is_empty))
+                query=query
+                things="builds"
+                action="start one with +, or from a repository on the right"
+                what="the build list"
+                retry=Callback::new(move |()| bk.load_builds())
+                in_group=true
+            />
             // Keyed by the build: a re-read list updates the row in place.
             <For each=move || shown.get() key=|id| *id let:id>
                 {build_row(id)}
@@ -419,12 +422,12 @@ mod tests {
     #[test]
     fn a_build_never_run_says_so_and_a_failed_one_is_red() {
         let mut v = view_of("demo", "master");
-        assert_eq!(build_state(&v, None), (Dot::Stopped, "never run".into()));
+        assert_eq!(build_state(&v, None), (Dot::Stopped, "Never run".into()));
         v.last_run = Some(BuildRun {
             status: BuildRunStatus::Failed,
             ..BuildRun::default()
         });
-        assert_eq!(build_state(&v, None), (Dot::Error, "failed".into()));
+        assert_eq!(build_state(&v, None), (Dot::Error, "Failed".into()));
         v.last_run = Some(BuildRun {
             status: BuildRunStatus::Succeeded,
             ..BuildRun::default()

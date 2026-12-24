@@ -26,7 +26,11 @@ pub struct McpSettingsPatch {
 }
 
 /// Apply `p` to `m`, or say why not (nothing is applied then).
-pub fn apply_mcp_settings(m: &mut McpSettings, p: McpSettingsPatch) -> Result<(), String> {
+pub fn apply_mcp_settings(
+    m: &mut McpSettings,
+    p: McpSettingsPatch,
+) -> Result<(), crate::principal::Refusal> {
+    use crate::principal::Refusal;
     let mut next = *m;
     if let Some(v) = p.host_max_message_mb {
         next.host_max_message_mb = v;
@@ -39,21 +43,25 @@ pub fn apply_mcp_settings(m: &mut McpSettings, p: McpSettingsPatch) -> Result<()
     }
     if let Some(v) = p.task_poll_interval_s {
         if v == 0 {
-            return Err(
-                "mcp.task_poll_interval_s must be at least 1 (seconds between two \
-                        tasks/get of a task whose server suggests no pollInterval)"
-                    .into(),
-            );
+            return Err(Refusal::invalid(
+                "mcp.task_poll_interval_s",
+                "The task poll interval must be at least 1 second (between two tasks/get of a \
+                 task whose server suggests no pollInterval)",
+            ));
         }
         next.task_poll_interval_s = v;
     }
     if next.host_max_message_mb == 0 && next.host_max_frame_mb == 0 {
-        return Err(
-            "mcp.host_max_message_mb and mcp.host_max_frame_mb cannot both be 0 — a frame would \
-             then be unbounded, and the WebSocket library reserves a frame's declared size \
-             before reading it"
-                .into(),
-        );
+        return Err(Refusal::invalid(
+            if p.host_max_frame_mb.is_some() {
+                "mcp.host_max_frame_mb"
+            } else {
+                "mcp.host_max_message_mb"
+            },
+            "The largest message and the largest frame cannot both be 0 — a frame would then \
+             be unbounded, and the WebSocket library reserves a frame's declared size before \
+             reading it",
+        ));
     }
     *m = next;
     Ok(())
@@ -85,8 +93,13 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
-        assert!(e.contains("mcp.host_max_message_mb"), "{e}");
+        .unwrap_err()
+        .keyed();
+        assert!(
+            e.starts_with("mcp.host_max_frame_mb: ")
+                && e.contains("The largest message and the largest frame"),
+            "{e}"
+        );
         assert_eq!(m, McpSettings::default());
         apply_mcp_settings(
             &mut m,
@@ -110,7 +123,8 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
+        .unwrap_err()
+        .keyed();
         assert!(e.contains("mcp.task_poll_interval_s"), "{e}");
         assert_eq!(m, McpSettings::default());
         apply_mcp_settings(

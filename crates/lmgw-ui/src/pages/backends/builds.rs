@@ -12,15 +12,13 @@ use lmgw_api_types::builds::{
 use super::editor::EditorSeed;
 use super::reports::MergeReportView;
 use super::{
-    ago, engine_label, extra_short, local_ts, run_duration, run_tag, sha7, status_chip, tag_only,
+    ago, engine_label, extra_short, run_duration, run_tag, sha7, status_chip, tag_only, tip_ts,
     use_bk, Bk, LogTarget,
 };
 use crate::backends_api as api;
 use crate::fmt::fmt_bytes;
 use crate::scope::Scope;
-use crate::widgets::{
-    ActionRow, ConfirmButton, MenuItem, Modal, ModalFooter, PrefGroup, RowMenu, StackRow,
-};
+use crate::widgets::{ActionRow, MenuItem, Modal, ModalFooter, PrefGroup, RowMenu, StackRow};
 
 /// Runs per history page. Said on the page ("the newest 10") and paged
 /// further back with `before`, never a silent cap.
@@ -102,7 +100,7 @@ pub fn update_tooltip(u: &UpdateStatus) -> String {
         lines.push(format!(
             "checked {} ({})",
             ago(&u.checked_at),
-            local_ts(&u.checked_at)
+            tip_ts(&u.checked_at)
         ));
     }
     lines.join("\n")
@@ -120,7 +118,7 @@ pub fn update_flags(u: &UpdateStatus) -> impl IntoView {
         view! {
             <span class="chip warn bk-flag" title=title.clone()>
                 <span class="dot"></span>
-                "update"
+                "Update"
             </span>
         }
     });
@@ -159,7 +157,7 @@ pub fn duplicate(bk: Bk, id: i64, name: String) {
                     None => bk.toasts.ok(format!("{name}: duplicated")),
                 }
             }
-            Err(e) => bk.toasts.err(format!("{name}: {e}")),
+            Err(e) => bk.toasts.err_for(&format!("Duplicating {name}"), e),
         }
     });
 }
@@ -231,7 +229,9 @@ pub fn UpdateGroup(id: i64, v: Memo<BuildView>, name: Memo<String>) -> impl Into
         })
     };
     view! {
-        <PrefGroup title="Updates" suffix=ViewFn::from(suffix)>
+        // The suffix as a reactive view: the group renders it once,
+        // untracked, so a plain call would read the build only that once.
+        <PrefGroup title="Updates" suffix=ViewFn::from(move || suffix)>
             {move || match v.with(|v| v.update.clone()) {
                 Some(u) if u.has_update() => {
                     let checked = if u.checked_at.is_empty() {
@@ -239,7 +239,7 @@ pub fn UpdateGroup(id: i64, v: Memo<BuildView>, name: Memo<String>) -> impl Into
                     } else {
                         format!("checked {}", ago(&u.checked_at))
                     };
-                    let checked_title = local_ts(&u.checked_at);
+                    let checked_title = tip_ts(&u.checked_at);
                     view! {
                         <div class="prow notice-row warn bk-upd-head" title=checked_title>
                             <b class="spacer">"Newer inputs than the last verified run"</b>
@@ -279,7 +279,7 @@ pub fn UpdateGroup(id: i64, v: Memo<BuildView>, name: Memo<String>) -> impl Into
                         .into_any()
                 }
                 Some(u) => {
-                    let checked_title = local_ts(&u.checked_at);
+                    let checked_title = tip_ts(&u.checked_at);
                     let head = if u.errors.is_empty() {
                         format!("Up to date as of {}", ago(&u.checked_at))
                     } else {
@@ -527,7 +527,7 @@ fn RunRow(run: BuildRun, ctx: RunCtx) -> impl IntoView {
         || (run.image_id.is_some() && ctx.current_image.with_untracked(|c| *c == run.image_id));
     let verified = matches!(status, BuildRunStatus::Succeeded | BuildRunStatus::UpToDate);
     let run_sv = StoredValue::new(run.clone());
-    let started_title = local_ts(&run.started_at);
+    let started_title = tip_ts(&run.started_at);
     let error_title = run.error.clone().unwrap_or_default();
 
     let open_log = move || {
@@ -651,7 +651,7 @@ fn promote(ctx: RunCtx, run_id: i64) {
                     }));
                 }
             }
-            Err(e) => bk.toasts.err(format!("make current: {e}")),
+            Err(e) => bk.toasts.err_for("Making it current", e),
         }
     });
 }
@@ -680,7 +680,7 @@ fn verify(ctx: RunCtx, run_id: i64) {
                 }
                 bk.load_builds();
             }
-            Err(e) => bk.toasts.err(format!("verify: {e}")),
+            Err(e) => bk.toasts.err_for("Verifying", e),
         }
     });
 }
@@ -693,15 +693,19 @@ pub fn delete_image(bk: Bk, image: String) {
         match api::container_image_delete(image.clone(), false).await {
             Ok(r) => {
                 bk.images_notice.set(None);
-                bk.toasts.ok(if r.removed.is_empty() {
-                    "nothing was removed".to_string()
-                } else {
-                    format!("removed {}", r.removed.join(", "))
-                });
+                bk.toasts.ok_for(
+                    "Deleting the image",
+                    if r.removed.is_empty() {
+                        "Nothing was removed".to_string()
+                    } else {
+                        format!("Removed {}", r.removed.join(", "))
+                    },
+                );
                 bk.load_builds();
                 bk.load_images();
             }
             Err(e) => {
+                bk.image_focus.set(None);
                 let msg = format!("{} was not deleted: {e}", sha7(&image));
                 bk.images_notice.set(Some(msg.clone()));
                 bk.toasts.err(msg);
@@ -792,15 +796,23 @@ pub fn DeleteBuildModal() -> impl IntoView {
             bk.deleting.set(None);
         }
     });
+    // Why the delete did not go through, said in the dialog.
+    let error = RwSignal::new(None::<String>);
+    let nav = crate::widgets::list_pane::Nav::new();
     view! {
-        <Modal open=open title="Delete build">
-            {move || bk.deleting.get().map(|v| view! { <DeleteBody v=v open=open/> })}
+        <Modal open=open title="Delete build" error=error>
+            {move || bk.deleting.get().map(|v| view! { <DeleteBody v=v open=open error=error nav=nav/> })}
         </Modal>
     }
 }
 
 #[component]
-fn DeleteBody(v: BuildView, open: RwSignal<bool>) -> impl IntoView {
+fn DeleteBody(
+    v: BuildView,
+    open: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    nav: crate::widgets::list_pane::Nav,
+) -> impl IntoView {
     let bk = use_bk();
     let with_images = RwSignal::new(false);
     let busy = RwSignal::new(false);
@@ -837,12 +849,20 @@ fn DeleteBody(v: BuildView, open: RwSignal<bool>) -> impl IntoView {
             ..Default::default()
         };
         let name = name_sv.get_value();
+        // The open build deleted: its neighbour among the rows as the list
+        // shows them is selected, the list holding the focus.
+        let plan = bk
+            .list_nav
+            .get_untracked()
+            .map(|n| n.before_delete(&super::route::Sel::Build(id)));
         spawn_local(async move {
             let res = api::build_set(&args).await;
-            busy.set(false);
+            busy.try_set(false);
+            let deleted = res.is_ok();
             match res {
                 Ok(r) => {
-                    bk.toasts.ok(format!("deleted '{name}'"));
+                    bk.toasts
+                        .ok_for("Deleting the build", format!("Deleted '{name}'"));
                     bk.load_builds();
                     if delete_left_something_to_say(&r) {
                         done.try_set(Some(r));
@@ -850,7 +870,14 @@ fn DeleteBody(v: BuildView, open: RwSignal<bool>) -> impl IntoView {
                         open.try_set(false);
                     }
                 }
-                Err(e) => bk.toasts.err(format!("{name}: {e}")),
+                Err(e) => {
+                    error.try_set(Some(crate::widgets::err_line("Deleting the build", e)));
+                }
+            }
+            if let Some(plan) = plan {
+                plan.finish(nav, deleted, |next| {
+                    next.map_or_else(|| "/backends".to_string(), |s| s.path())
+                });
             }
         });
     });
@@ -893,16 +920,18 @@ fn DeleteBody(v: BuildView, open: RwSignal<bool>) -> impl IntoView {
                 "Also delete its images (any image still in use is kept, and said so)"
             </label>
             <ModalFooter>
-                <button class="btn ghost" on:click=move |_| open.set(false)>
+                <button class="btn ghost" data-autofocus on:click=move |_| open.set(false)>
                     "Keep it"
                 </button>
-                <ConfirmButton
-                    label="Delete build"
-                    confirm=format!("Delete '{}'?", name_sv.get_value())
+                <button
+                    type="button"
                     class="btn danger"
-                    disabled=Signal::derive(move || busy.get())
-                    on_confirm=confirm
-                />
+                    aria-disabled=move || busy.get().then_some("true")
+                    aria-busy=move || busy.get().then_some("true")
+                    on:click=move |_| confirm.run(())
+                >
+                    {move || if busy.get() { "Deleting…" } else { "Delete build" }}
+                </button>
             </ModalFooter>
         </Show>
     }

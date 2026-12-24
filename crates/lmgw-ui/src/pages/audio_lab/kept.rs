@@ -119,7 +119,7 @@ impl Lab {
             Ok(f) => f,
             Err(e) => {
                 self.toasts
-                    .err(format!("this run's form does not read: {e}"));
+                    .err(format!("This run's form does not read: {e}"));
                 return;
             }
         };
@@ -168,9 +168,7 @@ impl Lab {
                         f.asr_file_name.set(file.name());
                         f.asr_file.set_value(Some(file));
                     }
-                    Err(e) => self
-                        .toasts
-                        .err(format!("the kept upload did not load: {e}")),
+                    Err(e) => self.toasts.err_for("Loading the kept upload", e),
                 }
             });
         }
@@ -201,8 +199,9 @@ impl Lab {
                 Some(id)
             }
             Err(e) => {
-                self.toasts
-                    .err(format!("the run could not be kept, nothing was sent: {e}"));
+                self.toasts.err(format!(
+                    "The run could not be kept, so nothing was sent: {e}"
+                ));
                 self.settle();
                 self.running.set(false);
                 self.aborter.set_value(None);
@@ -240,7 +239,7 @@ impl Lab {
             }
             Err(e) => {
                 self.history.note(id, format!("not kept: {}", why()));
-                self.toasts.err(format!("the kept run did not load: {e}"));
+                self.toasts.err_for("Loading the kept run", e);
             }
         }
     }

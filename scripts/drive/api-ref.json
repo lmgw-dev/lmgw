@@ -1,5 +1,8 @@
 [
  {
+  "js": "'The API reference: the old ?op= link, list clicks between operations, a chat completion streamed from the tester to the alias mock-chat (its frames grow, its text assembles), Copy as curl with a pasted key (the $LMGW_KEY placeholder, never the key), a multipart operation\\'s file input, Stop and Send again, and leaving the page while a stream runs. SETUP: scripts/mock-openai.py on a port, then scripts/drive/api-ref-setup.sh <dir>.token http://<addr> <port> (the alias mock-chat on that mock). Sizes: 1152x768 and 800x600 (a one-pane window goes back to the list before each list click). Run: scripts/ui-drive.py scripts/drive/api-ref.json --dsf 1.25 --token-file <dir>.token --base http://<addr> --podman-guard <prefix>'"
+ },
+ {
   "nav": "/api-reference?op=get_api_status"
  },
  {
@@ -7,8 +10,15 @@
   "label": "the list has the operations from the live OpenAPI doc"
  },
  {
-  "expect": "document.querySelector('.api-hero h1')?.textContent === '/api/status'",
+  "expect": "document.querySelector('.api-hero h2')?.textContent === '/api/status'",
   "label": "the old ?op= link selects operation A (get_api_status)"
+ },
+ {
+  "js": "(() => { if (document.querySelector('.mlist-pane').getClientRects().length) return 'two panes: the list is shown'; document.querySelector('.mdetail-pane button[aria-label=\"Back to the operations\"]').click(); return 'one pane: back to the list'; })()"
+ },
+ {
+  "until": "document.querySelector('.api-row')?.getClientRects().length",
+  "timeout": 5
  },
  {
   "click": ".api-row[data-op='post_v1_chat_completions']"
@@ -17,8 +27,15 @@
   "wait": 0.3
  },
  {
-  "expect": "document.querySelector('.api-hero h1')?.textContent === '/v1/chat/completions'",
+  "expect": "document.querySelector('.api-hero h2')?.textContent === '/v1/chat/completions'",
   "label": "list click switches A to B (post_v1_chat_completions)"
+ },
+ {
+  "js": "(() => { if (document.querySelector('.mlist-pane').getClientRects().length) return 'two panes: the list is shown'; document.querySelector('.mdetail-pane button[aria-label=\"Back to the operations\"]').click(); return 'one pane: back to the list'; })()"
+ },
+ {
+  "until": "document.querySelector('.api-row')?.getClientRects().length",
+  "timeout": 5
  },
  {
   "click": ".api-row[data-op='get_api_status']"
@@ -27,8 +44,15 @@
   "wait": 0.3
  },
  {
-  "expect": "document.querySelector('.api-hero h1')?.textContent === '/api/status'",
+  "expect": "document.querySelector('.api-hero h2')?.textContent === '/api/status'",
   "label": "list click switches B back to A with no panic"
+ },
+ {
+  "js": "(() => { if (document.querySelector('.mlist-pane').getClientRects().length) return 'two panes: the list is shown'; document.querySelector('.mdetail-pane button[aria-label=\"Back to the operations\"]').click(); return 'one pane: back to the list'; })()"
+ },
+ {
+  "until": "document.querySelector('.api-row')?.getClientRects().length",
+  "timeout": 5
  },
  {
   "click": ".api-row[data-op='post_v1_chat_completions']"
@@ -114,6 +138,13 @@
   "nth": 0
  },
  {
+  "js": "(() => { if (document.querySelector('.mlist-pane').getClientRects().length) return 'two panes: the list is shown'; document.querySelector('.mdetail-pane button[aria-label=\"Back to the operations\"]').click(); return 'one pane: back to the list'; })()"
+ },
+ {
+  "until": "document.querySelector('.api-row')?.getClientRects().length",
+  "timeout": 5
+ },
+ {
   "click": ".api-row[data-op='post_v1_audio_transcriptions']"
  },
  {
@@ -122,6 +153,13 @@
  {
   "expect": "!!document.querySelector('.api-try input[type=file]')",
   "label": "a multipart op (post_v1_audio_transcriptions) shows a file input"
+ },
+ {
+  "js": "(() => { if (document.querySelector('.mlist-pane').getClientRects().length) return 'two panes: the list is shown'; document.querySelector('.mdetail-pane button[aria-label=\"Back to the operations\"]').click(); return 'one pane: back to the list'; })()"
+ },
+ {
+  "until": "document.querySelector('.api-row')?.getClientRects().length",
+  "timeout": 5
  },
  {
   "click": ".api-row[data-op='post_v1_chat_completions']"

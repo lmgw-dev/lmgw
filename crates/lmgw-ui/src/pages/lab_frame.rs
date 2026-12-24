@@ -26,8 +26,11 @@ use leptos::html;
 use leptos::prelude::*;
 use lmgw_api_types::lab_store::LabUsage;
 
-use super::lab_history::{clear_confirm, kept_note, kept_title};
-use crate::widgets::{popover, ConfirmButton, HeadBar, Ico, Icon, Popover, Side, SplitPane};
+use super::lab_history::{clear_consequence, kept_note, kept_title};
+use crate::widgets::{
+    err_line, fig_or_dash, popover, ConfirmDelete, HeadBar, Ico, Icon, Popover, Side, SplitPane,
+    StatusPage,
+};
 
 /// The main pane's floor beside the reference panel: a 1600px pane less the
 /// panel's 360px ceiling. Below it the panel folds to its rail.
@@ -51,6 +54,94 @@ pub(super) enum Check {
 /// own is needed.
 pub(super) fn stop_counts(detail: i32) -> bool {
     detail < 2
+}
+
+/// A line a lab's own check writes lower case as a toast says it: a
+/// sentence, its first letter upper case (the shared form checks write
+/// sentences already: "Seed: 'x' is not a number").
+pub(super) fn sentence(line: &str) -> String {
+    let mut c = line.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// The audio.cpp families' display names ("ACE-Step" for `ace_step`), from
+/// the gateway's cached spec catalog, read once (the read never goes to the
+/// network). A family the catalog does not name has none: a lab shows no
+/// family pill for it rather than the family's key.
+pub(super) fn audio_family_names() -> RwSignal<std::collections::HashMap<String, String>> {
+    let names = RwSignal::new(std::collections::HashMap::new());
+    crate::scope::Scope::new().spawn(async move {
+        if let Ok(c) = crate::api::get::<lmgw_api_types::AudioCatalog>("/api/audio/catalog").await {
+            names.set(
+                c.families
+                    .into_iter()
+                    .filter(|f| !f.display_name.trim().is_empty())
+                    .map(|f| (f.family, f.display_name))
+                    .collect(),
+            );
+        }
+    });
+    names
+}
+
+/// Run `read` each time lmgw answers again after an outage (never on the
+/// first open): a lab's own reads that failed meanwhile come back by
+/// themselves.
+pub(super) fn on_reconnect(read: impl Fn() + 'static) {
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() {
+            read();
+        }
+        n
+    });
+}
+
+/// A dialog that asks before something of a lab is deleted, and where that
+/// delete stands: what [`ConfirmDelete`] takes, kept by whoever deletes.
+#[derive(Clone, Copy)]
+pub(super) struct Asking {
+    pub open: RwSignal<bool>,
+    pub busy: RwSignal<bool>,
+    pub error: RwSignal<Option<String>>,
+}
+
+impl Asking {
+    pub fn new() -> Self {
+        Self {
+            open: RwSignal::new(false),
+            busy: RwSignal::new(false),
+            error: RwSignal::new(None),
+        }
+    }
+
+    /// The delete starts: `false` while one is already out (a second press).
+    pub fn start(self) -> bool {
+        if self.busy.try_get_untracked().unwrap_or(true) {
+            return false;
+        }
+        self.busy.set(true);
+        self.error.set(None);
+        true
+    }
+
+    /// Its answer: the dialog closes, or says why it did not go through
+    /// ("Clearing the history failed: …").
+    pub fn done(self, action: &str, res: Result<(), String>) {
+        self.busy.try_set(false);
+        match res {
+            Ok(()) => {
+                self.open.try_set(false);
+            }
+            Err(e) => {
+                self.error.try_set(Some(err_line(action, e)));
+            }
+        }
+    }
 }
 
 /// Which column a one-column (narrow) lab shows.
@@ -297,6 +388,50 @@ pub(super) fn TaskMenu(
     }
 }
 
+/// The header bar's Facts button: in a pane too narrow for a lab's pills
+/// (its model's facts, its state) beside the title and the controls, the
+/// pills fold (`.lab-fold`, the Decision lab's `.dl-facts-inline`; each
+/// lab's width rule in app.css) and this button opens the same pills in a
+/// popover, so the header keeps its one line. `btn_class` names the button
+/// for that rule; `tone` ("warn", "err" or "") marks it for a pill that
+/// warns.
+#[component]
+pub(super) fn FactsMenu(
+    /// How many pills there are; no button without one.
+    #[prop(into)]
+    n: Signal<usize>,
+    #[prop(into)] tone: Signal<&'static str>,
+    btn_class: &'static str,
+    #[prop(into)] title: TextProp,
+    /// The pills, as the popover shows them.
+    #[prop(into)]
+    pills: ViewFn,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let btn: NodeRef<html::Button> = NodeRef::new();
+    // Named: a `>` inside a `view!` attribute closure ends the tag.
+    let any = move || n.get() != 0;
+    view! {
+        <Show when=any>
+            <button
+                type="button"
+                class=move || format!("btn flat sm {btn_class} {}", tone.get())
+                node_ref=btn
+                title=title.clone()
+                aria-haspopup="dialog"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <Icon ico=Ico::Info/>
+                {move || format!("Facts {}", n.get())}
+            </button>
+        </Show>
+        <Popover open=open anchor=btn class="dl-facts-pop">
+            <div class="dl-facts">{pills.run()}</div>
+        </Popover>
+    }
+}
+
 /// What a lab that keeps its results by its own means says about them
 /// (`LabFrame`'s `own_keep`).
 #[derive(Clone, Copy)]
@@ -307,8 +442,8 @@ pub(super) struct OwnKeep {
     pub title: &'static str,
     /// The empty column's text.
     pub empty: &'static str,
-    /// What Clear asks before it deletes them all.
-    pub clear_confirm: Signal<String>,
+    /// What Clear's dialog says goes with them all.
+    pub clear_consequence: Signal<String>,
     pub clear_title: &'static str,
 }
 
@@ -347,12 +482,19 @@ pub(super) fn LabFrame(
     /// Finished runs held (the Clear's count).
     #[prop(into)]
     results_n: Signal<usize>,
+    /// The results' read answered. Before it, and after it failed, the
+    /// count is "—" and the column says nothing about there being no runs:
+    /// the lab's own results say why they are missing.
+    #[prop(into)]
+    results_read: Signal<bool>,
     #[prop(into)] check: Signal<Check>,
     #[prop(into)] run_label: Signal<String>,
     #[prop(into)] running: Signal<bool>,
     on_run: Callback<()>,
     on_stop: Callback<()>,
     on_clear: Callback<()>,
+    /// Clear's dialog and its delete: the lab's `on_clear` answers it.
+    clear: Asking,
     view: RwSignal<LabView>,
     /// The lab keeps its runs on the server (the lab store): its usage, `None`
     /// until it was read. `results_n` is then the kept groups, the run in
@@ -373,6 +515,12 @@ pub(super) fn LabFrame(
     /// Voices lab's library); [`SIDE_FOLDS_BELOW`] otherwise.
     #[prop(optional)]
     side_folds_below: Option<u32>,
+    /// A card the results column draws besides the runs `results_n` counts
+    /// (a round that failed, a run in flight before its group is kept, an
+    /// answer whose group went while it came): while it shows, the column's
+    /// empty page does not.
+    #[prop(optional, into)]
+    also_shown: Option<Signal<bool>>,
     /// The empty results column's glyph.
     glyph: Ico,
     /// The empty results column's sentence; a lab with `own_keep` says its
@@ -383,6 +531,7 @@ pub(super) fn LabFrame(
     let is_kept = kept.is_some();
     let usage = move || kept.and_then(|k| k.get());
     let shown_n = move || results_n.get() + usize::from(running.get() && !is_kept);
+    let count = move || fig_or_dash(results_read.get().then(shown_n));
     let note = move || match check.get() {
         Check::Ready(s) => ("action-note", s),
         Check::Needs(s) => ("action-note needs", s),
@@ -390,6 +539,27 @@ pub(super) fn LabFrame(
     };
     let ready = move || matches!(check.get(), Check::Ready(_));
     let any_held = move || results_n.get() > 0;
+    let clear_title = match own_keep {
+        Some(own) => own.clear_title,
+        // The server's copy goes.
+        None if is_kept => "Delete this lab's whole kept history on the server",
+        None => "Drop every finished result of this session",
+    };
+    let clear_consequence = Signal::derive(move || match own_keep {
+        Some(own) => own.clear_consequence.get(),
+        None if is_kept => clear_consequence(usage().as_ref(), results_n.get()),
+        // The history is the only copy of a result that was not
+        // downloaded: nothing on the server keeps it.
+        None => format!(
+            "Its {} {} dropped; nothing on the server keeps them.",
+            results_n.get(),
+            if results_n.get() == 1 {
+                "result is"
+            } else {
+                "results are"
+            }
+        ),
+    });
 
     view! {
         <div class="lab-shell density-dense">
@@ -410,11 +580,12 @@ pub(super) fn LabFrame(
                             LabView::Results => "results",
                         }
                     >
-                        <div class="seg lab-seg">
+                        <div class="seg lab-seg" role="group" aria-label="Which column shows">
                             <button
                                 type="button"
                                 class="seg-btn"
                                 class:active=move || view.get() == LabView::Form
+                                aria-pressed=move || (view.get() == LabView::Form).to_string()
                                 on:click=move |_| view.set(LabView::Form)
                             >
                                 "Form"
@@ -423,10 +594,11 @@ pub(super) fn LabFrame(
                                 type="button"
                                 class="seg-btn"
                                 class:active=move || view.get() == LabView::Results
+                                aria-pressed=move || (view.get() == LabView::Results).to_string()
                                 on:click=move |_| view.set(LabView::Results)
                             >
                                 "Results"
-                                <span class="count">{shown_n}</span>
+                                <span class="count">{count}</span>
                             </button>
                         </div>
                         <section class="lab-form">
@@ -481,7 +653,7 @@ pub(super) fn LabFrame(
                                 <div class="results-text">
                                 <span class="results-title">
                                     "Results"
-                                    <span class="count">{shown_n}</span>
+                                    <span class="count">{count}</span>
                                 </span>
                                 {if let Some(own) = own_keep {
                                     view! {
@@ -512,59 +684,28 @@ pub(super) fn LabFrame(
                                 <span class="results-tools">
                                 {results_tools.map(|t| t.run())}
                                 <Show when=any_held>
-                                    {if let Some(own) = own_keep {
-                                        view! {
-                                            <ConfirmButton
-                                                label="Clear"
-                                                confirm=move || own.clear_confirm.get()
-                                                class="btn ghost"
-                                                title=own.clear_title
-                                                on_confirm=on_clear
-                                            />
-                                        }
-                                            .into_any()
-                                    } else if is_kept {
-                                        // The server's copy goes: the confirm
-                                        // names the runs and the files.
-                                        view! {
-                                            <ConfirmButton
-                                                label="Clear"
-                                                confirm=move || {
-                                                    clear_confirm(usage().as_ref(), results_n.get())
-                                                }
-                                                class="btn ghost"
-                                                title="Delete this lab's whole kept history on the server"
-                                                on_confirm=on_clear
-                                            />
-                                        }
-                                            .into_any()
-                                    } else {
-                                        // The history is the only copy of a
-                                        // result that was not downloaded:
-                                        // nothing on the server keeps it.
-                                        view! {
-                                            <ConfirmButton
-                                                label="Clear"
-                                                confirm=move || format!("Drop all {}?", results_n.get())
-                                                class="btn ghost"
-                                                title="Drop every finished result of this session"
-                                                on_confirm=on_clear
-                                            />
-                                        }
-                                            .into_any()
-                                    }}
+                                    <button
+                                        type="button"
+                                        class="btn ghost"
+                                        title=clear_title
+                                        on:click=move |_| clear.open.set(true)
+                                    >
+                                        "Clear"
+                                    </button>
                                 </Show>
                                 </span>
                             </div>
-                            <div class="results-list">
-                                <Show when=move || shown_n() == 0>
-                                    <div class="lab-empty">
-                                        <span class="glyph">
-                                            <Icon ico=glyph/>
-                                        </span>
-                                        <h2>"No runs yet"</h2>
-                                        <p>{own_keep.map_or(empty, |own| own.empty)}</p>
-                                    </div>
+                            <div class="results-list" tabindex="-1">
+                                <Show when=move || {
+                                    results_read.get()
+                                        && shown_n() == 0
+                                        && !also_shown.is_some_and(|s| s.get())
+                                }>
+                                    <StatusPage
+                                        icon=glyph
+                                        title="No runs yet"
+                                        text=own_keep.map_or(empty, |own| own.empty)
+                                    />
                                 </Show>
                                 {results.run()}
                             </div>
@@ -572,6 +713,16 @@ pub(super) fn LabFrame(
                     </div>
                 </div>
             </SplitPane>
+            <ConfirmDelete
+                open=clear.open
+                kind="history"
+                verb="Clear"
+                name=Signal::derive(move || format!("{title} history"))
+                consequence=clear_consequence
+                busy=clear.busy
+                error=clear.error
+                on_confirm=on_clear
+            />
         </div>
     }
 }
@@ -579,6 +730,13 @@ pub(super) fn LabFrame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_line_toasts_as_a_sentence() {
+        assert_eq!(sentence("pick an image to edit"), "Pick an image to edit");
+        assert_eq!(sentence("Already one"), "Already one");
+        assert_eq!(sentence(""), "");
+    }
 
     #[test]
     fn stop_ignores_the_second_click_of_a_double_click() {

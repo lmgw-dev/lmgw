@@ -148,7 +148,7 @@ fn open_in_form(lab: Lab, g: LabGroupView) {
         Ok(f) => f,
         Err(e) => {
             lab.toasts
-                .err(format!("this group's form does not read: {e}"));
+                .err(format!("This group's form does not read: {e}"));
             return;
         }
     };
@@ -217,8 +217,8 @@ pub(super) fn GroupCard(lab: Lab, id: i64) -> impl IntoView {
             if dirty { open.danger() } else { open },
             MenuItem::new("Export as JSONL", move || download(&jsonl, "")),
             MenuItem::new("Export as CSV", move || download(&csv, "")),
-            MenuItem::new("Delete", move || lab.history.delete(id))
-                .danger()
+            MenuItem::new("Delete…", move || lab.history.ask_delete(id))
+                .destructive()
                 .disabled(busy)
                 .title(if busy {
                     "In flight: stop it, or delete it once its answer is in"

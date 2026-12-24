@@ -15,8 +15,18 @@ use lmgw_api_types::{ConnectInfo, GatewayStatus, LogsResponse, ModelsFull, Reque
 use crate::fmt::{age, grouped, hue_for, log_time};
 use crate::live::use_live;
 use crate::model_ops::{LogsButton, ModelRunButtons};
-use crate::widgets::{filter_words, matches_word, CopyBtn, Facet, FacetSet, FilterBar, PageFrame};
-use crate::widgets::{Ico, Icon, MachineCard, PageMode, Section};
+use crate::widgets::{fig_or_dash, filter_words, matches_word, CopyBtn, Facet, FacetSet};
+use crate::widgets::{
+    Dot, FilterBar, Ico, Icon, LoadError, Loading, MachineCard, PageFrame, PageMode,
+};
+use crate::widgets::{Section, StateChip, StateDot};
+
+/// Where the focus goes when a press takes its own button away.
+mod hand_focus;
+/// The run buttons' focus after their row moved.
+mod run_focus;
+/// The checklist an empty install shows in the Running models section.
+mod setup;
 
 const FEED_LIMIT: usize = 25;
 
@@ -25,10 +35,20 @@ pub fn Overview() -> impl IntoView {
     let live = use_live();
 
     let status = LocalResource::new(|| crate::api::get::<GatewayStatus>("/api/status"));
-    let connect = LocalResource::new(|| crate::api::get::<ConnectInfo>("/api/connect"));
+    // The passthrough catalogs in name order: the gateway lists them in no
+    // fixed one, and the lines that name them stay put between reads.
+    let connect = LocalResource::new(|| async {
+        crate::api::get::<ConnectInfo>("/api/connect")
+            .await
+            .map(|mut ci| {
+                ci.catalog_prefixes.sort();
+                ci
+            })
+    });
     // Enabled models of every class, to find the ones with no runtime entry
     // (§8: "one row per enabled-but-not-running model, with a Start action").
     let models = LocalResource::new(|| crate::api::get::<ModelsFull>("/api/models/full"));
+    let conn = crate::live::use_connection();
 
     // Live feed: seeded from the log store, prepended from SSE.
     let feed = RwSignal::new(Vec::<RequestRow>::new());
@@ -45,10 +65,16 @@ pub fn Overview() -> impl IntoView {
             seeded.set(true);
         }
     });
+    // A request came while the page is open: the feed shows from then on,
+    // the setup checklist's or not.
+    let feed_back = RwSignal::new(false);
     Effect::new(move |_| {
         let Some(row) = live.request.get() else {
             return;
         };
+        if !feed_back.get_untracked() {
+            feed_back.set(true);
+        }
         feed.update(|f| {
             if f.first().map(|r| r.log_id) == Some(row.log_id) {
                 return; // duplicate frame (reconnect replay)
@@ -58,26 +84,46 @@ pub fn Overview() -> impl IntoView {
         });
     });
 
-    // Stat tiles: live stats once the bus delivers, else the initial fetch.
+    // Every read again once the live stream is back after an outage: what
+    // failed while the gateway was gone, and the feed it could not fill.
+    let reconnect = crate::live::use_reconnect();
+    Effect::new(move |prev: Option<u64>| {
+        let n = reconnect.get();
+        if prev.is_some() {
+            status.refetch();
+            connect.refetch();
+            models.refetch();
+            seeded.set(false);
+            seed.refetch();
+        }
+        n
+    });
+
+    // Stat tiles: live stats once the bus delivers, else the initial fetch;
+    // `None` until one of them answered ("—" on the tiles).
     let nums = Memo::new(move |_| {
         if let Some(s) = live.stats.get() {
-            (
+            Some((
                 s.active_requests,
                 s.req_last_minute,
                 s.err_last_minute,
                 s.prompt_tokens + s.completion_tokens,
-            )
+            ))
         } else if let Some(Ok(s)) = status.get() {
-            (
+            Some((
                 s.requests.active,
                 s.requests.last_minute,
                 s.requests.errors_last_minute,
                 s.requests.prompt_tokens + s.requests.completion_tokens,
-            )
+            ))
         } else {
-            (0, 0, 0, 0)
+            None
         }
     });
+    let active = move || nums.get().map(|n| n.0);
+    let per_min = move || nums.get().map(|n| n.1);
+    let errors = move || nums.get().map(|n| n.2);
+    let tokens = move || nums.get().map(|n| n.3);
     let uptime = move || {
         status
             .get()
@@ -103,7 +149,48 @@ pub fn Overview() -> impl IntoView {
     let models_ready = Signal::derive(move || matches!(models.get(), Some(Ok(_))));
     let retry_models = Callback::new(move |()| models.refetch());
 
+    // A container that failed to start or ended by itself shows up in the
+    // models list, which drops the entry again at the row's next start: it
+    // is read again whenever the running containers change, and whenever a
+    // Start, Stop or Restart pressed on this page answers (a start that
+    // fails before its container shows in the runtime frame changes no
+    // container). A start a request makes that fails that fast shows at the
+    // next read, not yet at once: no live frame says it.
     let rows = model_rows(live, models);
+    let setup = setup::use_setup(models);
+    // The checklist alone, titled "Getting started", while the install has
+    // no model of any class and nothing runs; once a model exists it stands
+    // above the Running models table, which keeps its title and count.
+    let first_steps = Memo::new(move |_| {
+        setup.shown() && models_ready.get() && !setup.has_model() && rows.with(Vec::is_empty)
+    });
+    // While the checklist shows and nothing was ever requested, the live
+    // feed is not drawn: the state column takes the page.
+    let solo = Memo::new(move |_| {
+        setup.shown()
+            && !feed_back.get()
+            && matches!(seed.get(), Some(Ok(_)))
+            && feed.with(Vec::is_empty)
+    });
+    // A press of a row's Start, Stop or Restart that answered reads the
+    // models again, and its focus follows the row to the other table.
+    run_focus::provide(retry_models, move || rows.track());
+    let rt_keys = Memo::new(move |_| {
+        live.runtime.with(|r| {
+            r.as_ref().map(|v| {
+                v.iter()
+                    .map(|x| (x.class.clone(), x.model_id.clone(), x.state.clone()))
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
+    Effect::new(move |prev: Option<bool>| {
+        let have = rt_keys.with(Option::is_some);
+        if prev == Some(true) {
+            models.refetch();
+        }
+        have
+    });
     let running = Memo::new(move |_| {
         rows.with(|r| {
             r.iter()
@@ -134,32 +221,25 @@ pub fn Overview() -> impl IntoView {
     view! {
         <PageFrame title="Overview" sub=sub mode=PageMode::Fill class="overview">
 
-            {move || match status.get() {
-                Some(Err(e)) if live.stats.with(Option::is_none) => {
-                    Some(
-                        view! {
-                            <div class="chart-err row">
-                                "Could not load the gateway status — " {e.to_string()}
-                                <button class="btn ghost sm" on:click=move |_| status.refetch()>
-                                    "Retry"
-                                </button>
-                            </div>
-                        },
-                    )
-                }
-                _ => None,
-            }}
+            <LoadError
+                what="the gateway status"
+                error=Signal::derive(move || match status.get() {
+                    Some(Err(e)) if live.stats.with(Option::is_none) => Some(e.to_string()),
+                    _ => None,
+                })
+                retry=Callback::new(move |()| status.refetch())
+            />
             <div class="auto-grid fit tile-row">
-                <div class={move || if nums.get().0 > 0 { "tile hot" } else { "tile" }}>
-                    <div class="tile-value">{move || nums.get().0.to_string()}</div>
+                <div class={move || if active().is_some_and(|v| v > 0) { "tile hot" } else { "tile" }}>
+                    <div class="tile-value">{move || fig_or_dash(active())}</div>
                     <div class="tile-label">"Active now"</div>
                 </div>
                 <div class="tile">
-                    <div class="tile-value">{move || nums.get().1.to_string()}</div>
+                    <div class="tile-value">{move || fig_or_dash(per_min())}</div>
                     <div class="tile-label">"Requests / min"</div>
                 </div>
-                <div class={move || if nums.get().2 > 0 { "tile bad" } else { "tile" }}>
-                    <div class="tile-value">{move || nums.get().2.to_string()}</div>
+                <div class={move || if errors().is_some_and(|v| v > 0) { "tile bad" } else { "tile" }}>
+                    <div class="tile-value">{move || fig_or_dash(errors())}</div>
                     <div class="tile-label">"Errors / min"</div>
                 </div>
                 // Counted in memory by this gateway process, so it starts over
@@ -176,7 +256,7 @@ pub fn Overview() -> impl IntoView {
                             .unwrap_or_default()
                     }
                 >
-                    <div class="tile-value">{move || grouped(nums.get().3)}</div>
+                    <div class="tile-value">{move || fig_or_dash(tokens().map(grouped))}</div>
                     <div class="tile-label">"Tokens since start"</div>
                 </div>
             </div>
@@ -197,26 +277,60 @@ pub fn Overview() -> impl IntoView {
                             <WaitingTable rows=fetching/>
                         </Section>
                     </Show>
+                    // Running counts once the runtime frame came; Stopped once
+                    // the models list is in as well.
                     <Section
-                        title="Running models"
-                        count=Signal::derive(move || grouped(running.with(Vec::len) as u64))
+                        title=move || {
+                            if first_steps.get() { "Getting started" } else { "Running models" }
+                        }
+                        count=Signal::derive(move || {
+                            if first_steps.get() {
+                                return String::new();
+                            }
+                            fig_or_dash(
+                                live
+                                    .runtime
+                                    .with(Option::is_some)
+                                    .then(|| grouped(running.with(Vec::len) as u64)),
+                            )
+                        })
                         persist="overview.backends"
                     >
-                        <RunningTable
-                            rows=running
-                            stopped=stopped
-                            fetching=fetching
-                            ready=models_ready
-                            err=models_err
-                            retry=retry_models
-                        />
+                        {move || {
+                            if first_steps.get() {
+                                view! { <setup::SetupList setup=setup/> }.into_any()
+                            } else {
+                                view! {
+                                    <Show when=move || setup.shown()>
+                                        <setup::SetupList setup=setup/>
+                                    </Show>
+                                    <RunningTable
+                                        rows=running
+                                        stopped=stopped
+                                        fetching=fetching
+                                        ready=models_ready
+                                        err=models_err
+                                        retry=retry_models
+                                        connect=connect
+                                    />
+                                }
+                                    .into_any()
+                            }
+                        }}
                     </Section>
                     <Section
                         title="Stopped"
-                        count=Signal::derive(move || grouped(stopped.with(Vec::len) as u64))
+                        count=Signal::derive(move || {
+                            fig_or_dash(
+                                models_ready
+                                    .get()
+                                    .then(|| grouped(stopped.with(Vec::len) as u64)),
+                            )
+                        })
                         summary=Signal::derive(move || stopped.with(|s| class_summary(s)))
                         persist="overview.stopped"
                         default_open=false
+                        lazy=true
                     >
                         <StoppedTable rows=stopped ready=models_ready err=models_err retry=retry_models/>
                     </Section>
@@ -225,18 +339,25 @@ pub fn Overview() -> impl IntoView {
                         summary=Signal::derive(move || connect_summary(connect.get()))
                         persist="overview.connect"
                         default_open=false
+                        lazy=true
                     >
                         <ConnectPanel connect=connect/>
                     </Section>
                 </div>
 
+                <Show when=move || !solo.get()>
                 <section class="ov-feed">
                     // The feed keeps the newest FEED_LIMIT and drops the rest as
                     // new ones arrive; the head says so, and where the rest are.
                     <div class="sec-head">
                         <span class="sec-title ov-title">"Live requests"</span>
+                        // "paused" while the stream is down: nothing new
+                        // arrives until it is back.
                         <span class="sec-summary">
-                            {format!("Latest {FEED_LIMIT} · live · ")}
+                            {move || {
+                                let state = if conn.get().is_down() { "paused" } else { "live" };
+                                format!("Latest {FEED_LIMIT} · {state} · ")
+                            }}
                             <a href="/traffic">"Open in Traffic →"</a>
                         </span>
                     </div>
@@ -261,16 +382,24 @@ pub fn Overview() -> impl IntoView {
                         </table>
                         <Show when=move || feed.with(Vec::is_empty)>
                             {move || match seed.get() {
-                                None => view! { <div class="empty dim">"Loading…"</div> }.into_any(),
-                                Some(Err(e)) => {
+                                None => {
                                     view! {
-                                        <div class="chart-err row feed-err">
-                                            "Could not load the latest requests — " {e.to_string()}
-                                            " · new ones still appear here live"
-                                            <button class="btn ghost sm" on:click=move |_| seed.refetch()>
-                                                "Retry"
-                                            </button>
-                                        </div>
+                                        <Loading
+                                            what="the latest requests"
+                                            retry=Callback::new(move |()| seed.refetch())
+                                        />
+                                    }
+                                        .into_any()
+                                }
+                                Some(Err(e)) => {
+                                    let e = e.to_string();
+                                    view! {
+                                        <LoadError
+                                            what="the latest requests"
+                                            error=Signal::stored(Some(e))
+                                            retry=Callback::new(move |()| seed.refetch())
+                                            class="feed-err"
+                                        />
                                     }
                                         .into_any()
                                 }
@@ -284,6 +413,7 @@ pub fn Overview() -> impl IntoView {
                         </Show>
                     </div>
                 </section>
+                </Show>
             </div>
         </PageFrame>
     }
@@ -306,6 +436,43 @@ struct ModelRow {
     /// No container yet: its start waits for the download for the graphics
     /// card (machine-check design §5), listed under its own heading.
     download: bool,
+    /// Its last start failed, or its container ended by itself, with the
+    /// line that says why (no container now).
+    fault: Option<Fault>,
+    /// It runs on the graphics card, so the GPU hold pauses it (a CPU row of
+    /// the aux or audio class keeps serving).
+    gpu: bool,
+}
+
+/// Why a model with no container is not up, when it did not stop by
+/// lmgw's hand: `start` for a failed start, else it stopped by itself.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Fault {
+    start: bool,
+    line: String,
+}
+
+/// The fault the models list reports for this row, a failed start first.
+fn fault_of(mf: &ModelsFull, class: &str, id: &str) -> Option<Fault> {
+    let failed = mf
+        .failed_starts
+        .iter()
+        .find(|f| f.class == class && f.model_id == id);
+    let ended = mf
+        .stopped_by_itself
+        .iter()
+        .find(|f| f.class == class && f.model_id == id);
+    failed
+        .map(|f| Fault {
+            start: true,
+            line: f.line.clone(),
+        })
+        .or_else(|| {
+            ended.map(|f| Fault {
+                start: false,
+                line: f.line.clone(),
+            })
+        })
 }
 
 fn class_lit(s: &str) -> &'static str {
@@ -395,13 +562,15 @@ fn model_rows(
                     warm_start: false,
                     rt: Some(r.clone()),
                     download: false,
+                    fault: None,
+                    gpu: true,
                 }
             })
             .collect();
         if let Some(mf) = &mf {
             let has_rt =
                 |class: &str, mid: &str| rt.iter().any(|r| r.class == class && r.model_id == mid);
-            let mut push = |class: &'static str, id: &str, enabled: bool, warm: bool| {
+            let mut push = |class: &'static str, id: &str, enabled: bool, warm: bool, cpu: bool| {
                 if enabled && !has_rt(class, id) {
                     out.push(ModelRow {
                         class,
@@ -410,15 +579,22 @@ fn model_rows(
                         warm_start: warm,
                         rt: None,
                         download: false,
+                        fault: fault_of(mf, class, id),
+                        gpu: !cpu,
                     });
                 }
             };
+            // On the CPU as the gateway places its next start: an aux row by
+            // its own backend (the class has none), an audio row by its own,
+            // else its class's (the list's `runs_on`).
+            let on_cpu = |b: &Option<String>| b.as_deref() == Some("cpu");
             for l in &mf.local {
                 push(
                     "chat",
                     &l.model.model_id,
                     l.model.enabled,
                     l.model.warm_start,
+                    false,
                 );
             }
             for a in &mf.aux {
@@ -427,6 +603,7 @@ fn model_rows(
                     &a.model.model_id,
                     a.model.enabled,
                     a.model.warm_start,
+                    on_cpu(&a.model.backend),
                 );
             }
             for a in &mf.audio {
@@ -435,6 +612,7 @@ fn model_rows(
                     &a.model.model_id,
                     a.model.enabled,
                     a.model.warm_start,
+                    a.runs_on == "cpu",
                 );
             }
             for i in &mf.image {
@@ -443,6 +621,7 @@ fn model_rows(
                     &i.model.model_id,
                     i.model.enabled,
                     i.model.warm_start,
+                    false,
                 );
             }
         }
@@ -469,6 +648,8 @@ fn model_rows(
                     warm_start: false,
                     rt: None,
                     download: true,
+                    fault: None,
+                    gpu: true,
                 }),
             }
         }
@@ -492,7 +673,27 @@ fn RunningTable(
     ready: Signal<bool>,
     err: Signal<Option<String>>,
     retry: Callback<()>,
+    /// What clients can ask for: cloud models answer with nothing running
+    /// here, so "nothing configured" waits for this too.
+    connect: LocalResource<crate::api::Result<ConnectInfo>>,
 ) -> impl IntoView {
+    let live = use_live();
+    let held = Memo::new(move |_| {
+        live.vram
+            .with(|v| v.as_ref().is_some_and(|v| v.hold_active))
+    });
+    // A Release hold pressed here: the toggle of its section, which takes
+    // the focus once the hold is off and the line (and its button) went.
+    let released_from = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    Effect::new(move |prev: Option<bool>| {
+        let h = held.get();
+        if prev == Some(true) && !h {
+            if let Some(to) = released_from.try_update_value(Option::take).flatten() {
+                hand_focus::catch(to);
+            }
+        }
+        h
+    });
     view! {
         <Show
             when=move || rows.with(|r| !r.is_empty())
@@ -501,23 +702,51 @@ fn RunningTable(
                     if let Some(e) = err.get() {
                         return models_err_line(e, retry).into_any();
                     }
-                    let line = if !ready.get() {
-                        "Loading…".into_any()
-                    } else if stopped.with(Vec::is_empty) && fetching.with(Vec::is_empty) {
-                        // Until part B's checklist (find-a-model design §8.2).
+                    let local = !stopped.with(Vec::is_empty) || !fetching.with(Vec::is_empty);
+                    if !ready.get() {
+                        return view! {
+                            <div class="card pad0">
+                                <Loading what="the configured models" retry=retry/>
+                            </div>
+                        }
+                            .into_any();
+                    }
+                    if !local && matches!(cloud_of(connect.get()), Cloud::Loading) {
+                        return view! {
+                            <div class="card pad0">
+                                <Loading
+                                    what="the connection details"
+                                    retry=Callback::new(move |()| connect.refetch())
+                                />
+                            </div>
+                        }
+                            .into_any();
+                    }
+                    let line = if local && held.get() {
+                        // The owner's switch: what is paused, how to end it,
+                        // and what answers meanwhile.
+                        let cloud = match cloud_of(connect.get()) {
+                            Cloud::Names(names) => {
+                                Some(format!("Cloud models answer at once: {}", names.join(", ")))
+                            }
+                            _ => None,
+                        };
                         view! {
-                            "No models configured yet — add one from "
-                            <a href="/models">"Models"</a>
-                            "."
-                            <span class="ov-find">
-                                "Run a model on your graphics card · "
-                                <a href="/models/find">"Find a model by its name"</a>
-                            </span>
+                            <HeldLine released_from=released_from/>
+                            {cloud.map(|c| view! { " · " {c} })}
                         }
                             .into_any()
-                    } else {
+                    } else if local {
                         "Nothing is running. A local model starts when a request names it, or from Stopped below."
                             .into_any()
+                    } else {
+                        match cloud_of(connect.get()) {
+                            // Said above, before the line.
+                            Cloud::Loading => ().into_any(),
+                            Cloud::Failed => "Nothing runs on this computer.".into_any(),
+                            Cloud::Names(names) => nothing_here(&names).into_any(),
+                            Cloud::Nothing => nothing_configured().into_any(),
+                        }
                     };
                     view! {
                         <div class="card pad0">
@@ -572,8 +801,96 @@ fn RunningTable(
     }
 }
 
+/// With no local model configured, what clients can still ask for, from
+/// the Connect read: its models (the aliases) and its passthrough catalogs.
+enum Cloud {
+    /// The read is out: nothing can be said yet.
+    Loading,
+    /// It failed: what answers is unknown, only that nothing runs here.
+    Failed,
+    /// It lists nothing: nothing is configured at all.
+    Nothing,
+    /// Every name it lists, a catalog as "<prefix>/…" (the Connect
+    /// summary's form).
+    Names(Vec<String>),
+}
+
+fn cloud_of(ci: Option<crate::api::Result<ConnectInfo>>) -> Cloud {
+    match ci {
+        None => Cloud::Loading,
+        Some(Err(_)) => Cloud::Failed,
+        Some(Ok(ci)) => {
+            // The local classes' names are this computer's, not the cloud's.
+            let names: Vec<String> = ci
+                .models
+                .into_iter()
+                .filter(|m| !matches!(m.source.as_str(), "local" | "aux" | "audio" | "image"))
+                .map(|m| m.name)
+                .chain(ci.catalog_prefixes.iter().map(|p| format!("{p}/…")))
+                .collect();
+            if names.is_empty() {
+                Cloud::Nothing
+            } else {
+                Cloud::Names(names)
+            }
+        }
+    }
+}
+
+/// Under the GPU hold with nothing local running: "Models on the graphics
+/// card are paused (GPU hold)." and the hold's Release beside it, the switch
+/// the title bar's pill and Settings also flip. The press notes its
+/// section's toggle in `released_from`, for the focus once the line goes.
+#[component]
+fn HeldLine(
+    released_from: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
+) -> impl IntoView {
+    let toasts = crate::widgets::use_toasts();
+    let busy = RwSignal::new(false);
+    let b = crate::widgets::Busy::new(busy);
+    view! {
+        "Models on the graphics card are paused (GPU hold). "
+        <button
+            type="button"
+            class="link-btn"
+            title="Let models on the graphics card start again"
+            aria-disabled=b.aria_disabled()
+            aria-busy=b.aria_busy()
+            on:click=b.press(move |ev| {
+                released_from.set_value(hand_focus::section_toggle(&ev));
+                crate::model_ops::hold_set(toasts, busy, false)
+            })
+        >
+            "Release hold"
+        </button>
+    }
+}
+
+/// "Nothing runs on this computer", and the cloud models that answer
+/// meanwhile, every name the Connect panel lists.
+fn nothing_here(names: &[String]) -> String {
+    format!(
+        "Nothing runs on this computer. Cloud models answer at once: {}",
+        names.join(", ")
+    )
+}
+
+/// No model of any class and nothing the Connect panel lists.
+fn nothing_configured() -> impl IntoView {
+    view! {
+        "No models configured yet — add one from "
+        <a href="/models">"Models"</a>
+        "."
+        <span class="ov-find">
+            "Run a model on your graphics card · "
+            <a href="/models/find">"Find a model by its name"</a>
+        </span>
+    }
+}
+
 #[component]
 fn RunningRow(r: ModelRow) -> impl IntoView {
+    let run_done = expect_context::<run_focus::RunDone>();
     let class = r.class;
     let model_id = r.model_id.clone();
     let state = r.rt.as_ref().map(|rt| rt.state.clone());
@@ -632,13 +949,13 @@ fn RunningRow(r: ModelRow) -> impl IntoView {
                     {class}
                 </span>
             </td>
-            <td title=tip>
-                <span class="model-chip" style=format!("--hue:{hue}")>
-                    <i></i>
-                    {r.name.clone()}
-                </span>
+            // The name gives way in a narrow table, cut with an ellipsis: the
+            // whole name is in the cell's tooltip.
+            <td class="ov-name" title=tip>
+                <i class="swatch" style=format!("--hue:{hue}")></i>
+                {r.name.clone()}
             </td>
-            <td>
+            <td class="ov-st">
                 <span class=chip_cls>
                     <span class="dot"></span>
                     {chip_label}
@@ -737,7 +1054,12 @@ fn RunningRow(r: ModelRow) -> impl IntoView {
                             }
                         })}
                     <LogsButton class=class model_id=model_id.clone()/>
-                    <ModelRunButtons class=class model_id=model_id running=state/>
+                    <ModelRunButtons
+                        class=class
+                        on_done=run_done.for_model(class, &model_id)
+                        model_id=model_id
+                        running=state
+                    />
                 </div>
             </td>
         </tr>
@@ -824,13 +1146,17 @@ pub(crate) fn llama_props_line(p: &lmgw_api_types::LlamaProps) -> String {
 
 /// [`llama_props_line`] as a badge: one slot's context, and the media the
 /// server takes.
+/// Its parts hold together (no-break spaces) and a narrow cell wraps it only
+/// after a " · ".
 pub(crate) fn llama_props_badge(p: &lmgw_api_types::LlamaProps) -> String {
     let mut out = p
         .n_ctx_slot
-        .map_or("ctx ?".to_string(), |n| format!("{} ctx", grouped(n)));
+        .map_or("context\u{a0}unknown".to_string(), |n| {
+            format!("{}\u{a0}context", grouped(n))
+        });
     for (name, on) in [("vision", p.vision), ("audio", p.audio), ("video", p.video)] {
         if on == Some(true) {
-            out.push_str(" · ");
+            out.push_str("\u{a0}· ");
             out.push_str(name);
         }
     }
@@ -839,14 +1165,7 @@ pub(crate) fn llama_props_badge(p: &lmgw_api_types::LlamaProps) -> String {
 
 /// The models list did not load: said where the model rows would be.
 fn models_err_line(e: String, retry: Callback<()>) -> impl IntoView {
-    view! {
-        <div class="chart-err row">
-            "Could not load the configured models — " {e}
-            <button class="btn ghost sm" on:click=move |_| retry.run(())>
-                "Retry"
-            </button>
-        </div>
-    }
+    view! { <LoadError what="the configured models" error=Signal::stored(Some(e)) retry=retry/> }
 }
 
 /// Every enabled model that is not up, with its Start — a facet per class,
@@ -899,9 +1218,17 @@ fn StoppedTable(
                 total=Signal::derive(move || rows.with(Vec::len))
                 noun="stopped models"
                 facets=facets
+                counts_known=ready
             />
             <div class="card pad0">
-                <table class="data">
+                // No head over a list that has not come (loading, or its read
+                // failed): the line under it says so alone.
+                <table
+                    class="data"
+                    hidden=move || {
+                        shown.with(Vec::is_empty) && (err.with(Option::is_some) || !ready.get())
+                    }
+                >
                     <thead>
                         <tr>
                             <th>"Class"</th>
@@ -912,7 +1239,7 @@ fn StoppedTable(
                     <tbody>
                         <For
                             each=move || shown.get()
-                            key=|r| (r.class, r.model_id.clone())
+                            key=|r| (r.class, r.model_id.clone(), r.fault.clone())
                             let:r
                         >
                             <StoppedRow r=r/>
@@ -924,9 +1251,11 @@ fn StoppedTable(
                         if let Some(e) = err.get() {
                             return models_err_line(e, retry).into_any();
                         }
-                        let line = if !ready.get() {
-                            "Loading…"
-                        } else if rows.with(Vec::is_empty) {
+                        if !ready.get() {
+                            return view! { <Loading what="the configured models" retry=retry/> }
+                                .into_any();
+                        }
+                        let line = if rows.with(Vec::is_empty) {
                             "Every enabled model is running."
                         } else {
                             "No stopped model matches."
@@ -941,6 +1270,13 @@ fn StoppedTable(
 
 #[component]
 fn StoppedRow(r: ModelRow) -> impl IntoView {
+    let run_done = expect_context::<run_focus::RunDone>();
+    let live = use_live();
+    let held = Memo::new(move |_| {
+        live.vram
+            .with(|v| v.as_ref().is_some_and(|v| v.hold_active))
+    });
+    let gpu = r.gpu;
     let class = r.class;
     let hue = hue_for(&r.name);
     let model_id = r.model_id.clone();
@@ -961,12 +1297,57 @@ fn StoppedRow(r: ModelRow) -> impl IntoView {
                 <span class="mono-sm">{r.name.clone()}</span>
                 {r
                     .warm_start
-                    .then(|| view! { <span class="dim" title="starts at app launch">" · warm start"</span> })}
+                    .then(|| {
+                        view! {
+                            <span
+                                class="dim"
+                                title="Start with lmgw: loads the model when lmgw starts, so the first request does not wait"
+                            >
+                                " · starts with lmgw"
+                            </span>
+                        }
+                    })}
             </td>
             <td class="actions">
                 <div class="row-acts">
+                    // Said as the Models list says it, the line a hover away; in
+                    // the actions, which never fold away, beside its Logs.
+                    {r
+                        .fault
+                        .clone()
+                        .map(|f| {
+                            let (dot, word) = if f.start {
+                                (Dot::Error, "Failed to start")
+                            } else {
+                                (Dot::Warn, "Stopped by itself")
+                            };
+                            view! { <StateChip dot=dot word=word title=f.line/> }
+                        })}
                     <LogsButton class=class model_id=model_id.clone()/>
-                    <ModelRunButtons class=class model_id=model_id running=None/>
+                    // Under the GPU hold a GPU row cannot start: it says so
+                    // in place of its Start.
+                    {move || {
+                        if gpu && held.get() {
+                            view! {
+                                <StateChip
+                                    dot=Dot::Off
+                                    word="On hold"
+                                    title="The GPU is on hold: nothing new starts on it until you release the hold"
+                                />
+                            }
+                                .into_any()
+                        } else {
+                            view! {
+                                <ModelRunButtons
+                                    class=class
+                                    model_id=model_id.clone()
+                                    running=None
+                                    on_done=run_done.for_model(class, &model_id)
+                                />
+                            }
+                                .into_any()
+                        }
+                    }}
                 </div>
             </td>
         </tr>
@@ -977,7 +1358,7 @@ fn StoppedRow(r: ModelRow) -> impl IntoView {
 fn connect_summary(ci: Option<crate::api::Result<ConnectInfo>>) -> String {
     match ci {
         None => "…".into(),
-        Some(Err(e)) => format!("could not load — {e}"),
+        Some(Err(e)) => format!("could not load: {e}"),
         Some(Ok(ci)) => {
             let mut s = ci
                 .bases
@@ -989,7 +1370,10 @@ fn connect_summary(ci: Option<crate::api::Result<ConnectInfo>>) -> String {
             } else {
                 " · auth off"
             });
-            s.push_str(&format!(" · {} models", grouped(ci.models.len() as u64)));
+            s.push_str(&format!(
+                " · {}",
+                crate::fmt::count_of(ci.models.len(), "models")
+            ));
             if !ci.catalog_prefixes.is_empty() {
                 let p: Vec<String> = ci
                     .catalog_prefixes
@@ -1009,17 +1393,35 @@ fn ConnectPanel(connect: LocalResource<crate::api::Result<ConnectInfo>>) -> impl
     view! {
         <div class="card">
             {move || match connect.get() {
-                None => view! { <span class="dim">"…"</span> }.into_any(),
-                Some(Err(e)) => view! { <span class="dim">{e.to_string()}</span> }.into_any(),
+                None => {
+                    view! {
+                        <Loading
+                            what="the connection details"
+                            retry=Callback::new(move |()| connect.refetch())
+                        />
+                    }
+                        .into_any()
+                }
+                Some(Err(e)) => {
+                    let e = e.to_string();
+                    view! {
+                        <LoadError
+                            what="the connection details"
+                            error=Signal::stored(Some(e))
+                            retry=Callback::new(move |()| connect.refetch())
+                        />
+                    }
+                        .into_any()
+                }
                 Some(Ok(ci)) => {
                     let hint = if ci.auth_enabled {
                         view! {
-                            "auth on — use a gateway key from "
+                            "Auth on: use a client key from "
                             <a href="/usage/keys">"Usage → Keys"</a>
                         }
                             .into_any()
                     } else {
-                        "auth off — any key value works".into_any()
+                        "Auth off: any key value works".into_any()
                     };
                     let auth_enabled = ci.auth_enabled;
                     let bases = ci.bases;
@@ -1060,14 +1462,11 @@ fn ConnectPanel(connect: LocalResource<crate::api::Result<ConnectInfo>>) -> impl
                             <div class="mini-head">"Base URLs · " {hint}</div>
                             <For each=move || bases.clone() key=|b| b.url.clone() let:b>
                                 <div class="copy-line">
-                                    <span class="mono-sm">{b.url.clone()}</span>
+                                    <span class="mono-sm">{format!("{}/v1", b.url)}</span>
                                     <span class="dim">{format!(" ({})", b.label)}</span>
                                     <CopyBtn text=format!("{}/v1", b.url)/>
                                 </div>
                             </For>
-                            <div class="dim mini-note">
-                                "OpenAI clients: base + /v1 · Anthropic clients: base as-is"
-                            </div>
                         </div>
                         <div class="auto-grid connect-groups">
                             <For
@@ -1142,7 +1541,7 @@ fn Snippets(base: String, model: String, auth_enabled: bool) -> impl IntoView {
     // With auth off the gateway ignores the key but clients still insist on
     // sending one — same convention the panel states above.
     let key = if auth_enabled {
-        "<gateway key>"
+        "<client key>"
     } else {
         "any-value"
     };
@@ -1158,10 +1557,10 @@ fn Snippets(base: String, model: String, auth_enabled: bool) -> impl IntoView {
     let claude = format!("export ANTHROPIC_BASE_URL={base}\nexport ANTHROPIC_API_KEY={key}");
     view! {
         <details class="snippets">
-            <summary>"snippets"</summary>
+            <summary>"Snippets"</summary>
             <div class="dim mini-note">
                 {if auth_enabled {
-                    view! { "Bearer token: a gateway key from " <a href="/usage/keys">"Usage → Keys"</a> "." }
+                    view! { "Bearer token: a client key from " <a href="/usage/keys">"Usage → Keys"</a> "." }
                         .into_any()
                 } else {
                     "Auth is off — any key value works, clients just need one.".into_any()
@@ -1192,8 +1591,12 @@ fn FeedRow(r: RequestRow) -> impl IntoView {
     let t = log_time(&r.ts);
     let ok = r.status < 400;
     let tokens = match (r.prompt_tokens, r.completion_tokens) {
-        (Some(p), Some(c)) => format!("{p} + {c}"),
-        (Some(p), None) => p.to_string(),
+        (Some(p), Some(c)) => format!(
+            "{} + {}",
+            grouped(p.max(0) as u64),
+            grouped(c.max(0) as u64)
+        ),
+        (Some(p), None) => grouped(p.max(0) as u64),
         _ => "—".into(),
     };
     // The server stores `?` for a request that named no model.
@@ -1215,16 +1618,18 @@ fn FeedRow(r: RequestRow) -> impl IntoView {
         tip.push_str(&format!(" · {u}"));
     }
     if let Some(v) = r.ttfb_ms {
-        tip.push_str(&format!(" · TTFB {v} ms"));
+        tip.push_str(&format!(" · TTFB {} ms", grouped(v.max(0) as u64)));
     }
     if let Some(m) = r.error_msg.as_deref() {
         tip.push_str(&format!(" · {m}"));
     }
     let name_tip = format!("{name}\n{tip}");
     view! {
-        <tr class:err-row=!ok title=tip>
+        <tr title=tip>
             <td class="dim mono-sm">{t.time}</td>
+            // A failed request has the red dot, as Traffic's list marks it.
             <td class="clip" title=name_tip>
+                {(!ok).then(|| view! { <StateDot dot=Dot::Error/> })}
                 {(!no_model).then(|| view! { <i class="swatch" style=format!("--hue:{hue}")></i> })}
                 <span class="mono-sm" class:dim=no_model>{name.clone()}</span>
             </td>
@@ -1240,8 +1645,8 @@ fn FeedRow(r: RequestRow) -> impl IntoView {
                         }
                     })}
             </td>
-            <td class="num col-p2">{r.ttfb_ms.map(|v| format!("{v} ms")).unwrap_or_default()}</td>
-            <td class="num">{r.total_ms.map(|v| format!("{v} ms")).unwrap_or_default()}</td>
+            <td class="num col-p2">{r.ttfb_ms.map(|v| format!("{} ms", grouped(v.max(0) as u64))).unwrap_or_default()}</td>
+            <td class="num">{r.total_ms.map(|v| format!("{} ms", grouped(v.max(0) as u64))).unwrap_or_default()}</td>
             <td class="num">{tokens}</td>
         </tr>
     }

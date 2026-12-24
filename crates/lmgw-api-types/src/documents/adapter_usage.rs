@@ -1,4 +1,4 @@
-//! "Who calls the docling route" (document-conversion design §7.8, D17):
+//! "Who calls the conversion route" (document-conversion design §7.8, D17):
 //! `POST /api/op/doc_adapter_usage` and `lmgw__doc_adapter_usage`, summed per
 //! key from the `convert_calls` rows beside the request log. What a request
 //! sent is kept as routes and option names, with values only for the options

@@ -36,7 +36,7 @@ use crate::store::{self};
 // patch, say) must be told, never silently reported success.
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsPatch {
-    /// Require a gateway API key on /v1/* and /mcp. Taken by this op only:
+    /// Require a client key on /v1/* and /mcp. Taken by this op only:
     /// the lmgw__settings_set tool refuses it, as it refuses every setting
     /// that decides who may reach lmgw.
     pub auth_enabled: Option<bool>,
@@ -111,6 +111,10 @@ pub struct SettingsPatch {
     /// Tokens of knowledge-base excerpts one Chat turn may carry. Must be
     /// above zero.
     pub chat_kb_budget_tokens: Option<i64>,
+    /// Titles from cloud models: on, a conversation answered by a cloud
+    /// model gets a title from it after the first reply too; off, only one
+    /// on a local model does.
+    pub chat_titles_from_cloud: Option<bool>,
     /// The image and audio tools' default models: `generate`, `edit`,
     /// `speak`, `transcribe` (a name of that tool's `model` enum) and
     /// `voice` (a voice of the default speech model). Only the fields
@@ -146,22 +150,22 @@ pub struct SettingsPatch {
     /// the audio class's container definition, so not one of the dashboard-
     /// only container settings above.
     pub audio_catalog_revision: Option<String>,
-    /// `documents.tool_slots`, Settings › Documents' "Parallel tool runs":
+    /// `documents.tool_slots`, Settings › Document conversion' "Parallel tool runs":
     /// how many document-conversion steps (tool runs, native reads) run at
     /// once, gateway-wide. `0` = derived from the machine (the smaller of
     /// the logical cores and the memory over the largest per-run memory
     /// limit; `doc_tools`' `pool` shows both).
     pub documents_tool_slots: Option<u32>,
-    /// `documents.job_storage_mib`, Settings › Documents' "Storage for
+    /// `documents.job_storage_mib`, Settings › Document conversion' "Storage for
     /// conversion jobs": the most bytes async conversion jobs store together,
     /// in MiB. `0` = derived (half the space free on the data directory's
     /// file system when lmgw started; `doc_tools`' `job_bounds` shows it).
     pub documents_job_storage_mib: Option<u64>,
-    /// `documents.jobs_per_key`, Settings › Documents' "Jobs per key": the
+    /// `documents.jobs_per_key`, Settings › Document conversion' "Jobs per key": the
     /// most async conversion jobs one key has running or queued at once.
     /// `0` = derived (the tool pool's size).
     pub documents_jobs_per_key: Option<u32>,
-    /// `documents.fetch_sources`, Settings › Documents' "Let callers send
+    /// `documents.fetch_sources`, Settings › Document conversion' "Let callers send
     /// web addresses": whether the docling-serve adapter fetches `http`
     /// sources from the allowed sites. Taken by this op only: the
     /// lmgw__settings_set tool refuses it, as it decides where lmgw sends
@@ -173,13 +177,13 @@ pub struct SettingsPatch {
     /// entry that is not a host refuses the save. Taken by this op only,
     /// like `documents_fetch_sources`.
     pub documents_source_hosts: Option<Vec<String>>,
-    /// `documents.onnx_layout`, Settings › Documents' "Use the layout
+    /// `documents.onnx_layout`, Settings › Document conversion' "Use the layout
     /// model": PDF pages are laid out from the regions docling's layout
     /// model finds, on the processor. `true` is refused while the model's
     /// file is not here (`doc_tools`' `models` says; `doc_model_add`
     /// downloads it).
     pub documents_onnx_layout: Option<bool>,
-    /// `documents.page_reader`, Settings › Documents' "Read pages with a
+    /// `documents.page_reader`, Settings › Document conversion' "Read pages with a
     /// model": the lmgw name of the vision model that reads the pages a
     /// conversion's tools read badly (pages without text, table pages).
     /// `""` = off, the default: no conversion asks a model. Refused by name
@@ -194,7 +198,7 @@ pub struct SettingsPatch {
     /// must be started with `--special` (the model's extra llama-server
     /// flags). Taken by this op only, like `documents_page_reader`.
     pub documents_page_reader_doctags: Option<bool>,
-    /// `documents.picture_alias`, Settings › Documents' "Describe pictures
+    /// `documents.picture_alias`, Settings › Document conversion' "Describe pictures
     /// with": the lmgw name of the vision model that describes a
     /// conversion's pictures when a request asks for descriptions. `""` =
     /// off, the default: no picture is sent to a model. Refused by name when
@@ -202,7 +206,7 @@ pub struct SettingsPatch {
     /// by this op only, like `documents_page_reader`: it decides which model
     /// callers' document pictures are sent to.
     pub documents_picture_alias: Option<String>,
-    /// `documents.asr_alias`, Settings › Documents' "Transcribe audio with":
+    /// `documents.asr_alias`, Settings › Document conversion' "Transcribe audio with":
     /// the alias audio and video files are transcribed with in a
     /// conversion, as the calling key; `""` = none (they are then not
     /// transcribed). Must resolve to a model whose capability task is
@@ -233,7 +237,7 @@ pub fn validate_chat_pdf_mode(mode: &str) -> Result<String, String> {
         Ok(m)
     } else {
         Err(format!(
-            "chat_pdf_mode '{mode}' is not one of {}",
+            "The PDF mode '{mode}' is not one of {}",
             crate::config::CHAT_PDF_MODES.join(", ")
         ))
     }
@@ -245,7 +249,7 @@ pub fn validate_chat_kb_budget(v: i64) -> Result<u32, String> {
     match u32::try_from(v) {
         Ok(n) if n > 0 => Ok(n),
         _ => Err(format!(
-            "chat_kb_budget_tokens must be a whole number above 0 (got {v})"
+            "The knowledge budget must be a whole number of tokens above 0 (got {v})"
         )),
     }
 }
@@ -257,7 +261,7 @@ pub async fn validate_stt_alias(state: &SharedState, alias: &str) -> Result<(), 
     state
         .snapshot()
         .resolve(alias)
-        .map_err(|_| format!("STT alias '{alias}' does not resolve"))?;
+        .map_err(|_| format!("The STT alias '{alias}' does not resolve"))?;
     let task = crate::capabilities::exposed::exposed_entry(state, alias)
         .await
         .and_then(|e| e.capabilities)
@@ -265,10 +269,11 @@ pub async fn validate_stt_alias(state: &SharedState, alias: &str) -> Result<(), 
     match task.as_deref() {
         Some("asr") => Ok(()),
         Some(other) => Err(format!(
-            "STT alias '{alias}' is a '{other}' model; it must be a speech-to-text (asr) model"
+            "The STT alias '{alias}' is a '{other}' model; it must be a speech-to-text (asr) \
+             model"
         )),
         None => Err(format!(
-            "STT alias '{alias}' has no readable capabilities, so it cannot be confirmed \
+            "The STT alias '{alias}' has no readable capabilities, so it cannot be confirmed \
              as a speech-to-text (asr) model"
         )),
     }
@@ -297,8 +302,8 @@ pub async fn settings_set(
 pub fn validate_quota_recheck_seconds(v: u64) -> Result<u64, String> {
     if v == 0 {
         return Err(
-            "quota_recheck_seconds must be at least 1: it is how long an upstream remembered out \
-             of quota is left alone before it is asked again"
+            "The quota recheck must be at least 1 second: it is how long an upstream remembered \
+             out of quota is left alone before it is asked again"
                 .into(),
         );
     }
@@ -325,7 +330,8 @@ async fn save(state: &SharedState, p: SettingsPatch) -> Result<dto::SettingsSave
         changed.push("retention_max_rows");
     }
     if let Some(v) = p.quota_recheck_seconds {
-        s.quota_recheck_seconds = validate_quota_recheck_seconds(v)?;
+        s.quota_recheck_seconds = validate_quota_recheck_seconds(v)
+            .map_err(|m| Refusal::invalid("quota_recheck_seconds", m))?;
         changed.push("quota_recheck_seconds");
     }
     if let Some(v) = p.max_body_mb {
@@ -359,20 +365,28 @@ async fn save(state: &SharedState, p: SettingsPatch) -> Result<dto::SettingsSave
         changed.push("chat_profile");
     }
     if let Some(v) = p.chat_pdf_mode.as_deref() {
-        s.chat_pdf_mode = validate_chat_pdf_mode(v)?;
+        s.chat_pdf_mode =
+            validate_chat_pdf_mode(v).map_err(|m| Refusal::invalid("chat_pdf_mode", m))?;
         changed.push("chat_pdf_mode");
     }
     if let Some(v) = p.chat_stt_alias.as_deref() {
         let v = v.trim();
         if !v.is_empty() {
-            validate_stt_alias(state, v).await?;
+            validate_stt_alias(state, v)
+                .await
+                .map_err(|m| Refusal::invalid("chat_stt_alias", m))?;
         }
         s.chat_stt_alias = v.to_string();
         changed.push("chat_stt_alias");
     }
     if let Some(v) = p.chat_kb_budget_tokens {
-        s.chat_kb_budget_tokens = validate_chat_kb_budget(v)?;
+        s.chat_kb_budget_tokens =
+            validate_chat_kb_budget(v).map_err(|m| Refusal::invalid("chat_kb_budget_tokens", m))?;
         changed.push("chat_kb_budget_tokens");
+    }
+    if let Some(v) = p.chat_titles_from_cloud {
+        s.chat_titles_from_cloud = v;
+        changed.push("chat_titles_from_cloud");
     }
     let media_changed = match &p.chat_media_defaults {
         Some(m) => {
@@ -486,7 +500,9 @@ async fn save(state: &SharedState, p: SettingsPatch) -> Result<dto::SettingsSave
     if let Some(v) = p.documents_asr_alias.as_deref() {
         let v = v.trim();
         if !v.is_empty() {
-            validate_stt_alias(state, v).await?;
+            validate_stt_alias(state, v)
+                .await
+                .map_err(|m| Refusal::invalid("documents_asr_alias", m))?;
         }
         s.documents.asr_alias = v.to_string();
         changed.push("documents_asr_alias");
@@ -512,7 +528,7 @@ async fn save(state: &SharedState, p: SettingsPatch) -> Result<dto::SettingsSave
     }
 
     if changed.is_empty() {
-        return Err("no settings supplied — nothing to change".into());
+        return Err("No settings supplied — nothing to change".into());
     }
     // The shared settings write's check (headless server design §2.2): a
     // setting the server's container pins is not changed here.
@@ -543,12 +559,16 @@ async fn save(state: &SharedState, p: SettingsPatch) -> Result<dto::SettingsSave
     if listener_moved {
         applies.extend(super::apply_devices_listener(state).await);
     }
+    // In words, not field names: which ones changed is `changed`'s.
+    let saved = match changed.len() {
+        1 => "Saved 1 setting".to_string(),
+        n => format!("Saved {n} settings"),
+    };
     let mut message = match published.reload_failed {
-        None => format!("updated {}", changed.join(", ")),
+        None => saved,
         Some(e) => format!(
-            "updated {} — the rest of the configuration could not be reloaded ({e}); these \
-             settings apply now, and the rest at the next reload",
-            changed.join(", ")
+            "{saved}, but the rest of the configuration could not be reloaded ({e}): these \
+             settings apply now, and the rest at the next reload"
         ),
     };
     if !applies.is_empty() {

@@ -427,9 +427,9 @@ pub fn desktop_update_answer(version: &str) -> String {
             nsis: None,
         },
     };
-    let found = format!("update available: {version} (you have {current})");
+    let found = format!("Update available: {version} (you have {current})");
     match cannot_install(&info) {
         Some(why) => format!("{found}. {why}"),
-        None => format!("{found} — install it from the tray menu"),
+        None => format!("{found}. Install it from the tray menu"),
     }
 }

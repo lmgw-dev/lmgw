@@ -51,7 +51,7 @@ pub const ACCESS_SETTINGS: [&str; 6] = [
 /// The settings that decide where lmgw itself sends requests, or a
 /// caller's documents, on its own:
 ///
-/// - the docling adapter's web sources, Settings › Documents' "Let callers
+/// - the docling adapter's web sources, Settings › Document conversion' "Let callers
 ///   send web addresses" and "Allowed sites" (document-conversion design
 ///   ruling 9, D28): a model's call that turned them on could make lmgw
 ///   fetch from the owner's own network for anyone holding a key;
@@ -92,7 +92,7 @@ pub(super) fn access_refusal(name: &str, args: Option<&Map<String, Value>>) -> O
         return Some(format!(
             "{} cannot be changed through lmgw's admin tools: they decide which addresses lmgw \
              fetches from for its callers, which model its callers' document pages are sent to, \
-             which model describes their pictures and which model their audio is sent to. Change them on Settings › Documents in the dashboard. Nothing was changed",
+             which model describes their pictures and which model their audio is sent to. Change them on Settings › Document conversion in the dashboard. Nothing was changed",
             outbound.join(" and ")
         ));
     }
@@ -215,7 +215,7 @@ mod tests {
                 )),
                 "{why}"
             );
-            assert!(why.contains("Settings › Documents"), "{why}");
+            assert!(why.contains("Settings › Document conversion"), "{why}");
         }
     }
 

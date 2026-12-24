@@ -80,7 +80,8 @@ curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x8
 Then build and run:
 
 ```sh
-(cd crates/lmgw-ui && trunk build --release)   # must come first — lmgw-core embeds dist/
+(cd crates/lmgw-ui && trunk build --release --cargo-profile wasm-release)   # must come first — lmgw-core embeds dist/
+bash ci/compress-dist.sh crates/lmgw-ui/dist   # optional (pacman -S brotli): without it browsers get the plain, larger files
 cargo tauri build --bundles appimage
 ```
 
@@ -94,7 +95,7 @@ default — every URL below assumes that.
 
 **Updates.** The in-app updater installs an RPM with `pkexec dnf`, which your
 machine does not have. lmgw checks for this: the background poll will not
-open a dialog it cannot act on, and the tray's "Check for Updates…" tells you a
+open a dialog it cannot act on, and the tray's "Check for updates…" tells you a
 version exists and that you have to update yourself. Its text points at a
 rebuild or the AppImage and does not name the Arch package yet. To update, install
 the new release's package with `pacman -U`, or rebuild (`makepkg -si` for the
@@ -203,7 +204,8 @@ useful data lmgw doesn't have yet.
 
 ## 4. The Settings values to change
 
-Four class blocks in **Settings → Runtimes** (Chat, Aux, Audio, Image) carry the
+Four class blocks in **Settings → Model containers** ("Chat",
+"Embeddings, rerank and decisions", "Audio" and "Image") carry the
 NVIDIA defaults. The run-args box is **one token per line** — flag and value on
 separate lines — because lmgw passes each line through as a single `podman run`
 argument.
@@ -238,7 +240,7 @@ jq '{fit, confirm: .changes}' switch.json \
 arguments kept. The switch writes Vulkan only; ROCm stays a choice you make by
 hand, below. A card without `/dev/kfd` is fine for Vulkan; ROCm needs it.
 
-### Chat container · llama-server, and Aux container · llama-server
+### Chat class, and Embeddings, rerank and decisions class · llama-server
 
 Both classes have their own copy of these fields; change both if you use
 embeddings.
@@ -366,6 +368,13 @@ often not loadable. What to adjust on the model's edit page:
   already suggests it.
 * **`flash_attn`** — the plan sets `on`. If a Vulkan build refuses it for your
   model, set `auto` and llama.cpp picks.
+
+* **`lazy_mode`** ("Lookup tables") — for a model with a per-layer table
+  (Qwen4's n-gram table, Gemma 4 E-models' per-layer embeddings) the plan sets
+  `off` when the table is above 4 GiB: it stays in RAM, where it is fastest.
+  On a laptop short of RAM, `on` ("Read from disk as needed") reads its rows
+  from disk for each batch instead. The table never takes GPU memory either
+  way.
 
 lmgw's model page shows the rendered `podman run …` command line and the
 estimate side by side, so you can see what a change did before starting

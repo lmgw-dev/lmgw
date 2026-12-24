@@ -134,12 +134,16 @@ pub fn ImageRecipeBrowser(open: RwSignal<bool>) -> impl IntoView {
     let chosen = RwSignal::new(Vec::<(String, String)>::new());
 
     // Reopening the browser re-reads both sides: a download may have finished
-    // (or been started elsewhere) while it was closed.
-    Effect::new(move |_| {
-        if open.get() {
+    // (or been started elsewhere) while it was closed. The body mounts on the
+    // first open, whose reads are the resources' own: only a later open reads
+    // again.
+    Effect::new(move |prev: Option<bool>| {
+        let now = open.get();
+        if now && prev.is_some() {
             reload.update(|n| *n += 1);
             dl_reload.update(|n| *n += 1);
         }
+        now
     });
 
     // Anything of this list still moving? Untracked: this drives the poll, it
@@ -229,7 +233,7 @@ pub fn ImageRecipeBrowser(open: RwSignal<bool>) -> impl IntoView {
                     }
                     toasts.ok(r.message);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Adding the recipe", e),
             }
         });
     };
@@ -246,10 +250,18 @@ pub fn ImageRecipeBrowser(open: RwSignal<bool>) -> impl IntoView {
             // it too (machine-check design §5, D16).
             <crate::gpu_download::GpuPulls/>
             {move || match recipes.get() {
-                None => view! { <div class="dim">"Loading…"</div> }.into_any(),
+                None => {
+                    view! { <crate::widgets::Loading what="the recipe list" retry=Callback::new(move |()| recipes.refetch())/> }
+                        .into_any()
+                }
                 Some(Err(e)) => {
+                    let e = e.to_string();
                     view! {
-                        <div class="wiz-err">"Failed to load the recipes: " {e.to_string()}</div>
+                        <crate::widgets::LoadError
+                            what="the recipes"
+                            error=Signal::derive(move || Some(e.clone()))
+                            retry=Callback::new(move |()| recipes.refetch())
+                        />
                     }
                         .into_any()
                 }
@@ -274,7 +286,7 @@ pub fn ImageRecipeBrowser(open: RwSignal<bool>) -> impl IntoView {
                                             "class has a models directory."
                                         </span>
                                         <a class="btn" href=super::settings::href("image.models_dir")>
-                                            "Settings → Runtimes → Image"
+                                            "Settings → Model containers → Image"
                                         </a>
                                     </div>
                                 }

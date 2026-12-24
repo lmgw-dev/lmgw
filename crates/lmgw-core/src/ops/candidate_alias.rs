@@ -20,6 +20,7 @@ use crate::candidates::{self, FacetSet};
 use crate::capabilities::exposed;
 use crate::config::{CandidateAlias, FallbackRoute, HopKey, Snapshot};
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::state::SharedState;
 use crate::store::{self, NewCandidateAlias};
 
@@ -68,12 +69,12 @@ fn find(
         return all
             .into_iter()
             .find(|c| c.id == id)
-            .ok_or_else(|| format!("no candidate alias with id {id}"));
+            .ok_or_else(|| format!("No candidate alias with id {id}"));
     }
-    let alias = alias.ok_or("this action requires id or alias")?;
+    let alias = alias.ok_or("This action needs an id or an alias")?;
     all.into_iter()
         .find(|c| c.alias.eq_ignore_ascii_case(&alias))
-        .ok_or_else(|| format!("no candidate alias named '{alias}'"))
+        .ok_or_else(|| format!("No candidate alias named '{alias}'"))
 }
 
 /// The save's fallback (openai egress design §14.2): the patch field over
@@ -134,16 +135,25 @@ async fn build_and_validate(
     previously_saved: Option<(FacetSet, FacetSet)>,
     notes: String,
     row_enabled: bool,
-) -> Result<CandidateAlias, String> {
-    candidates::validate::refuse_empty_or_duplicate(&candidates_list)?;
+) -> Result<CandidateAlias, Refusal> {
+    candidates::validate::refuse_empty_or_duplicate(&candidates_list)
+        .map_err(|m| Refusal::invalid("candidates", m))?;
     for id in &candidates_list {
         let row = snap
             .local_models
             .iter()
             .find(|m| &m.model_id == id)
-            .ok_or_else(|| format!("'{id}' is not a local chat model"))?;
+            .ok_or_else(|| {
+                Refusal::invalid(
+                    "candidates",
+                    format!("The candidate '{id}' is not a local chat model"),
+                )
+            })?;
         if !row.enabled {
-            return Err(format!("'{id}' is a local chat model but disabled"));
+            return Err(Refusal::invalid(
+                "candidates",
+                format!("The candidate '{id}' is a local chat model but disabled"),
+            ));
         }
     }
 
@@ -448,7 +458,7 @@ async fn preview(
 pub async fn candidate_alias_set(
     state: &SharedState,
     p: CandidateAliasPatch,
-) -> Result<dto::CandidateAliasAnswer, String> {
+) -> Result<dto::CandidateAliasAnswer, Refusal> {
     // From the snapshot the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
     let snap = state.snapshot();
@@ -462,10 +472,12 @@ pub async fn candidate_alias_set(
                 ("alias", super::opt(&p.alias).is_some()),
                 ("candidates", super::opt(&p.candidates).is_some()),
             ])?;
-            let alias = super::opt(&p.alias).ok_or("alias must not be empty")?;
+            let alias = super::opt(&p.alias)
+                .ok_or_else(|| Refusal::invalid("alias", "An alias is needed"))?;
             if let Some(what) = super::candidate_alias_name_taken(&snap, &alias, None) {
-                return Err(format!(
-                    "'{alias}' is already the name of {what} — pick another name"
+                return Err(Refusal::taken(
+                    "alias",
+                    format!("The name '{alias}' is already the name of {what}: pick another name"),
                 ));
             }
             let candidates_list: Vec<String> = super::clear_names(p.candidates.as_deref())
@@ -536,6 +548,7 @@ pub async fn candidate_alias_set(
             })
             .await
             .map_err(|r| r.message)?
+            .map_err(Refusal::from)
         }
         "update" | "enable" | "disable" => {
             let all = store::list_candidate_aliases(&state.db)
@@ -558,17 +571,18 @@ pub async fn candidate_alias_set(
                 if let Some(what) =
                     super::candidate_alias_name_taken(&snap, &new_alias, Some(cur.id))
                 {
-                    return Err(format!(
-                        "'{new_alias}' is already the name of {what} — pick another name"
+                    return Err(Refusal::taken(
+                        "alias",
+                        format!("The name '{new_alias}' is already the name of {what}: pick another name"),
                     ));
                 }
             }
             if super::clear_has(p.clear.as_deref(), "candidates") {
-                return Err(
-                    "candidates cannot be cleared to empty — delete the alias instead \
-                     (candidate_alias_set action=delete)"
-                        .to_string(),
-                );
+                return Err(Refusal::invalid(
+                    "candidates",
+                    "The candidates cannot be emptied: delete the alias instead \
+                     (candidate_alias_set action=delete)",
+                ));
             }
             let candidates_list = match p.candidates.as_deref() {
                 Some(raw) => super::clear_names(Some(raw)).map(String::from).collect(),
@@ -678,6 +692,7 @@ pub async fn candidate_alias_set(
             })
             .await
             .map_err(|r| r.message)?
+            .map_err(Refusal::from)
         }
         "delete" => {
             let all = store::list_candidate_aliases(&state.db)
@@ -708,8 +723,9 @@ pub async fn candidate_alias_set(
             .map_err(|r| r.message)?
         }
         other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable|preview)"
-        )),
+            "Unknown action '{other}' (create|update|delete|enable|disable|preview)"
+        )
+        .into()),
     }
 }
 

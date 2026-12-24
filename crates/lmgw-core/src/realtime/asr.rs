@@ -74,29 +74,51 @@ impl AsrResolution {
     }
 }
 
+/// The transcription model the client named when rule 3 or 4 decides it: a
+/// name of its own, not a `realtime.model_map` name and not an OpenAI
+/// transcription name — the name the key's scope is checked on before it
+/// is resolved, as the chat model's is (`resolve::asked_alias`).
+pub fn asked_alias<'a>(
+    snap: &crate::config::Snapshot,
+    requested: Option<&'a str>,
+) -> Option<&'a str> {
+    let name = requested.map(str::trim).filter(|n| !n.is_empty())?;
+    let own =
+        !snap.settings.realtime.model_map.contains_key(name) && !is_openai_transcription_name(name);
+    own.then_some(name)
+}
+
 /// Resolve `requested`, the session's `audio.input.transcription.model`
-/// (`None` when it names none). An `Err` is a name the client sent that
-/// cannot be used; a missing default is not an error (module doc).
+/// (`None` when it names none), for the key named `key`: a broken setting
+/// is reported without the name of a model outside its scope. An `Err` is a
+/// name the client sent that cannot be used; a missing default is not an
+/// error (module doc).
 pub async fn resolve_asr(
     state: &SharedState,
     requested: Option<&str>,
+    key: Option<&str>,
 ) -> Result<AsrResolution, GatewayError> {
     let name = requested.map(str::trim).filter(|n| !n.is_empty());
     let snap = state.snapshot();
     let rt = &snap.settings.realtime;
+    let shown = |alias: &str| crate::policy::in_scope(&snap, key, alias);
     if let Some(name) = name {
         if let Some(mapped) = rt.model_map.get(name) {
             if !is_asr_alias(state, mapped).await {
+                let (bare, quoted) = if shown(mapped) {
+                    (mapped.clone(), format!("'{mapped}'"))
+                } else {
+                    let outside = super::policy::OUTSIDE_SCOPE.to_string();
+                    (outside.clone(), outside)
+                };
                 return Err(match alias_task(state, mapped).await {
                     None => GatewayError::UnknownAlias(format!(
-                        "{mapped} (named by the setting realtime.model_map[\"{name}\"], and not \
+                        "{bare} (named by the setting realtime.model_map[\"{name}\"], and not \
                          a speech-to-text alias this gateway serves)"
                     )),
                     Some(task) => wrong_task(
                         NOT_ASR,
-                        &format!(
-                            "'{mapped}' (named by the setting realtime.model_map[\"{name}\"])"
-                        ),
+                        &format!("{quoted} (named by the setting realtime.model_map[\"{name}\"])"),
                         task.as_deref(),
                         "a speech-to-text model",
                         "fix the setting realtime.model_map",
@@ -132,13 +154,14 @@ pub async fn resolve_asr(
             });
         }
     }
-    Ok(default_chain(state).await)
+    Ok(default_chain(state, key).await)
 }
 
 /// `realtime.asr_alias`, then `chat_stt_alias`. A setting that names
 /// something unusable is reported, not skipped: falling through to the next
-/// one would quietly answer with a model the owner did not pick for voice.
-async fn default_chain(state: &SharedState) -> AsrResolution {
+/// one would quietly answer with a model the owner did not pick for voice
+/// — by its name only to a key that may use it.
+async fn default_chain(state: &SharedState, key: Option<&str>) -> AsrResolution {
     let snap = state.snapshot();
     for (setting, value) in [
         (
@@ -157,8 +180,13 @@ async fn default_chain(state: &SharedState) -> AsrResolution {
                 missing: None,
             };
         }
+        let named = if crate::policy::in_scope(&snap, key, value) {
+            format!("'{value}'")
+        } else {
+            super::policy::OUTSIDE_SCOPE.to_string()
+        };
         return AsrResolution::missing(format!(
-            "the setting {setting} names '{value}', which is not a speech-to-text (asr) alias \
+            "the setting {setting} names {named}, which is not a speech-to-text (asr) alias \
              this gateway serves"
         ));
     }

@@ -28,6 +28,10 @@ use crate::proxy::RequestCtx;
 use crate::state::SharedState;
 use crate::store::{self, NewRequestLog};
 
+mod unwritten;
+
+pub(crate) use unwritten::{reached, Stage, Unwritten};
+
 /// How a call ended, as its row says it: status, error kind, message.
 type Ending = (i64, Option<String>, Option<String>);
 
@@ -52,6 +56,12 @@ impl RowWatch {
     pub fn writing(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+/// Whether the call running now runs inside a [`RowWatch`]'s scope: its
+/// caller writes the row of a call it drops.
+fn watched() -> bool {
+    WRITING.try_with(|_| ()).is_ok()
 }
 
 /// Write the row of one tool call that returned: `error` is its tool error,
@@ -196,5 +206,6 @@ async fn write(
             images_out: None,
             service_tier: None,
             price_note: None,
+            chat_thread_id: row.chat_thread_id,
         });
 }

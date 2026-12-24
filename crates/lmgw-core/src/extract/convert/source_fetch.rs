@@ -3,7 +3,7 @@
 //! place lmgw makes an outbound request to a URL a caller chose, so every
 //! rule here is against server-side request forgery on the owner's network.
 //!
-//! Only with Settings › Documents' "Let callers send web addresses"
+//! Only with Settings › Document conversion' "Let callers send web addresses"
 //! (`documents.fetch_sources`) on; the adapter's `docling_serve::web`
 //! answers the named 400 while it is off. Then, for each source:
 //! - The URL is parsed once ([`url::Url`]) and only its parts are used.
@@ -238,8 +238,8 @@ impl FetchError {
                 .to_string(),
             Self::NoKey => "web addresses need an API key: lmgw fetches web sources only for \
                             a request that carries a key (Authorization: Bearer, or \
-                            X-Api-Key), also while Settings › Network & access › \"Require \
-                            gateway API keys on /v1\" is off; without one, send the file \
+                            X-Api-Key), also while Settings › Network & access › \"Require a \
+                            client key on /v1\" is off; without one, send the file \
                             itself as a source of kind \"file\" with base64_string, or to \
                             /v1/convert/file"
                 .to_string(),
@@ -253,7 +253,7 @@ impl FetchError {
                                send; put credentials in the source's headers"
                 .to_string(),
             Self::HostNotListed { host, port } => format!(
-                "{host} (port {port}) is not on the owner's allowed sites (Settings › Documents › \
+                "{host} (port {port}) is not on the owner's allowed sites (Settings › Document conversion › \
                  Web addresses › Allowed sites, documents.source_hosts); the owner can add it, \
                  or send the file itself as a source of kind \"file\" with base64_string"
             ),

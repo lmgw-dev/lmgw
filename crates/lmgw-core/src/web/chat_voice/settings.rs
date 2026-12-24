@@ -43,8 +43,8 @@ pub(crate) async fn apply_thread_voice(
         ),
         Value::Object(map) => {
             let names_seed = map.contains_key("seed");
-            let mut next: ThreadVoice =
-                serde_json::from_value(Value::Object(map)).map_err(|e| format!("voice: {e}"))?;
+            let mut next: ThreadVoice = serde_json::from_value(Value::Object(map))
+                .map_err(|e| format!("The voice does not read: {e}"))?;
             if names_seed {
                 (next, SeedWrite::AsGiven)
             } else {
@@ -52,7 +52,7 @@ pub(crate) async fn apply_thread_voice(
                 (next, SeedWrite::Keep)
             }
         }
-        other => return Err(format!("voice must be an object or null, not {other}")),
+        other => return Err(format!("The voice must be an object or null, not {other}")),
     };
     next.normalise()?;
     check_voice_aliases(state, &next, Some(&t.voice)).await?;
@@ -72,14 +72,10 @@ pub(crate) async fn check_voice_aliases(
         _ => None,
     };
     if let Some(a) = changed(&v.asr_alias, before.map(|b| &b.asr_alias)) {
-        crate::ops::validate_stt_alias(state, &a)
-            .await
-            .map_err(|e| format!("voice.asr_alias: {e}"))?;
+        crate::ops::validate_stt_alias(state, &a).await?;
     }
     if let Some(a) = changed(&v.tts_alias, before.map(|b| &b.tts_alias)) {
-        crate::ops::validate_tts_alias(state, &a)
-            .await
-            .map_err(|e| format!("voice.tts_alias: {e}"))?;
+        crate::ops::validate_tts_alias(state, &a).await?;
     }
     Ok(())
 }

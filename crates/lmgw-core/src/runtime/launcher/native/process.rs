@@ -96,6 +96,14 @@ impl Proc {
         let _ = self.control.send(Signal::Kill);
     }
 
+    /// How it ended, once it has; `None` when its supervisor went away
+    /// without saying.
+    pub(super) async fn until_ended(&self) -> Option<String> {
+        let mut ended = self.ended.clone();
+        let how = ended.wait_for(Option::is_some).await.ok()?.clone();
+        how
+    }
+
     /// Wait until it has exited, for at most `bound`; true when it has.
     pub(super) async fn wait_ended(&self, bound: Duration) -> bool {
         let mut ended = self.ended.clone();
@@ -158,10 +166,12 @@ async fn run(
         Ok(status) => describe(status),
         Err(e) => format!("could not be waited for ({e})"),
     };
+    // An end on its own is the registry's to warn of, once: its exit watch
+    // for a ready engine, the failed start for one that was loading.
     if stopping {
         tracing::info!(container = %name, "the engine process {name} (pid {pid}) {how}");
     } else {
-        tracing::warn!(container = %name, "the engine process {name} (pid {pid}) {how} on its own");
+        tracing::info!(container = %name, "the engine process {name} (pid {pid}) {how} on its own");
     }
     // The last lines the engine wrote belong to the log before anyone is
     // told it ended (READER_DRAIN).
@@ -216,6 +226,16 @@ fn kill(child: &mut tokio::process::Child, pid: u32) {
         let _ = pid;
         let _ = child.start_kill();
     }
+}
+
+/// Whether [`describe`]'s `how` is an end from outside (SIGKILL, SIGTERM,
+/// or the orderly exit an engine answers SIGTERM with), which the process's
+/// own output cannot explain.
+pub(super) fn ended_from_outside(how: &str) -> bool {
+    matches!(
+        how,
+        "was killed by signal 9" | "was killed by signal 15" | "exited with code 0"
+    )
 }
 
 /// "exited with code 1", "was killed by signal 9".

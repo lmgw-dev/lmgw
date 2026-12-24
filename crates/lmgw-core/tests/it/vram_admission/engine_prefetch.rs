@@ -256,3 +256,61 @@ async fn a_metered_connection_fetches_nothing() {
     assert!(image_pulls(&f).is_empty());
     assert!(api.calls().is_empty());
 }
+
+/// With automatic downloads off (`LMGW_AUTO_PULL=off`, what every dev
+/// instance runs with): a turn to `ready` fetches nothing, and a request for
+/// the model whose engine is missing answers at once, naming the image and
+/// the switch, with nothing pulled, waited for or started.
+#[tokio::test]
+async fn automatic_downloads_off_fetch_nothing_and_a_start_says_so() {
+    let f = fixture(16 * GIB, 6 * GIB, 3 * GIB, 512).await;
+    let machine = Machine::nvidia();
+    machine.state_on(&f.state);
+    let _reg = registry(&f).await;
+    let (api, _release) = scripted(&f, None);
+    engines(&f, ENGINE, HERE).await;
+    f.state.set_auto_pull_for_tests(false);
+
+    assert_eq!(check(&f).await, MachineVerdict::Ready);
+    assert_eq!(
+        f.state.machine.prefetched().await,
+        Some(vec![Prefetched::Off])
+    );
+    assert!(image_pulls(&f).is_empty());
+
+    let resp = chat(&f.gateway).await;
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    let msg = body["error"]["message"].as_str().unwrap();
+    for part in [
+        "The engine chat model 'chat-model' runs in could not be downloaded",
+        "this instance downloads no image by itself (LMGW_AUTO_PULL=off): pull it on the \
+         Engines page",
+        ENGINE,
+    ] {
+        assert!(msg.contains(part), "{part:?} in {msg}");
+    }
+    assert!(image_pulls(&f).is_empty());
+    assert!(api.calls().is_empty(), "no pull asked of Podman");
+    assert!(f.runs().is_empty(), "nothing started");
+    assert_eq!(vram_status(&f.gateway).await["downloading"], json!([]));
+}
+
+/// The one gate every automatic download passes ([`pull::begin`]): off, it
+/// begins no job; on (production's default), it does.
+#[tokio::test]
+async fn the_pull_gate_refuses_while_automatic_downloads_are_off() {
+    use lmgw_core::backends::pull::{self, PullFailed};
+    let f = fixture(16 * GIB, 6 * GIB, 3 * GIB, 512).await;
+    let _reg = registry(&f).await;
+    let (_api, _release) = scripted(&f, None);
+    engines(&f, ENGINE, HERE).await;
+
+    assert!(f.state.auto_pull(), "on unless the environment says off");
+    f.state.set_auto_pull_for_tests(false);
+    assert_eq!(pull::begin(&f.state, ENGINE).await, Err(PullFailed::Off));
+    assert!(image_pulls(&f).is_empty());
+    f.state.set_auto_pull_for_tests(true);
+    assert!(pull::begin(&f.state, ENGINE).await.is_ok());
+    assert_eq!(image_pulls(&f).len(), 1);
+}

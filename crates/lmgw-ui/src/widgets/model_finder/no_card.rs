@@ -83,7 +83,12 @@ pub(super) fn AskMemory(f: Finder) -> impl IntoView {
                             crate::fmt::fmt_bytes(parsed.get().unwrap_or(0) * 1024 * 1024),
                         )}
                     </span>
-                    <button class="btn primary sm" disabled=move || saving.get() on:click=save>
+                    <button
+                        class="btn primary sm"
+                        aria-disabled=crate::widgets::Busy::new(saving).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(saving).aria_busy()
+                        on:click=crate::widgets::Busy::new(saving).press(save)
+                    >
                         {move || if saving.get() { "Saving…" } else { "Save" }}
                     </button>
                     <button class="btn ghost sm" on:click=move |_| asking.set(false)>"Cancel"</button>

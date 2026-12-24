@@ -47,7 +47,7 @@
   "js": "[...[...document.querySelectorAll('.mcp-pick')].find(p => p.textContent.startsWith('notes')).querySelectorAll('.tool-pick')].find(t => t.textContent.includes('delete_note')).querySelector('.ask-tick input').click(); 'ask on delete_note'"
  },
  {
-  "expect": "[...document.querySelectorAll('.mcp-pick')].find(p => p.textContent.startsWith('notes')).querySelector('[data-approval-mode] .seg-btn.on').textContent === 'per tool'",
+  "expect": "[...document.querySelectorAll('.mcp-pick')].find(p => p.textContent.startsWith('notes')).querySelector('[data-approval-mode] .seg-btn[aria-pressed=\"true\"]').textContent === 'per tool'",
   "label": "per-tool mode is shown as picked"
  },
  {
@@ -60,7 +60,7 @@
   "shot": "01-editor-per-tool"
  },
  {
-  "click": ".chat-settings-save .btn.primary"
+  "click": ".chat-settings .save-toast .btn.suggested"
  },
  {
   "wait": 1
@@ -161,7 +161,7 @@
   "click": "[data-decline]"
  },
  {
-  "until": "document.querySelectorAll('.tool-ask').length === 0 && !document.querySelector('.msg-assistant .caret')",
+  "until": "document.querySelectorAll('.tool-ask').length === 0 && !document.querySelector('.msg-assistant.streaming')",
   "timeout": 30
  },
  {
@@ -345,20 +345,23 @@
   "js": "(async()=>{const r=await fetch('/chat/api/folders',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Ops'})});return r.status})()"
  },
  {
+  "js": "localStorage.removeItem('lmgw.ui.chat.last'),'the Chat opens the newest conversation, not the one opened last'"
+ },
+ {
   "nav": "/chat"
  },
  {
-  "until": "!!document.querySelector('.thread-folder .row-menu-btn')",
+  "until": "!!document.querySelector('.thread-folder + .thread-row-menu .row-menu-btn')",
   "timeout": 20
  },
  {
-  "click": ".thread-folder .row-menu-btn"
+  "click": ".thread-folder + .thread-row-menu .row-menu-btn"
  },
  {
   "wait": 0.3
  },
  {
-  "click": ".thread-folder .menu-pop .menu-item",
+  "click": ".thread-folder + .thread-row-menu .menu-pop .menu-item",
   "nth": 2
  },
  {
@@ -380,7 +383,7 @@
   "js": "document.querySelector('dialog[open] .mcp-approval [data-approval-mode] .seg-btn:nth-child(2)').click(); 'all'"
  },
  {
-  "expect": "document.querySelector('dialog[open] .mcp-approval .seg-btn.on').textContent === 'always'",
+  "expect": "document.querySelector('dialog[open] .mcp-approval .seg-btn[aria-pressed=\"true\"]').textContent === 'always'",
   "label": "the folder defaults offer the same rule editor"
  },
  {

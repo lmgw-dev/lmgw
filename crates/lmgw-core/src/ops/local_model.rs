@@ -9,6 +9,7 @@ use lmgw_api_types as dto;
 
 use crate::config::{HopKey, LocalModel};
 use crate::detached::detached;
+use crate::principal::Refusal;
 use crate::runtime::argv;
 use crate::runtime::descriptor::model_runtime_at;
 use crate::runtime::{lifecycle, Class};
@@ -71,6 +72,10 @@ pub struct LocalModelPatch {
     pub cache_type_k: Option<String>,
     pub cache_type_v: Option<String>,
     pub cache_ram: Option<i64>,
+    /// `--lazy-mode`: `on` / `auto` / `off`, where llama.cpp keeps the
+    /// per-layer embedding tables (resident in host memory, or read from
+    /// disk on demand). Never on the card.
+    pub lazy_mode: Option<String>,
     pub fit: Option<String>,
     pub fit_ctx: Option<i64>,
 
@@ -162,7 +167,7 @@ pub struct LocalModelPatch {
 fn overlay_params(
     base: &mut crate::config::LlamaParams,
     p: &LocalModelPatch,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     /// Paths are stored relative to the models dir; the preset renderer owns
     /// the `/models/` prefix, so strip one a caller pasted in.
     fn rel(v: Option<String>) -> Option<String> {
@@ -180,18 +185,31 @@ fn overlay_params(
             }
         };
     }
+    // A text parameter, trimmed; a blank one is not given ([`opt`]), as for
+    // the paths below: llama-server rejects an empty value (`--lazy-mode ""`,
+    // `--flash-attn ""`), and `clear` is how a field is unset.
+    macro_rules! set_text {
+        ($field:ident) => {
+            if let Some(v) = opt(&p.$field) {
+                base.$field = Some(v);
+            }
+        };
+    }
     set!(ctx_size);
     set!(n_predict);
     set!(n_gpu_layers);
     if p.n_cpu_moe.is_some_and(|n| n < 0) {
-        return Err(
-            "n_cpu_moe must be 0 or more: the number of layers whose experts stay in host memory"
-                .into(),
-        );
+        return Err(Refusal::invalid(
+            "n_cpu_moe",
+            "The experts kept in host memory must be 0 or more layers",
+        ));
     }
     set!(n_cpu_moe);
     if p.moe_cache_mib.is_some_and(|n| n < 0) {
-        return Err("moe_cache_mib must be 0 or more: a cache size in MiB".into());
+        return Err(Refusal::invalid(
+            "moe_cache_mib",
+            "The expert cache must be 0 MiB or more",
+        ));
     }
     set!(moe_cache_mib);
     set!(threads);
@@ -200,16 +218,17 @@ fn overlay_params(
     set!(parallel);
     set!(kv_unified);
     set!(kv_unified_per_slot);
-    set!(flash_attn);
-    set!(cache_type_k);
-    set!(cache_type_v);
+    set_text!(flash_attn);
+    set_text!(cache_type_k);
+    set_text!(cache_type_v);
     set!(cache_ram);
-    set!(fit);
+    set_text!(lazy_mode);
+    set_text!(fit);
     set!(fit_ctx);
-    set!(reasoning_format);
-    set!(reasoning);
+    set_text!(reasoning_format);
+    set_text!(reasoning);
     set!(reasoning_budget);
-    set!(reasoning_effort);
+    set_text!(reasoning_effort);
     set!(temp);
     set!(top_p);
     set!(top_k);
@@ -217,10 +236,10 @@ fn overlay_params(
     set!(repeat_penalty);
     set!(presence_penalty);
     set!(seed);
-    set!(spec_type);
+    set_text!(spec_type);
     set!(spec_draft_n_max);
     set!(spec_draft_n_min);
-    set!(spec_draft_ngl);
+    set_text!(spec_draft_ngl);
 
     if let Some(v) = opt(&p.mmproj_path) {
         base.mmproj_path = rel(Some(v));
@@ -266,6 +285,7 @@ fn overlay_params(
             "cache_type_k" => base.cache_type_k = None,
             "cache_type_v" => base.cache_type_v = None,
             "cache_ram" => base.cache_ram = None,
+            "lazy_mode" => base.lazy_mode = None,
             "fit" => base.fit = None,
             "fit_ctx" => base.fit_ctx = None,
             "jinja" => base.jinja = false,
@@ -294,7 +314,12 @@ fn overlay_params(
             "capabilities_override" => {} // handled by the caller, same reason
             "ladder" => {}     // handled by the caller, same reason
             "gpu_pin" => {}    // the op's own (`ops::gpu_pin`)
-            other => return Err(format!("clear: '{other}' is not a clearable field name")),
+            other => {
+                return Err(Refusal::invalid(
+                    "clear",
+                    format!("The field '{other}' cannot be cleared"),
+                ))
+            }
         }
     }
     Ok(())
@@ -355,7 +380,7 @@ pub async fn local_model_get(
         match (id, model_id) {
             (Some(id), _) => all.iter().find(|m| m.id == id),
             (None, Some(mid)) => all.iter().find(|m| m.model_id == mid),
-            (None, None) => return Err("pass id or model_id".into()),
+            (None, None) => return Err("This action needs an id or a model id".into()),
         }
     };
     let Some(m) = found else {
@@ -394,7 +419,7 @@ pub async fn local_model_get(
             );
         }
         return Err(format!(
-            "no such local model; configured ids: {}",
+            "No such local model; configured ids: {}",
             if known.is_empty() {
                 "(none)".into()
             } else {
@@ -685,12 +710,12 @@ async fn ladder_rungs_detail(
 pub(crate) fn mirror<T: serde::Serialize, U: serde::Serialize + serde::de::DeserializeOwned>(
     row: &T,
 ) -> Result<U, String> {
-    let err = |e: serde_json::Error| format!("reading a row as its API shape: {e}");
+    let err = |e: serde_json::Error| format!("Reading a row as its API shape: {e}");
     let written = serde_json::to_value(row).map_err(err)?;
     let mirrored: U = serde_json::from_value(written.clone()).map_err(err)?;
     if serde_json::to_value(&mirrored).map_err(err)? != written {
         return Err(
-            "reading a row as its API shape: the API type drops or invents a field \
+            "Reading a row as its API shape: the API type drops or invents a field \
                     the row has"
                 .into(),
         );
@@ -751,7 +776,7 @@ pub async fn local_model_check(
                     .map(|m| format!("{} (image)", m.model_id)),
             );
             return Err(format!(
-                "no local model '{mid}'; configured: {}",
+                "No local model '{mid}'; configured: {}",
                 known.join(", ")
             ));
         }
@@ -902,7 +927,7 @@ fn unique_copy_id(base: &str, existing: &[String]) -> String {
 pub async fn local_model_set(
     state: &SharedState,
     p: LocalModelPatch,
-) -> Result<dto::LocalModelSaved, String> {
+) -> Result<dto::LocalModelSaved, Refusal> {
     // From the rows the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
     let pin = super::gpu_pin::patched(&p.action, &p.gpu_pin, p.clear.as_deref());
@@ -919,7 +944,7 @@ pub async fn local_model_set_holding(
     state: &SharedState,
     routing: tokio::sync::OwnedMutexGuard<()>,
     p: LocalModelPatch,
-) -> Result<dto::LocalModelSaved, String> {
+) -> Result<dto::LocalModelSaved, Refusal> {
     let all = store::list_local_models(&state.db)
         .await
         .map_err(|e| e.to_string())?;
@@ -929,13 +954,13 @@ pub async fn local_model_set_holding(
                 .iter()
                 .find(|m| m.id == id)
                 .cloned()
-                .ok_or_else(|| format!("no local model with id {id}"));
+                .ok_or_else(|| format!("No local model with id {id}"));
         }
-        let mid = opt(&p.model_id).ok_or("this action requires id or model_id")?;
+        let mid = opt(&p.model_id).ok_or("This action needs an id or a model id")?;
         all.iter()
             .find(|m| m.model_id == mid)
             .cloned()
-            .ok_or_else(|| format!("no local model with model_id '{mid}'"))
+            .ok_or_else(|| format!("No local model with id '{mid}'"))
     };
 
     let snap = state.snapshot();
@@ -943,7 +968,24 @@ pub async fn local_model_set_holding(
     // configure an unloadable model, and the caller usually has no shell to
     // check with. Name the miss, and point at the tools that fix it.
     let models_dir = snap.settings.router.models_dir.clone();
-    let check_path = |rel: Option<&str>, what: &str| -> Result<(), String> {
+    // `what` is the request's key, or a ladder rung's "ladder rung N
+    // gguf_path", which is about the `ladder` key.
+    let check_path = |rel: Option<&str>, what: &str| -> Result<(), Refusal> {
+        let field = if what.starts_with("ladder") {
+            "ladder"
+        } else {
+            what
+        };
+        // The field as the form labels it, never its key.
+        let label = match what {
+            "gguf_path" => "Model file".to_string(),
+            "mmproj_path" => "Projector file".to_string(),
+            "draft_gguf_path" => "Draft model file".to_string(),
+            w => w
+                .strip_prefix("ladder rung ")
+                .and_then(|r| r.strip_suffix(" gguf_path"))
+                .map_or_else(|| w.to_string(), |n| format!("Ladder rung {n}'s file")),
+        };
         let Some(rel) = rel.filter(|r| !r.is_empty()) else {
             return Ok(());
         };
@@ -953,8 +995,9 @@ pub async fn local_model_set_holding(
         // at self_admin=full cannot use these fields as a host-filesystem
         // existence oracle or point --chat-template-file at an arbitrary file.
         if rel.split('/').any(|c| c == ".." || c == ".") {
-            return Err(format!(
-                "{what} '{rel}' must be a plain path under the models directory"
+            return Err(Refusal::invalid(
+                field,
+                format!("{label} '{rel}' must be a plain path under the models directory"),
             ));
         }
         // With no models dir configured there is nothing to resolve against;
@@ -965,10 +1008,13 @@ pub async fn local_model_set_holding(
         if std::path::Path::new(&models_dir).join(rel).is_file() {
             return Ok(());
         }
-        Err(format!(
-            "{what} '{rel}' is not under the models directory ({models_dir}). \
-             Use lmgw__gguf_files to see what is there, or lmgw__hf_repo / \
-             lmgw__hf_add to download it from Hugging Face."
+        Err(Refusal::invalid(
+            field,
+            format!(
+                "{label} '{rel}' is not under the models directory ({models_dir}). \
+                 Use lmgw__gguf_files to see what is there, or lmgw__hf_repo / \
+                 lmgw__hf_add to download it from Hugging Face."
+            ),
         ))
     };
 
@@ -978,15 +1024,24 @@ pub async fn local_model_set_holding(
                 ("model_id", p.model_id.is_some()),
                 ("gguf_path", p.gguf_path.is_some()),
             ])?;
-            let model_id = opt(&p.model_id).ok_or("model_id must not be empty")?;
-            refuse_if_candidate_alias_name(&snap, &snap.local_public_name(&model_id))?;
+            let model_id = opt(&p.model_id)
+                .ok_or_else(|| Refusal::invalid("model_id", "A model id is needed"))?;
+            refuse_if_candidate_alias_name(&snap, &snap.local_public_name(&model_id))
+                .map_err(|m| Refusal::taken("model_id", m))?;
+            model_id_taken(
+                snap.local_models
+                    .iter()
+                    .map(|m| (m.id, m.model_id.as_str())),
+                &model_id,
+                None,
+            )?;
             let gguf_path = opt(&p.gguf_path)
                 .map(|g| {
                     g.trim_start_matches("/models/")
                         .trim_start_matches('/')
                         .to_string()
                 })
-                .ok_or("gguf_path must not be empty")?;
+                .ok_or_else(|| Refusal::invalid("gguf_path", "A GGUF file is needed"))?;
             let mut params = crate::config::LlamaParams::default();
             overlay_params(&mut params, &p)?;
             let mut args = p
@@ -1019,7 +1074,8 @@ pub async fn local_model_set_holding(
                 )?;
             }
             validate_ladder(&models_dir, &model_id, &gguf_path, &params, &args, &ladder).await?;
-            let fallback = fallback::patched(p.clear.as_deref(), &p.fallback, None)?;
+            let fallback = fallback::patched(p.clear.as_deref(), &p.fallback, None)
+                .map_err(|m| Refusal::invalid("fallback", m))?;
             let mut fallback_notes = Vec::new();
             if let Some(f) = &fallback {
                 let owner = fallback::Owner::typed(
@@ -1027,10 +1083,13 @@ pub async fn local_model_set_holding(
                     snap.local_public_name(&model_id),
                     fallback::ModelType::chat(),
                 );
-                fallback_notes = fallback::validate(state, &owner, f).await?;
+                fallback_notes = fallback::validate(state, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             let capabilities_override = match p.capabilities_override.as_ref() {
-                Some(v) => parse_capabilities_override(v)?,
+                Some(v) => parse_capabilities_override(v)
+                    .map_err(|m| Refusal::invalid("capabilities_override", m))?,
                 None => None,
             };
             let new = NewLocalModel {
@@ -1105,11 +1164,11 @@ pub async fn local_model_set_holding(
                 // Saved and loadable, but misbehaving under some input; kept
                 // apart from `warnings`, which are reasons it may not load.
                 advisories: Some(advisories),
-                message: format!(
-                    "local model '{model_id}' created — run lmgw__container \
-                     model={model_id} action=start to load it into llama-server, \
-                     then lmgw__local_model_test to confirm it loads"
-                ),
+                message: format!("Created {model_id}. Start or Test it from its page."),
+                next: Some(format!(
+                    "run lmgw__container model={model_id} action=start to load it into \
+                     llama-server, then lmgw__local_model_test to confirm it loads"
+                )),
                 fallback_notes,
                 ..Default::default()
             })
@@ -1206,13 +1265,14 @@ pub async fn local_model_set_holding(
                 }
             };
             let extra_run_args = run_args_override(extra_run_args);
-            let fallback =
-                fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())?;
+            let fallback = fallback::patched(p.clear.as_deref(), &p.fallback, cur.fallback.clone())
+                .map_err(|m| Refusal::invalid("fallback", m))?;
             let capabilities_override = if clear_has(p.clear.as_deref(), "capabilities_override") {
                 None
             } else {
                 match p.capabilities_override.as_ref() {
-                    Some(v) => parse_capabilities_override(v)?,
+                    Some(v) => parse_capabilities_override(v)
+                        .map_err(|m| Refusal::invalid("capabilities_override", m))?,
                     None => cur.capabilities_override.clone(),
                 }
             };
@@ -1225,7 +1285,15 @@ pub async fn local_model_set_holding(
             // on every save of a row a later candidate alias happens to
             // shadow.
             if new_model_id != cur.model_id {
-                refuse_if_candidate_alias_name(&snap, &snap.local_public_name(&new_model_id))?;
+                refuse_if_candidate_alias_name(&snap, &snap.local_public_name(&new_model_id))
+                    .map_err(|m| Refusal::taken("model_id", m))?;
+                model_id_taken(
+                    snap.local_models
+                        .iter()
+                        .map(|m| (m.id, m.model_id.as_str())),
+                    &new_model_id,
+                    Some(cur.id),
+                )?;
             }
             let key = HopKey::Local(Class::Chat, cur.model_id.clone());
             let (old_name, new_name) = (
@@ -1241,7 +1309,9 @@ pub async fn local_model_set_holding(
                     fallback::ModelType::chat(),
                 )
                 .renamed_from(Some(old_name.clone()));
-                fallback_notes = fallback::validate(state, &owner, f).await?;
+                fallback_notes = fallback::validate(state, &owner, f)
+                    .await
+                    .map_err(|m| Refusal::invalid("fallback", m))?;
             }
             // A rename never breaks a chain (decision 27): every other
             // fallback naming this row follows it, in the same transaction.
@@ -1327,6 +1397,9 @@ pub async fn local_model_set_holding(
                 // this change (mid-request, or a stop that failed): the
                 // dashboard's "Save and test" does not test that one.
                 let mut kept_previous = false;
+                // Whether a container was there to stop: a sentence says
+                // "stopped and removed" only then.
+                let had_container = st.runtime().contains(Class::Chat, &cur.model_id);
                 let note = if renamed {
                     // A rename is a delete of the old model as far as the runtime
                     // is concerned: the row it was started from no longer exists,
@@ -1339,22 +1412,30 @@ pub async fn local_model_set_holding(
                     // The requests it was serving fail visibly, which is the
                     // honest outcome of renaming a model mid-flight.
                     lifecycle::drop_model(&st, Class::Chat, &cur.model_id).await;
-                    Some(format!(
-                        "it was renamed from '{}', so that container was stopped and removed — the \
-                         next request starts '{}' fresh",
-                        cur.model_id, new.model_id
-                    ))
+                    Some(match had_container {
+                        true => format!(
+                            "It was renamed from {}: that container was stopped and removed, \
+                             and the next request starts {} fresh.",
+                            cur.model_id, new.model_id
+                        ),
+                        false => format!("It was renamed from {}.", cur.model_id),
+                    })
                 } else if enabled {
                     let stop =
                         lifecycle::stop_for_apply_outcome(&st, Class::Chat, &cur.model_id).await;
                     kept_previous = stop.kept_previous();
-                    stop.note(&cur.model_id)
+                    let snap = st.snapshot();
+                    let held = snap.settings.hold.active
+                        && snap.gpu_block_for(Class::Chat, &new.model_id).is_some();
+                    Some(stop.sentence(held))
                 } else {
                     lifecycle::drop_model(&st, Class::Chat, &cur.model_id).await;
-                    Some(format!(
-                        "'{}' is disabled — its container was stopped and removed",
-                        cur.model_id
-                    ))
+                    had_container.then(|| "Its container was stopped and removed.".to_string())
+                };
+                let done = match verb {
+                    "enabled" => "Enabled",
+                    "disabled" => "Disabled",
+                    _ => "Saved",
                 };
                 Ok(dto::LocalModelSaved {
                     ok: true,
@@ -1363,13 +1444,10 @@ pub async fn local_model_set_holding(
                     advisories: Some(advisories),
                     container_kept_previous_config: Some(kept_previous),
                     fallback_notes,
+                    next: None,
                     message: match note {
-                        Some(note) => format!("local model '{}' {} — {note}", new.model_id, verb),
-                        None => format!(
-                            "local model '{}' {} — it is not running, so the next request \
-                             starts it with the new configuration",
-                            new.model_id, verb
-                        ),
+                        Some(note) => format!("{done} {}. {note}", new.model_id),
+                        None => format!("{done} {}.", new.model_id),
                     },
                 })
             })
@@ -1395,14 +1473,18 @@ pub async fn local_model_set_holding(
                 // §3.4: the container goes now, not at the next boot —
                 // `--replace` only ever collects a same-name container on a
                 // *next start*, and for a deleted model there is none.
+                let had_container = st.runtime().contains(Class::Chat, &cur.model_id);
                 lifecycle::drop_model(&st, Class::Chat, &cur.model_id).await;
                 Ok(dto::LocalModelSaved {
                     ok: true,
                     id: cur.id,
-                    message: format!(
-                        "local model '{}' deleted — its container was stopped and removed",
-                        cur.model_id
-                    ),
+                    message: match had_container {
+                        true => format!(
+                            "Deleted {}. Its container was stopped and removed.",
+                            cur.model_id
+                        ),
+                        false => format!("Deleted {}.", cur.model_id),
+                    },
                     fallback_notes,
                     ..Default::default()
                 })
@@ -1508,7 +1590,8 @@ pub async fn local_model_set_holding(
             })
         }
         other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable|duplicate)"
-        )),
+            "Unknown action '{other}' (create|update|delete|enable|disable|duplicate)"
+        )
+        .into()),
     }
 }

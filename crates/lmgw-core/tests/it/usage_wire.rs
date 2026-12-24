@@ -125,12 +125,12 @@ async fn price_set_refuses_with_the_flat_error_and_no_row() {
     for (body, needle) in [
         (
             json!({"scope_kind": "nope", "scope_key": "a", "price_in": 1}),
-            "unknown scope_kind 'nope'",
+            "Unknown scope_kind 'nope'",
         ),
-        (json!({"price_in": 1}), "scope_key is required"),
+        (json!({"price_in": 1}), "A scope key is needed"),
         (
             json!({"scope_key": "a", "unit": "per_second", "price": 1}),
-            "unknown unit 'per_second'",
+            "Unknown unit 'per_second'",
         ),
         (
             json!({"scope_key": "a", "price_in": "3"}),
@@ -138,7 +138,7 @@ async fn price_set_refuses_with_the_flat_error_and_no_row() {
         ),
         (
             json!({"scope_key": "a", "unit": "per_image"}),
-            "a per_image row needs price",
+            "A per_image row needs price",
         ),
     ] {
         let (status, live) = op(&gw, "price_set", body.clone()).await;
@@ -191,7 +191,7 @@ async fn price_delete_answers_the_id_it_deleted_and_a_404_for_an_id_no_row_has()
     for body in [json!({}), json!({"id": "3"}), json!({"id": 4.5})] {
         let (status, live) = op(&gw, "price_delete", body.clone()).await;
         assert_eq!(status, 400, "{body}: {live}");
-        assert_eq!(live["message"], "pass id", "{live}");
+        assert_eq!(live["message"], "An id is needed", "{live}");
     }
 }
 

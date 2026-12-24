@@ -224,6 +224,10 @@ pub struct Bk {
     /// The image ID the delete confirmation is open for — an image in use,
     /// or one deleted from a run's menu.
     pub image_delete: RwSignal<Option<String>>,
+    /// A deleted image whose row was on screen, with the row after it (or
+    /// before it, for the last): that row's menu takes the focus once a read
+    /// of the list no longer has the image.
+    pub image_focus: RwSignal<Option<(String, Option<String>)>>,
     /// Live runs by build id, off the shared jobs feed.
     pub live: Memo<HashMap<i64, LiveRun>>,
     /// Live registry pulls by reference, off the same feed.
@@ -243,6 +247,9 @@ pub struct Bk {
     pub releases: RwSignal<Option<lmgw_api_types::engine_releases::EngineReleasesResponse>>,
     pub releases_err: RwSignal<Option<String>>,
     releases_read: Latest,
+    /// The list pane's keys, once it is drawn: a delete of the open build
+    /// selects its neighbour among the rows as they are shown.
+    pub list_nav: RwSignal<Option<crate::widgets::list_pane::ListNav<route::Sel>>>,
 }
 
 impl Bk {
@@ -345,7 +352,9 @@ impl Bk {
                         self.releases.set(Some(r));
                     }
                 }
-                Err(e) => self.toasts.err(format!("{engine} {variant}: {e}")),
+                Err(e) => self
+                    .toasts
+                    .err_for(&format!("Clearing the mark of {engine} {variant}"), e),
             }
         });
     }
@@ -391,7 +400,7 @@ impl Bk {
                     }));
                     self.load_builds();
                 }
-                Err(e) => self.toasts.err(format!("{name}: {e}")),
+                Err(e) => self.toasts.err_for(&format!("Running {name}"), e),
             }
         });
     }
@@ -478,7 +487,7 @@ impl Bk {
                         self.load_releases();
                     }
                 }
-                Err(e) => self.toasts.err(format!("{name}: {e}")),
+                Err(e) => self.toasts.err_for(&format!("Checking {name}"), e),
             }
         });
     }
@@ -486,8 +495,8 @@ impl Bk {
     pub fn cancel(self, job_id: i64, name: String) {
         spawn_local(async move {
             match api::job_cancel(job_id).await {
-                Ok(_) => self.toasts.ok(format!("{name}: cancel requested")),
-                Err(e) => self.toasts.err(format!("{name}: {e}")),
+                Ok(_) => self.toasts.ok(format!("Cancel of {name} requested")),
+                Err(e) => self.toasts.err_for(&format!("Cancelling {name}"), e),
             }
         });
     }
@@ -504,7 +513,7 @@ const NARROW_BELOW: f64 = 800.0;
 const CONF: SplitConf = SplitConf {
     class: "engines-split",
     width_key: "engines.list.width",
-    list_width: (260, 30, 380),
+    list_width: SplitConf::RECORD_LIST,
     detail_min: 460,
     narrow_below: NARROW_BELOW,
     handle_label: "Resize the list",
@@ -545,6 +554,7 @@ pub fn Backends() -> impl IntoView {
         deleting: RwSignal::new(None),
         retag: RwSignal::new(None),
         image_delete: RwSignal::new(None),
+        image_focus: RwSignal::new(None),
         live,
         pulls,
         pull: RwSignal::new(None),
@@ -554,6 +564,7 @@ pub fn Backends() -> impl IntoView {
         releases: RwSignal::new(None),
         releases_err: RwSignal::new(None),
         releases_read: Latest::new(),
+        list_nav: RwSignal::new(None),
     };
     provide_context(bk);
     bk.load_builds();
@@ -661,6 +672,37 @@ pub fn Backends() -> impl IntoView {
 // ---------------------------------------------------------------------------
 // Shared display helpers
 // ---------------------------------------------------------------------------
+
+/// What an image's compute backend key says to a person: "GPU backend:
+/// CUDA", or "Runs on the CPU".
+pub fn backend_words_of(key: &str) -> String {
+    match key {
+        "cpu" => "Runs on the CPU".to_string(),
+        k => format!("GPU backend: {}", crate::labels::backend_label(k)),
+    }
+}
+
+/// A model class as Settings → Model containers names its group ("chat" →
+/// "Chat", "aux" → "Embeddings, rerank and decisions").
+pub fn class_label(class: &str) -> &'static str {
+    use lmgw_api_types::settings_labels as l;
+    match class {
+        "aux" => l::AUX_CLASS,
+        "audio" => l::AUDIO_CLASS,
+        "image" => l::IMAGE_CLASS,
+        _ => l::CHAT_CLASS,
+    }
+}
+
+/// Where a class's default engine image is set, as a sentence's start.
+pub fn class_image_path(class: &str) -> String {
+    format!(
+        "Settings → {} → {} → {}",
+        lmgw_api_types::settings_labels::RUNTIMES,
+        class_label(class),
+        lmgw_api_types::settings_labels::IMAGE
+    )
+}
 
 pub fn engine_label(e: Engine) -> &'static str {
     match e {
@@ -868,7 +910,7 @@ pub fn parse_ts(s: &str) -> Option<f64> {
     Some((days * 86_400 + h * 3600 + mi * 60 + se - offset) as f64)
 }
 
-/// "4m ago", from a server timestamp; the raw value when it does not parse.
+/// "4 min ago", from a server timestamp; the raw value when it does not parse.
 pub fn ago(ts: &str) -> String {
     match parse_ts(ts) {
         Some(t) => crate::fmt::rel_time(t),
@@ -876,10 +918,19 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
-/// The local date and time of a server timestamp, for a tooltip.
+/// The local date and time of a server timestamp, in a line's words.
 pub fn local_ts(ts: &str) -> String {
     match parse_ts(ts) {
         Some(t) => crate::fmt::local_datetime(t),
+        None => ts.to_string(),
+    }
+}
+
+/// The local date and time of a server timestamp for a tooltip, in the
+/// full sortable form ("2026-11-25 09:24:51").
+pub fn tip_ts(ts: &str) -> String {
+    match parse_ts(ts) {
+        Some(t) => crate::fmt::iso_datetime(t),
         None => ts.to_string(),
     }
 }
@@ -905,13 +956,13 @@ pub fn run_duration(run: &BuildRun) -> Option<String> {
 
 pub fn status_label(s: BuildRunStatus) -> &'static str {
     match s {
-        BuildRunStatus::Running => "running",
-        BuildRunStatus::Succeeded => "succeeded",
-        BuildRunStatus::Unverified => "unverified",
-        BuildRunStatus::Broken => "broken",
-        BuildRunStatus::Failed => "failed",
-        BuildRunStatus::Canceled => "canceled",
-        BuildRunStatus::UpToDate => "up to date",
+        BuildRunStatus::Running => "Running",
+        BuildRunStatus::Succeeded => "Succeeded",
+        BuildRunStatus::Unverified => "Unverified",
+        BuildRunStatus::Broken => "Broken",
+        BuildRunStatus::Failed => "Failed",
+        BuildRunStatus::Canceled => "Cancelled",
+        BuildRunStatus::UpToDate => "Up to date",
     }
 }
 
@@ -934,7 +985,7 @@ fn status_title(s: BuildRunStatus) -> &'static str {
         }
         BuildRunStatus::Broken => "built, but a verify check failed — not made current",
         BuildRunStatus::Failed => "did not produce an image",
-        BuildRunStatus::Canceled => "canceled before it produced an image",
+        BuildRunStatus::Canceled => "cancelled before it produced an image",
         BuildRunStatus::UpToDate => {
             "an image for exactly these inputs already existed and was verified; nothing was built"
         }

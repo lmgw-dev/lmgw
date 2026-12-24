@@ -53,6 +53,7 @@ pub fn with_body_limit(
 pub fn too_large() -> Refusal {
     Refusal {
         status: StatusCode::PAYLOAD_TOO_LARGE,
+        field: None,
         code: code::BODY_TOO_LARGE,
         message: format!(
             "a /devices/* request body is at most {BODY_LIMIT_BYTES} bytes (16 KiB); an \
@@ -89,6 +90,7 @@ pub async fn read_body(body: Body) -> Result<Bytes, Refusal> {
             } else {
                 Refusal {
                     status: StatusCode::BAD_REQUEST,
+                    field: None,
                     code: "bad_request",
                     message: format!("the request body could not be read: {e}"),
                 }

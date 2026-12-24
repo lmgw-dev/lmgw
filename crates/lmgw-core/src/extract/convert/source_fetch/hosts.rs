@@ -1,4 +1,4 @@
-//! Settings › Documents' "Allowed sites" (`documents.source_hosts`,
+//! Settings › Document conversion' "Allowed sites" (`documents.source_hosts`,
 //! document-conversion design ruling 9, §7.4.1): the places a docling
 //! caller's web address may name, and how a URL's host is matched against
 //! them.

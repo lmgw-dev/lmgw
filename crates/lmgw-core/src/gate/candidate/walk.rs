@@ -584,14 +584,12 @@ impl Walk<'_> {
     /// request (the site's route check) counts as none; one that lacks a
     /// facet the alias enables answers (changed 2026-10-06).
     async fn fallback_answer(&self, reason: FallbackReason) -> Next {
-        let walk = ChainWalk {
-            check: self.check,
-            origin: if self.ca.background {
-                Origin::Background
-            } else {
-                self.origin
-            },
+        let origin = if self.ca.background {
+            Origin::Background
+        } else {
+            self.origin
         };
+        let walk = ChainWalk::new(self.check, origin);
         chain::fall_back(
             self.state,
             walk,

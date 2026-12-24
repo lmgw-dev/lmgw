@@ -376,9 +376,12 @@ fn tools_view(
         GroupTools::Failed(e) => {
             view! { <div class="mcp-tools dim">"Tools unavailable: " {e}</div> }.into_any()
         }
-        GroupTools::Loading => {
-            view! { <div class="mcp-tools dim">"Loading tools…"</div> }.into_any()
+        GroupTools::Loading => view! {
+            <div class="mcp-tools dim">
+                <super::Loading what="the tool list"/>
+            </div>
         }
+        .into_any(),
     }
 }
 
@@ -413,7 +416,7 @@ fn ApprovalRow(label: String, selection: Selection, disabled: Signal<bool>) -> i
             <button
                 type="button"
                 class="seg-btn"
-                class:on=move || rule.with(on)
+                aria-pressed=move || rule.with(on).to_string()
                 title=title
                 disabled=move || disabled.get()
                 on:click=move |_| set(to)
@@ -425,7 +428,7 @@ fn ApprovalRow(label: String, selection: Selection, disabled: Signal<bool>) -> i
     view! {
         <div class="mcp-approval">
             <span class="dim">"Ask before running"</span>
-            <span class="seg-mini" role="group" data-approval-mode="">
+            <span class="seg sm" role="group" aria-label="Ask before running" data-approval-mode="">
                 {seg("never", "Every call runs without asking", |r| *r == Rule::Never, |_| Rule::Never)}
                 {seg(
                     "always",
@@ -647,9 +650,13 @@ pub fn McpPicker(picked: RwSignal<Vec<ThreadMcp>>) -> impl IntoView {
         <div class="field">
             <label>"Built-in toolsets"</label>
             {move || match list.get() {
-                None => view! { <div class="dim">"Loading…"</div> }.into_any(),
+                None => {
+                    view! { <super::Loading what="the toolset list" retry=Callback::new(move |()| list.refetch())/> }
+                        .into_any()
+                }
                 Some(Err(e)) => {
-                    view! { <div class="dim">"Failed to load: " {e.to_string()}</div> }.into_any()
+                    view! { <div class="dim">"Could not load the built-in toolsets: " {e.to_string()}</div> }
+                        .into_any()
                 }
                 Some(Ok(r)) => {
                     let groups: Vec<(String, String, String, Vec<ToolItem>)> = r
@@ -692,9 +699,13 @@ pub fn McpPicker(picked: RwSignal<Vec<ThreadMcp>>) -> impl IntoView {
         <div class="field">
             <label>"MCP servers"</label>
             {move || match list.get() {
-                None => view! { <div class="dim">"Loading…"</div> }.into_any(),
+                None => {
+                    view! { <super::Loading what="the MCP server list" retry=Callback::new(move |()| list.refetch())/> }
+                        .into_any()
+                }
                 Some(Err(e)) => {
-                    view! { <div class="dim">"Failed to load: " {e.to_string()}</div> }.into_any()
+                    view! { <div class="dim">"Could not load the MCP servers: " {e.to_string()}</div> }
+                        .into_any()
                 }
                 Some(Ok(r)) => {
                     let rows: Vec<ChatToolSource> =

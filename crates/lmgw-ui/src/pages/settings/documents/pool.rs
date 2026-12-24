@@ -70,9 +70,9 @@ pub(super) fn share_said(p: &PoolFacts, c: &CallerFacts) -> String {
             )
         } else {
             (
-                "Require API key is off, so calls need no key",
-                "Once Require API key is on and more than one key may call the conversions, each \
-                 caller keeps room for the others",
+                "Require a client key on /v1 is off, so calls need no key",
+                "Once Require a client key on /v1 is on and more than one key may call the \
+                 conversions, each caller keeps room for the others",
             )
         };
         return format!(
@@ -128,14 +128,17 @@ pub(super) fn PoolRow(pool: PoolFacts, callers: CallerFacts) -> impl IntoView {
             let body = json!({ "documents_tool_slots": slots });
             match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
                 Ok(_) => {
-                    toasts.ok(if slots == 0 {
-                        "Parallel tool runs follow this computer again".to_string()
-                    } else {
-                        format!("Parallel tool runs set to {slots}")
-                    });
+                    toasts.ok_for(
+                        "Saving the number of workers",
+                        if slots == 0 {
+                            "Parallel tool runs follow this computer again".to_string()
+                        } else {
+                            format!("Parallel tool runs set to {slots}")
+                        },
+                    );
                     d.load(false);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Saving the number of workers", e),
             }
             saving.try_set(false);
         });
@@ -172,15 +175,16 @@ pub(super) fn PoolRow(pool: PoolFacts, callers: CallerFacts) -> impl IntoView {
                     prop:value=move || typed.get()
                     on:input=move |ev| typed.set(event_target_value(&ev))
                 />
-                <button type="button" class="btn sm" disabled=move || saving.get() on:click=set>
+                <button type="button" class="btn sm" aria-disabled=crate::widgets::Busy::new(saving).aria_disabled() aria-busy=crate::widgets::Busy::new(saving).aria_busy() on:click=crate::widgets::Busy::new(saving).press(set)>
                     "Set"
                 </button>
                 {pool.by_hand.then(|| view! {
                     <button
                         type="button"
                         class="btn sm flat"
-                        disabled=move || saving.get()
-                        on:click=move |_| save(0)
+                        aria-disabled=crate::widgets::Busy::new(saving).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(saving).aria_busy()
+                        on:click=crate::widgets::Busy::new(saving).press(move |_| save(0))
                     >
                         "Use this computer's size"
                     </button>
@@ -277,13 +281,13 @@ mod tests {
             .ends_with("With a second key, each caller keeps room for the others."));
         c.sign_in = false;
         let off = share_said(&p, &c);
-        assert!(off.contains("Require API key is off"), "{off}");
+        assert!(off.contains("Require a client key on /v1 is off"), "{off}");
         // Review N-c: with sign-in off a second key alone changes nothing.
         assert!(!off.contains("With a second key"), "{off}");
         assert!(
             off.ends_with(
-                "Once Require API key is on and more than one key may call the conversions, \
-                 each caller keeps room for the others."
+                "Once Require a client key on /v1 is on and more than one key may call the \
+                 conversions, each caller keeps room for the others."
             ),
             "{off}"
         );

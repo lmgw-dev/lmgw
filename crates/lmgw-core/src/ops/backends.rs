@@ -54,7 +54,7 @@ fn db(e: GatewayError) -> String {
 
 /// A typed op result as the JSON both dispatchers answer with.
 pub fn to_json<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
-    serde_json::to_value(r?).map_err(|e| format!("serializing the answer: {e}"))
+    serde_json::to_value(r?).map_err(|e| format!("Serializing the answer: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +156,7 @@ async fn get_build(state: &SharedState, id: i64) -> Result<Build, String> {
     store::get_build(&state.db, id)
         .await
         .map_err(db)?
-        .ok_or_else(|| format!("no build with id {id}"))
+        .ok_or_else(|| format!("No build with id {id}"))
 }
 
 /// `builds` (§15): every build, by slug, each with its runs' summary, live
@@ -245,16 +245,16 @@ async fn build_set_inner(
         BuildSetAction::Create => {
             let spec = args
                 .spec
-                .ok_or("create needs spec: the new build's fields")?;
+                .ok_or("A create needs spec: the new build's fields")?;
             let spec = validate::validate_build(spec)?;
             let notes = cpus_enforceable(state, &spec).await?;
             let id = store::insert_build(&state.db, &spec).await.map_err(db)?;
             Ok(built(get_build(state, id).await?, notes))
         }
         BuildSetAction::Update => {
-            let id = args.id.ok_or("update needs the build's id")?;
+            let id = args.id.ok_or("An update needs the build's id")?;
             let spec = args.spec.ok_or(
-                "update needs spec: every field of the build (an update replaces the \
+                "An update needs spec: every field of the build (an update replaces the \
                  definition)",
             )?;
             let spec = validate::validate_build(spec)?;
@@ -267,7 +267,7 @@ async fn build_set_inner(
         BuildSetAction::Duplicate => {
             let id = args
                 .id
-                .ok_or("duplicate needs the id of the build to copy")?;
+                .ok_or("A duplicate needs the id of the build to copy")?;
             let copy =
                 store::duplicate_build(&state.db, id, args.slug.as_deref(), args.name.as_deref())
                     .await
@@ -275,7 +275,7 @@ async fn build_set_inner(
             Ok(built(get_build(state, copy).await?, Vec::new()))
         }
         BuildSetAction::Delete => {
-            let id = args.id.ok_or("delete needs the build's id")?;
+            let id = args.id.ok_or("A delete needs the build's id")?;
             delete_build(state, id, args.delete_images).await
         }
     }
@@ -289,7 +289,7 @@ async fn delete_build(
     let build = get_build(state, id).await?;
     if let Some(job) = state.jobs.live_by_key(JobKind::BuildRun, &run::job_key(id)) {
         return Err(format!(
-            "build '{}' has a run in progress (job {}) — cancel it (job_cancel) or let it finish, \
+            "The build '{}' has a run in progress (job {}) — cancel it (job_cancel) or let it finish, \
              then delete the build",
             build.spec.slug, job.id
         )
@@ -548,7 +548,7 @@ pub async fn build_run_log(
 ) -> Result<RunLogChunk, String> {
     match args.tail {
         Some(_) if args.offset != 0 => Err(format!(
-            "pass offset {} or tail {}, not both — offset reads on from a byte position, tail \
+            "Pass offset {} or tail {}, not both — offset reads on from a byte position, tail \
              reads the last lines",
             args.offset,
             args.tail.unwrap_or_default()
@@ -770,15 +770,15 @@ pub async fn build_log_tool(
     tail: Option<i64>,
 ) -> Result<RunLogChunk, String> {
     let offset = offset
-        .map(|o| u64::try_from(o).map_err(|_| format!("offset {o} is not a byte offset")))
+        .map(|o| u64::try_from(o).map_err(|_| format!("The offset {o} is not a byte offset")))
         .transpose()?;
     let tail = tail
-        .map(|t| usize::try_from(t).map_err(|_| format!("tail {t} is not a line count")))
+        .map(|t| usize::try_from(t).map_err(|_| format!("The tail {t} is not a line count")))
         .transpose()?;
     let tail = match (offset, tail) {
         (Some(_), Some(_)) => {
             return Err(
-                "pass offset or tail, not both — offset reads on from a byte position, tail \
+                "Pass offset or tail, not both — offset reads on from a byte position, tail \
                  reads the last lines"
                     .into(),
             )
@@ -824,7 +824,7 @@ pub async fn builds_tool(
     };
     let limit = match limit {
         None => TOOL_RUNS_PAGE,
-        Some(n) => u32::try_from(n).map_err(|_| format!("limit {n} is not a run count"))?,
+        Some(n) => u32::try_from(n).map_err(|_| format!("The limit {n} is not a run count"))?,
     };
     Ok(Builds::One(Box::new(
         build_get(
@@ -855,7 +855,7 @@ pub async fn forge_prs_tool(
             (b.spec.repo_url, b.spec.forge)
         }
         (None, Some(url)) if !url.trim().is_empty() => (url.trim().to_string(), Forge::Plain),
-        _ => return Err("pass repo_url, or id of a build whose repository to list".into()),
+        _ => return Err("Pass repo_url, or id of a build whose repository to list".into()),
     };
     let forge = match forge_name {
         Some(f) => parse_forge(f)?,
@@ -866,7 +866,7 @@ pub async fn forge_prs_tool(
         }
     };
     let page = page
-        .map(|p| u32::try_from(p).map_err(|_| format!("page {p} is not a page number")))
+        .map(|p| u32::try_from(p).map_err(|_| format!("The page {p} is not a page number")))
         .transpose()?;
     forge_prs(
         state,
@@ -890,16 +890,18 @@ fn implied_forge(repo_url: &str, has_token: impl Fn(&str) -> bool) -> Forge {
 }
 
 fn parse_engine(s: &str) -> Result<Engine, String> {
-    Engine::parse(s.trim()).ok_or_else(|| format!("engine '{s}' is not one of llama, audio, sdcpp"))
+    Engine::parse(s.trim())
+        .ok_or_else(|| format!("The engine '{s}' is not one of llama, audio, sdcpp"))
 }
 
 fn parse_forge(s: &str) -> Result<Forge, String> {
-    Forge::parse(s.trim()).ok_or_else(|| format!("forge '{s}' is not one of github, gitlab, plain"))
+    Forge::parse(s.trim())
+        .ok_or_else(|| format!("The forge '{s}' is not one of github, gitlab, plain"))
 }
 
 fn parse_backend(s: &str) -> Result<GpuBackend, String> {
     GpuBackend::parse(s.trim())
-        .ok_or_else(|| format!("backend '{s}' is not one of cuda, vulkan, rocm, cpu"))
+        .ok_or_else(|| format!("The backend '{s}' is not one of cuda, vulkan, rocm, cpu"))
 }
 
 /// The `extras` text of [`BuildPatch`]: one extra per line, merged in order.
@@ -1083,7 +1085,7 @@ impl BuildPatch {
             spec.keep_runs = if n < 0 {
                 None
             } else {
-                Some(u32::try_from(n).map_err(|_| format!("keep_runs {n} is too large"))?)
+                Some(u32::try_from(n).map_err(|_| format!("Keeping {n} runs is too many"))?)
             };
         }
         if let Some(v) = &self.notes {
@@ -1103,7 +1105,7 @@ pub async fn build_patch(state: &SharedState, p: BuildPatch) -> Result<BuildSet,
         "duplicate" => BuildSetAction::Duplicate,
         other => {
             return Err(format!(
-                "action '{other}' is not one of create, update, delete, duplicate"
+                "The action '{other}' is not one of create, update, delete, duplicate"
             ))
         }
     };
@@ -1117,7 +1119,7 @@ pub async fn build_patch(state: &SharedState, p: BuildPatch) -> Result<BuildSet,
         }
         BuildSetAction::Update => {
             let id =
-                p.id.ok_or("update needs the build's id (see lmgw__builds)")?;
+                p.id.ok_or("An update needs the build's id (see lmgw__builds)")?;
             let mut spec = get_build(state, id).await?.spec;
             p.apply(&mut spec, has_token)?;
             Some(spec)

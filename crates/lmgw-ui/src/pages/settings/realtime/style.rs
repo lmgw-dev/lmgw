@@ -123,9 +123,9 @@ fn style_note(s: &Speech) -> String {
 fn hint_preview(s: &Speech) -> Result<String, String> {
     match s {
         Speech::NoModel => Err("Pick a text-to-speech model first".into()),
-        Speech::Loading => Err("reading what the model does with square brackets…".into()),
+        Speech::Loading => Err("Reading what the model does with square brackets…".into()),
         Speech::Failed(e) => Err(format!(
-            "what the model does with square brackets could not be read: {e}"
+            "What the model does with square brackets could not be read: {e}"
         )),
         // A cloud alias the owner described no further publishes no
         // instructions word: it gets the style, but no cues.
@@ -186,14 +186,23 @@ pub(in crate::pages::settings) fn SpeechStyleField(
             error=error
             id=id
             hidden=hidden
+            field=d.key
         >
-            <textarea
-                class="input ta set-ta set-prompt"
-                rows="3"
-                placeholder=d.ph
-                prop:value=move || form.text(k)
-                on:input=move |ev| form.set_text(k, event_target_value(&ev))
-            ></textarea>
+            {
+                let n = crate::pages::settings::prow::named();
+                view! {
+                    <textarea
+                        class="input ta set-ta set-prompt"
+                        rows="3"
+                        id=n.id
+                        aria-labelledby=n.by
+                        aria-describedby=n.desc
+                        placeholder=d.ph
+                        prop:value=move || form.text(k)
+                        on:input=move |ev| form.set_text(k, event_target_value(&ev))
+                    ></textarea>
+                }
+            }
             <div class="field-hint">{move || style_note(&speech.get())}</div>
         </Field>
     }
@@ -230,6 +239,7 @@ pub(in crate::pages::settings) fn TagHintField(
             dirty=dirty
             id=id
             hidden=hidden
+            field=d.key
             class="set-tag-hint"
         >
             <div class="set-tag-switch">

@@ -526,7 +526,7 @@ async fn the_zip_keeps_every_file_under_names_that_stay_unique_and_says_so() {
     );
     let bytes = r.bytes().await.unwrap();
     let z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
-    let mut names: Vec<&str> = z.file_names().collect();
+    let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort_unstable();
     assert_eq!(
         names,

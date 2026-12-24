@@ -5,5 +5,5 @@ event: error
 data: {"code":"unknown_alias","message":"unknown model alias: ghost"}
 
 event: done
-data: {"aborted":true}
+data: {"aborted":true,"answered_by":null,"completion_tokens":null,"end":"failed","error":"unknown model alias: ghost","message_id":2,"model":"ghost","prompt_tokens":null,"reasoning_ignored":[],"reasoning_note":null,"saved":true,"timings":null,"total_ms":0,"ttfb_ms":null}
 

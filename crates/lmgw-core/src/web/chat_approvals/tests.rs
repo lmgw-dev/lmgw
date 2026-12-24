@@ -34,6 +34,16 @@ async fn gated_thread(state: &SharedState) -> (ChatThread, i64) {
     store::append_user_message_by(db, tid, store::UserMessage::text("go"), &Decider::gateway())
         .await
         .unwrap();
+    let reply = gated_reply();
+    let id = store::append_chat_reply_by(db, tid, &reply, None)
+        .await
+        .unwrap();
+    (store::get_chat_thread(db, tid).await.unwrap().unwrap(), id)
+}
+
+/// The reply of [`gated_thread`]: stopped on `desktop__notify` (gated)
+/// beside `desktop__echo`.
+fn gated_reply() -> ChatReply {
     let record = vec![
         Message::text(Role::User, "go"),
         Message {
@@ -54,7 +64,7 @@ async fn gated_thread(state: &SharedState) -> (ChatThread, i64) {
             ],
         },
     ];
-    let reply = ChatReply {
+    ChatReply {
         ir_messages: Some(serde_json::to_string(&record).unwrap()),
         pending_approvals: Some(PendingApprovals {
             calls: vec![
@@ -64,11 +74,7 @@ async fn gated_thread(state: &SharedState) -> (ChatThread, i64) {
             ..Default::default()
         }),
         ..Default::default()
-    };
-    let id = store::append_chat_reply_by(db, tid, &reply, None)
-        .await
-        .unwrap();
-    (store::get_chat_thread(db, tid).await.unwrap().unwrap(), id)
+    }
 }
 
 /// The results the reply's record ends with, as `(call id, text)`.
@@ -360,4 +366,104 @@ async fn a_task_result_waits_between_the_decision_and_its_turn() {
         ["user", "assistant", "tool"]
     );
     assert!(deliver::held_by(&state, thread.id).await.is_none());
+}
+
+/// A waiting reply that leaves the conversation — a regenerate's answer
+/// saved above it, a switch to another answer above it — has its calls
+/// declined in that write, as a new message declines them: every call gets
+/// its result, `approval.decided` withdraws the prompt on every device, and
+/// switching back shows them declined, waiting for nothing.
+#[tokio::test]
+async fn a_waiting_reply_that_leaves_the_line_has_its_calls_declined() {
+    let state = crate::state::AppState::init_for_tests().await.unwrap();
+    let (thread, reply) = gated_thread(&state).await;
+    let tid = thread.id;
+    let db = &state.db;
+    let user = store::get_chat_message(db, tid, reply)
+        .await
+        .unwrap()
+        .unwrap()
+        .parent_id
+        .unwrap();
+    let open = |tid: i64, id: i64| async move {
+        store::get_chat_message(db, tid, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending_approvals
+            .is_some_and(|p| p.is_open())
+    };
+    assert!(open(tid, reply).await);
+
+    // A regenerate of the user message: its answer saved under it.
+    let again = ChatReply {
+        content: "Again.".into(),
+        under: Some(user),
+        ..Default::default()
+    };
+    let saved = store::append_chat_reply_by(db, tid, &again, Some(&Decider::gateway()))
+        .await
+        .unwrap();
+    assert!(
+        !open(tid, reply).await,
+        "the set-aside reply waits on nothing"
+    );
+    assert_eq!(decided_records(&state, tid).await, 1, "one gated call");
+    assert_eq!(
+        closing(&state, tid, reply).await.len(),
+        2,
+        "both calls answered"
+    );
+
+    // Back to it: declined, nothing waits again.
+    let Some(store::Choice::Chosen(mut changed)) =
+        store::choose_chat_message(db, tid, reply, Some(&Decider::gateway()))
+            .await
+            .unwrap()
+    else {
+        panic!("a switch on the line")
+    };
+    changed.sort_unstable();
+    assert_eq!(changed, [reply, saved]);
+    assert!(!open(tid, reply).await);
+    assert_eq!(decided_records(&state, tid).await, 1);
+
+    // A gated answer at the line's end (one more answer beside a plain
+    // one), switched away from: declined in the switch.
+    let tid = store::create_chat_thread(db, "chatty", "chat")
+        .await
+        .unwrap();
+    let user = match store::append_user_message_by(
+        db,
+        tid,
+        store::UserMessage::text("go"),
+        &Decider::gateway(),
+    )
+    .await
+    .unwrap()
+    {
+        store::SendMessageOutcome::Sent(id) => id,
+        store::SendMessageOutcome::AttachmentNotDraft => panic!("no attachments were named"),
+    };
+    let plain = store::append_chat_reply_by(db, tid, &ChatReply::default(), None)
+        .await
+        .unwrap();
+    let gated = ChatReply {
+        under: Some(user),
+        ..gated_reply()
+    };
+    let waiting = store::append_chat_reply_by(db, tid, &gated, None)
+        .await
+        .unwrap();
+    assert!(open(tid, waiting).await);
+    assert_eq!(decided_records(&state, tid).await, 0);
+    store::choose_chat_message(db, tid, plain, Some(&Decider::gateway()))
+        .await
+        .unwrap();
+    assert_eq!(
+        decided_records(&state, tid).await,
+        1,
+        "declined by the switch"
+    );
+    assert_eq!(closing(&state, tid, waiting).await.len(), 2);
 }

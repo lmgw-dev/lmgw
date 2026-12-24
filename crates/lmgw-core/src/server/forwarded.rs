@@ -275,6 +275,7 @@ fn refuse(req: &Request, code: &'static str, message: String) -> Response {
     });
     Refusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code,
         message,
     }

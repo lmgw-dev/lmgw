@@ -27,6 +27,7 @@ use super::chat_reply::Finished;
 use super::chat_stream::{send_stream_coded, ChatEvent, Refusal, ToolEvent};
 use super::chat_sync::OwnEdits;
 use super::chat_voice::PageVoice;
+use lmgw_api_types::chat_threads::TurnEnd as Ended;
 use lmgw_ui_kit::http::Http;
 use lmgw_ui_kit::scope::Scope;
 use lmgw_ui_kit::widgets::Toasts;
@@ -58,6 +59,12 @@ pub(super) struct TurnEnv {
     /// Where the host says the user writes from (chat-plane design §9.10),
     /// asked at each send and each edit of a user message.
     pub origin: crate::host::Origin,
+    /// A switch to another answer is out: a Send waits for it
+    /// (`variants`).
+    pub switching: RwSignal<bool>,
+    /// The host's "lmgw is not answering": a send that got no answer then
+    /// is said by the host's strip, not by a toast of its own.
+    pub down: crate::chat_sync::outage::HostDown,
 }
 
 /// What to stream and where it lands.
@@ -72,7 +79,8 @@ pub(super) struct Turn {
     /// the new text, a failure leaves the stored reply as it was (so it is
     /// toasted, not written into the bubble), and there is no "stopped" mark.
     pub continuing: bool,
-    /// For the failure toast: "send", "regenerate", …
+    /// The action, for the failure toast: "Sending", "Answering again", …
+    /// ("Sending failed: …").
     pub what: &'static str,
     /// A refusal before any frame is handed back in [`TurnEnd::refusal`] for
     /// the caller to word where it happened, instead of a toast.
@@ -123,6 +131,14 @@ pub(super) async fn run_turn(
         ..
     } = env;
     env.own.bump();
+    // The thread's model, for a refusal's words.
+    let alias = current
+        .with_untracked(|c| {
+            c.as_ref()
+                .filter(|t| t.id == tid)
+                .map(|t| t.model_alias.clone())
+        })
+        .unwrap_or_default();
     target.streaming.set(true);
     live.set_value(Some((tid, target.clone())));
     streaming.set(Some(tid));
@@ -174,6 +190,15 @@ pub(super) async fn run_turn(
         }
     };
     let bubble2 = bubble.clone();
+    // The reasoning's measured length, once the answer (or anything after
+    // the reasoning) arrives.
+    let thought = |m: &Msg| {
+        if m.thought_ms.get_untracked().is_none() {
+            if let Some(t) = m.think_start.get_untracked() {
+                m.thought_ms.set(Some(js_sys::Date::now() - t));
+            }
+        }
+    };
 
     let t0 = js_sys::Date::now();
     let first_at = Rc::new(Cell::new(None::<f64>));
@@ -206,6 +231,7 @@ pub(super) async fn run_turn(
                 if first_at2.get().is_none() {
                     first_at2.set(Some(js_sys::Date::now()));
                 }
+                thought(&m);
                 delta_count2.set(delta_count2.get() + 1);
                 m.content.update(|c| c.push_str(&text));
                 if here() {
@@ -216,12 +242,16 @@ pub(super) async fn run_turn(
                 if first_at2.get().is_none() {
                     first_at2.set(Some(js_sys::Date::now()));
                 }
+                if m.think_start.get_untracked().is_none() {
+                    m.think_start.set(Some(js_sys::Date::now()));
+                }
                 m.reasoning.update(|r| r.push_str(&text));
                 if here() {
                     scroll_down(false);
                 }
             }
             ChatEvent::Tool(step) => {
+                thought(&m);
                 apply_tool_frame(m.tools, m.attachments, &step);
                 if here() {
                     scroll_down(false);
@@ -250,28 +280,35 @@ pub(super) async fn run_turn(
             }
             ChatEvent::Retrieval(c) => m.context.set(Some(c)),
             ChatEvent::Stop => {}
-            ChatEvent::Error { message: msg, code } => {
+            ChatEvent::Error {
+                message: msg,
+                code,
+                facts,
+            } => {
                 failed2.set(true);
-                // A gateway refusal is worded on the composer's line too, by
-                // its code: the hold as the amber chip, in place of the chat
-                // stage's `held` note (WP11 UI review m6).
-                voice.turn_error(code.as_deref(), &msg);
+                thought(&m);
                 if continuing {
-                    toasts.err(format!("{what} failed: {msg}"));
-                } else if code.as_deref() == Some(super::chat_machine::GPU_SETUP) {
-                    // The model could not start on the graphics card: a
-                    // card of its own, with the host's fix (WP8b).
-                    m.gpu_setup.set(Some(msg));
-                    if here() {
-                        scroll_down(false);
-                    }
+                    // A continuation's failure leaves the stored reply as it
+                    // was: said in a toast, and on the composer's line by
+                    // its code (the hold as the amber chip, in place of the
+                    // chat stage's `held` note, WP11 UI review m6).
+                    voice.turn_error(code.as_deref(), &msg, &alias);
+                    toasts.err_for(what, &msg);
                 } else {
-                    m.content.update(|c| {
-                        if !c.is_empty() {
-                            c.push_str("\n\n");
-                        }
-                        c.push_str(&format!("⚠ {msg}"));
-                    });
+                    // The transcript says it, once: the composer's line
+                    // drops the chat stage's note about this turn.
+                    voice.turn_failed_shown();
+                    if code.as_deref() == Some(super::chat_machine::GPU_SETUP) {
+                        // The model could not start on the graphics card: a
+                        // card of its own, with the host's fix (WP8b).
+                        m.gpu_setup.set(Some(msg));
+                    } else {
+                        // Its own block under the reply (`msg_end`), never
+                        // in the reply's text.
+                        m.error_code.set(code);
+                        m.error_facts.set(facts);
+                        m.error.set(Some(msg));
+                    }
                     if here() {
                         scroll_down(false);
                     }
@@ -290,26 +327,23 @@ pub(super) async fn run_turn(
             ChatEvent::Superseded => {
                 superseded2.set(true);
                 // Not a failure: a newer turn or a rewrite of the history
-                // took the thread over. The reply stops with a note.
+                // took the thread over. The reply stops with a note under
+                // it (`msg_end`), never in its text.
                 if !continuing {
-                    m.content.update(|c| {
-                        if !c.is_empty() {
-                            c.push_str("\n\n");
-                        }
-                        c.push_str("⏹ stopped — the conversation moved on");
-                    });
+                    m.superseded.set(true);
                 }
             }
             ChatEvent::NotSaved(msg) => {
                 // A continuation that was dropped leaves the stored reply as
                 // it was (re-read after the turn); a new reply is no row.
                 if continuing {
-                    toasts.warn(msg);
+                    toasts.warn_for(what, msg);
                 } else {
                     m.unsaved.set(true);
                 }
             }
             ChatEvent::Done(done) => {
+                thought(&m);
                 chat_approvals::settle_done(m.tools, &done);
                 let fin = Finished::from_done(&done);
                 match fin.id {
@@ -381,8 +415,24 @@ pub(super) async fn run_turn(
                         ..s
                     },
                 )));
-                if done.aborted && !continuing && !superseded2.get() {
-                    m.content.update(|c| c.push_str(" ⏹"));
+                // How the reply ended when it was not the whole answer: a
+                // stop, the model out of room, a failure, a cut. Said beside
+                // the reply (`msg_end`, the meta line), never in its text.
+                if !continuing && !superseded2.get() {
+                    let ended = saved.and_then(|s| s.end).or_else(|| {
+                        (done.aborted && !failed2.get() && saved.is_none())
+                            .then_some(Ended::Stopped)
+                    });
+                    if ended.is_some() {
+                        m.end.set(ended);
+                    }
+                    if let Some(e) = saved.and_then(|s| s.error.clone()) {
+                        if m.error.with_untracked(Option::is_none)
+                            && m.gpu_setup.with_untracked(Option::is_none)
+                        {
+                            m.error.set(Some(e));
+                        }
+                    }
                 }
                 if let Some(s) = &speech2 {
                     s.text_done();
@@ -432,11 +482,57 @@ pub(super) async fn run_turn(
     live.try_set_value(None);
     aborter.try_set_value(None);
     let stopped = signal.as_ref().is_some_and(|s| s.aborted());
+    // The numbers stop being live with the stream, however it ended: a
+    // page's own Stop gets no `done` frame.
+    stats.try_update(|s| {
+        if let Some((_, s)) = s.as_mut().filter(|(t, s)| *t == tid && s.live) {
+            s.live = false;
+        }
+    });
+    if stopped
+        && !continuing
+        && !superseded.get()
+        && reply.end.try_get_untracked().flatten().is_none()
+    {
+        reply.end.try_set(Some(Ended::Stopped));
+        // The reasoning's length, as an answer would have ended it.
+        thought(&reply);
+        // Stopped before the model said anything: no reply is stored, so
+        // none shows; the composer's line says what happened.
+        let nothing = reply.db_id.try_get_untracked().flatten().is_none()
+            && reply.content.with_untracked(|c| c.trim().is_empty())
+            && reply.reasoning.with_untracked(|r| r.trim().is_empty())
+            && reply.tools.with_untracked(Vec::is_empty);
+        if nothing {
+            env.msgs.try_update(|v| v.retain(|m| m.key != reply.key));
+            env.voice.say_briefly(STOPPED_BEFORE);
+        }
+    }
     let ok = res.is_ok();
+    // No answer at all while the host says lmgw is not answering.
+    let outage = res.as_ref().is_err_and(|r| r.code.is_none()) && env.down.now();
     let (end, said) = turn_end(res, stopped, failed.get(), any_event.get(), inline);
     if let Some(why) = said {
-        toasts.err(format!("{what} failed: {why}"));
+        if end.refused && outage {
+            // The strip says it; the composer gets its text back.
+            env.voice.say_briefly(NOT_SENT_DOWN);
+        } else if continuing || end.refused {
+            toasts.err_for(what, why);
+        } else {
+            // The stream broke after it started: the reply's own block says
+            // so, as a failure frame's would.
+            if reply
+                .error
+                .try_with_untracked(Option::is_none)
+                .unwrap_or(false)
+            {
+                reply.error.try_set(Some(why));
+            }
+        }
     }
+    // The pressed control may have gone with the turn (Stop turned back into
+    // Send, a reply's actions rebuilt): the composer takes the keys again.
+    super::chat::composer_if_lost();
     if ok {
         // A turn into an archived thread restores it server-side; drop the
         // strip above the composer to match.
@@ -449,6 +545,14 @@ pub(super) async fn run_turn(
     }
     end
 }
+
+/// What the composer's line says when a send got no answer while the
+/// host's strip says lmgw is not answering.
+pub(super) const NOT_SENT_DOWN: &str = "Not sent: lmgw is not answering";
+
+/// What the composer's line says after a Stop that came before the model
+/// said anything.
+pub(super) const STOPPED_BEFORE: &str = "Stopped before the model answered";
 
 /// How a turn's stream ended: `res` is what [`send_stream_coded`] answered,
 /// `stopped` whether the request's signal was aborted (the Stop button, a
@@ -597,11 +701,11 @@ mod tests {
         assert_eq!(said, None);
         let (end, said) = turn_end(res.clone(), false, false, false, false);
         assert!(end.refused && end.refusal.is_none());
-        assert_eq!(said.as_deref(), Some("connection failed: cancelled"));
+        assert_eq!(said.as_deref(), Some("lmgw did not answer (cancelled)"));
         // ... after one, a failure mid-way, said.
         let (end, said) = turn_end(res, false, false, true, true);
         assert!(end.failed && !end.refused && end.refusal.is_none());
-        assert_eq!(said.as_deref(), Some("connection failed: cancelled"));
+        assert_eq!(said.as_deref(), Some("lmgw did not answer (cancelled)"));
 
         // A stream that ended cleanly keeps its error frame's verdict.
         let (end, said) = turn_end(Ok(()), false, true, true, false);

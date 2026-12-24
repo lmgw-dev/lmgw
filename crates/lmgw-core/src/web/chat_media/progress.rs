@@ -135,11 +135,13 @@ pub(crate) fn frame(call_id: &str, p: &MediaProgress, elapsed_ms: u64) -> ToolPr
         MediaProgress::Generating {
             model,
             steps,
+            stage,
             preview,
             ..
         } => {
             f.phase = Some(MediaPhase::Generating);
             f.model = Some(model.clone());
+            f.stage = stage.clone();
             if let Some(s) = steps {
                 f.pass = Some(s.pass);
                 f.step = Some(s.step);

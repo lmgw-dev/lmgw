@@ -19,7 +19,8 @@
 // without it), and `lab` the Image lab's history with one run that failed with gpu_setup (WP8b's
 // surfaces). Every other request goes to the dev instance as it is, except /api/settings-full
 // after a written switch, which reads as the switch left the settings (the class images on
-// Vulkan), so the Settings page's re-read is seen.
+// Vulkan), so the Settings page's re-read is seen, and the Chat's thread list while
+// sessionStorage's "lmgw.fake.machine.nochat" is set (it answers no conversation).
 //
 // The live feed's `machine` frames (D183) are the fake's too: the dev instance's own are dropped,
 // and window.__fakeSetCheck(name) / window.__fakeFailStart(model) change the check the op
@@ -80,8 +81,19 @@
     "Podman 5.8.9, rootless, crun, cgroup v2",
     "storage /home/demo/.local/share/containers/storage",
   ]);
+  // One line per class, as the gateway's settings-fit detail starts (machine/fit.rs judge): the
+  // class's run arguments, then its image.
+  const MC = "Settings → Model containers → ";
+  const NV_ARGS = "--device nvidia.com/gpu=all --security-opt label=disable";
+  const AMD_ARGS = "--device /dev/dri --group-add keep-groups --security-opt label=disable";
+  const classLine = (cls, args, image) =>
+    `${MC}${cls} → Extra podman run args: ${args} · ${MC}${cls} → Image: ${image}`;
+  const AUDIO_LINE = classLine("Audio", "(none)", "ghcr.io/lmgw-dev/audio.cpp:server-cuda");
   const FIT_OK = item("settings_fit", "ok", "Model settings fit this card.", [
-    "checked: Chat, Aux, Audio, Image",
+    classLine("Chat", NV_ARGS, "ghcr.io/ggml-org/llama.cpp:server-cuda"),
+    classLine("Embeddings, rerank and decisions", NV_ARGS, "ghcr.io/ggml-org/llama.cpp:server-cuda"),
+    AUDIO_LINE,
+    classLine("Image", NV_ARGS, "ghcr.io/leejet/stable-diffusion.cpp:server-cuda"),
   ]);
   const ROOM = item("room", "info", "Room for models · 466 GiB free.", [
     "/home/demo/.local/share/lmgw/models and /home/demo/.local/share/containers/storage: one file system (btrfs), 466 GiB free",
@@ -220,18 +232,18 @@
   // The settings switch on an AMD card with NVIDIA's settings (§1.4, WP12).
   const C = (cls, model, field, from, to) => ({ class: cls, model, field, from, to });
   const CHANGES = [
-    C("chat", null, "Settings → Runtimes → Chat → Image",
+    C("chat", null, "Settings → Model containers → Chat → Image",
       "ghcr.io/ggml-org/llama.cpp:server-cuda", "ghcr.io/ggml-org/llama.cpp:server-vulkan"),
-    C("chat", null, "Settings → Runtimes → Chat → Extra podman run args",
+    C("chat", null, "Settings → Model containers → Chat → Extra podman run args",
       ["--device", "nvidia.com/gpu=all", "--security-opt", "label=disable"],
       ["--device", "/dev/dri", "--group-add", "keep-groups", "--security-opt", "label=disable"]),
-    C("aux", null, "Settings → Runtimes → Aux → Image",
+    C("aux", null, "Settings → Model containers → Embeddings, rerank and decisions → Image",
       "ghcr.io/ggml-org/llama.cpp:server-cuda", "ghcr.io/ggml-org/llama.cpp:server-vulkan"),
-    C("audio", null, "Settings → Runtimes → Audio → Backend", "cuda", "vulkan"),
+    C("audio", null, "Settings → Model containers → Audio → Backend", "cuda", "vulkan"),
     C("chat", "qwen-demo-27b", "Image override", "ghcr.io/ggml-org/llama.cpp:server-cuda-b7000", null),
   ];
   const LEFT = [{
-    class: "audio", model: null, field: "Settings → Runtimes → Audio → Extra podman run args",
+    class: "audio", model: null, field: "Settings → Model containers → Audio → Extra podman run args",
     value: [], why: "these models are set to run on the processor, which the switch keeps",
   }];
   const RUNNING = [{ class: "chat", model: "qwen-demo-27b", stop: null }];
@@ -244,20 +256,31 @@
       GPU_AMD, CDI_AMD, PODMAN_OK,
       item("settings_fit", "problem",
         "lmgw is set up for NVIDIA cards. It can switch to the settings for AMD cards.", [
-          "Settings → Runtimes → Chat → Image: ghcr.io/ggml-org/llama.cpp:server-cuda → ghcr.io/ggml-org/llama.cpp:server-vulkan",
-          "Settings → Runtimes → Chat → Extra podman run args: --device nvidia.com/gpu=all --security-opt label=disable → --device /dev/dri --group-add keep-groups --security-opt label=disable",
-          "Settings → Runtimes → Aux → Image: ghcr.io/ggml-org/llama.cpp:server-cuda → ghcr.io/ggml-org/llama.cpp:server-vulkan",
-          "Settings → Runtimes → Audio → Backend: cuda → vulkan",
+          classLine("Chat", NV_ARGS, "ghcr.io/ggml-org/llama.cpp:server-cuda"),
+          classLine("Embeddings, rerank and decisions", AMD_ARGS, "ghcr.io/ggml-org/llama.cpp:server-cuda"),
+          AUDIO_LINE,
+          classLine("Image", AMD_ARGS, "ghcr.io/leejet/stable-diffusion.cpp:server-vulkan"),
+          `model qwen-demo-27b (chat), its own run arguments: ${NV_ARGS} · image ghcr.io/ggml-org/llama.cpp:server-cuda-b7000`,
+          "switching to the settings for AMD cards changes:",
+          "Settings → Model containers → Chat → Image: ghcr.io/ggml-org/llama.cpp:server-cuda → ghcr.io/ggml-org/llama.cpp:server-vulkan",
+          "Settings → Model containers → Chat → Extra podman run args: --device nvidia.com/gpu=all --security-opt label=disable → --device /dev/dri --group-add keep-groups --security-opt label=disable",
+          "Settings → Model containers → Embeddings, rerank and decisions → Image: ghcr.io/ggml-org/llama.cpp:server-cuda → ghcr.io/ggml-org/llama.cpp:server-vulkan",
+          "Settings → Model containers → Audio → Backend: cuda → vulkan",
           "model qwen-demo-27b (chat), Image override: ghcr.io/ggml-org/llama.cpp:server-cuda-b7000 → the class's",
+          "Settings → Model containers → Audio → Extra podman run args stays (none): these models are set to run on the processor, which the switch keeps",
+          "running now, stopped after the switch unless answering a request: qwen-demo-27b (chat)",
         ], { kind: "settings_for_nvidia" }, FIT_ACTION),
       ROOM, DL_TODO,
     ]);
   const READY_AMD = check("ready", "This computer is ready for local models.",
     [GPU_AMD, CDI_AMD, PODMAN_OK, item("settings_fit", "ok", "Model settings fit this card.",
-      ["checked: Chat, Aux, Audio, Image"]), ROOM, DL_TODO]);
+      [classLine("Chat", AMD_ARGS, "ghcr.io/ggml-org/llama.cpp:server-vulkan"),
+        classLine("Embeddings, rerank and decisions", AMD_ARGS, "ghcr.io/ggml-org/llama.cpp:server-vulkan"),
+        AUDIO_LINE,
+        classLine("Image", AMD_ARGS, "ghcr.io/leejet/stable-diffusion.cpp:server-vulkan")]), ROOM, DL_TODO]);
   // The confirmed list is outdated: the row's own image was cleared on its page meanwhile, and
   // the image class's settings were set to NVIDIA's.
-  const NOW = [...CHANGES.slice(0, 4), C("image", null, "Settings → Runtimes → Image → Image",
+  const NOW = [...CHANGES.slice(0, 4), C("image", null, "Settings → Model containers → Image → Image",
     "ghcr.io/leejet/stable-diffusion.cpp:server-cuda", "ghcr.io/leejet/stable-diffusion.cpp:server-vulkan")];
   const OUTDATED = {
     fit: "amd_vulkan", applied: false,
@@ -332,10 +355,19 @@
     "unresolvable CDI devices nvidia.com/gpu=all)";
   // A written switch, kept across the documents of this tab: the settings read as it left them.
   const SWITCHED = "lmgw.fake.machine.switched";
+  // A Chat with no conversation listed, for the empty state's scenes: while this is set, the
+  // thread list (GET /chat/api/threads) answers no active and no temporary conversation, so a
+  // drive reaches that state without deleting the instance's conversations.
+  const NOCHAT = "lmgw.fake.machine.nochat";
   const realFetch = window.fetch;
   window.fetch = function (input, init) {
     const url = typeof input === "string" ? input : (input && input.url) || String(input);
     const path = new URL(url, location.href).pathname;
+    const method = ((init && init.method) || (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (path === "/chat/api/threads" && method === "GET" && sessionStorage.getItem(NOCHAT)) {
+      return realFetch.apply(this, arguments).then(r => r.json())
+        .then(j => json({ ...j, threads: [], temporary: [], active_count: 0 }));
+    }
     if (path === "/api/op/machine_check") {
       return wait(250).then(() => { answered.check += 1; return json(current); });
     }

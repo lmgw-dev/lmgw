@@ -6,7 +6,9 @@
 //! The names are the ones the shell stream's `chat` frame names: a
 //! thread's row (created, changed, deleted, a task started or ended in it),
 //! a folder (created, changed, deleted, its current thread moved), a
-//! thread's messages. `hello` and `resync` say "read everything again", as
+//! thread's messages (written, deleted, or its conversation's line moved:
+//! a regenerate, a switch to another answer, a delete that chose an heir).
+//! `hello` and `resync` say "read everything again", as
 //! a (re)connect always has. An event the page has no use for (a turn, a
 //! voice session, an approval, a profile, a transfer) says nothing.
 
@@ -77,6 +79,10 @@ pub(super) fn said(ev: FeedEvent) -> Said {
         E::FolderCurrent(c) => folder(c.folder_id),
         E::MessageAdded(m) | E::MessageUpdated(m) => messages(m.thread_id),
         E::MessageDeleted(m) => messages(m.thread_id),
+        // The line the conversation reads moved: the open thread is read
+        // again, which drops the messages that left it and adds the ones
+        // it lacks.
+        E::MessageLine(m) => messages(m.thread_id),
         // A task's start changes the thread's task list, its end adds a
         // message (MCP Tasks design §4.1).
         E::TaskStarted(t) => thread(t.thread_id),
@@ -152,6 +158,15 @@ mod tests {
         );
         assert_eq!(
             parse("message.deleted", r#"{"thread_id":7,"message_ids":[1]}"#).changed,
+            names(&[], &[], &[7])
+        );
+        // A regenerate, a switch or a delete elsewhere moved the line.
+        assert_eq!(
+            parse(
+                "message.line",
+                r#"{"thread_id":7,"message_ids":[1,4,5],"by":"device 'phone'"}"#
+            )
+            .changed,
             names(&[], &[], &[7])
         );
         // The task's own id is not the thread's.

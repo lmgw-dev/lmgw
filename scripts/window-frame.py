@@ -4,7 +4,7 @@
 
 `frame` takes a viewport shot of the dashboard in its framed-window state (html.csd: the page has
 rounded its own corners, so the shot's corners are transparent) and draws around it what the shell's
-frame draws around the webview (src-tauri/src/window_chrome/linux.rs): the hairline outline and the
+frame draws around the webview (src-tauri/src/window_chrome/linux.rs): the 1 px outline and the
 drop shadow of a focused window, on a fully transparent canvas as large as the window's surface.
 Spectacle's "active window" capture of the app on KDE is that surface: the content, and the shadow's
 extents around it (85 px at the sides, 67 above, 103 below at the default 125 % shadow).
@@ -13,7 +13,9 @@ The shadow is GTK 3's, computed the way GTK draws it (gtkcssshadowvalue.c, gtkca
 - each layer of the `box-shadow` list is the rounded box (the content's, its radius grown by the
   spread), moved by its offset and blurred with GTK's box blur: three box passes per axis of
   size int(blur x 3 sqrt(2 pi) / 4) (for an even size two of that size, one to each side, and one
-  one larger, centred, as the SVG spec has it), then filled with the layer's colour;
+  one larger, centred, as the SVG spec has it), then filled with the layer's colour; GTK paints the list
+  in its order, so its last layer lies on top (the reverse of CSS): the outline's solid line, the
+  last layer, covers the shadow under it;
 - every layer is clipped to outside the rounded box (an outset shadow never draws under the
   content), and the surface reaches the largest layer's extent per side (the same formula as the
   linux.rs test `extents`).
@@ -53,10 +55,11 @@ FRAME_RS = ROOT / "crates/lmgw-ui/src/frame.rs"
 UI_SCALE_RS = ROOT / "crates/lmgw-ui/src/ui_scale.rs"
 FRAME_JS = ROOT / "scripts/drive/window-frame.js"
 
-# linux.rs `shadows(true).0`, the focused window's shadow in the dark theme, and DEFAULT_RADIUS
+# linux.rs `shadows(true)[0]`, the focused window's shadow in the dark theme, and DEFAULT_RADIUS
 # (window_chrome.rs, the page's 14 px at its 125 %): in window pixels, which a shot at device scale
 # 1.25 of the 125 % page has as its pixels.
-SHADOW = "0 0 0 1px rgba(0,0,0,0.75), 0 18px 30px rgba(0,0,0,0.55), 0 4px 7px rgba(0,0,0,0.35)"
+SHADOW = ("0 18px 30px rgba(0,0,0,0.55), 0 4px 7px rgba(0,0,0,0.35), 0 2px 4px transparent, "
+          "0 0 0 1px rgb(83,86,89)")
 RADIUS = 17.5
 # The window the shot is of: scripts/readme-shots.sh's 1536x864 CSS px at device scale 1.25.
 WINDOW = (1920, 1080)
@@ -72,8 +75,8 @@ def rust_str(lit):
 
 def shell_shadow(text):
     """The active (focused) dark decoration's box-shadow list in linux.rs: the first string of the
-    tuple `shadows()` returns in its `if dark` branch."""
-    m = re.search(r"fn shadows\(dark: bool\)[^{]*\{\s*if dark \{\s*\(\s*\"((?:[^\"\\]|\\.)*)\"", text, re.S)
+    tuple or array `shadows()` returns in its `if dark` branch."""
+    m = re.search(r"fn shadows\(dark: bool\)[^{]*\{\s*if dark \{\s*[(\[]\s*\"((?:[^\"\\]|\\.)*)\"", text, re.S)
     if not m:
         return None
     return rust_str(m.group(1))
@@ -97,7 +100,7 @@ def shell_drift():
     out = []
     shadow = shell_shadow(LINUX_RS.read_text())
     if shadow is None:
-        out.append(f"{LINUX_RS}: no `fn shadows(dark: bool)` with an `if dark` tuple of strings")
+        out.append(f"{LINUX_RS}: no `fn shadows(dark: bool)` with an `if dark` tuple or array of strings")
     elif shadow != SHADOW:
         out.append(f"{LINUX_RS}: the active dark shadow is {shadow!r}, this script has {SHADOW!r}")
     default_radius = rust_const(WINDOW_CHROME_RS.read_text(), "DEFAULT_RADIUS")
@@ -140,21 +143,27 @@ def shot_problems(shot):
 
 
 def layers(css):
-    """`x y blur spread alpha` per layer of a box-shadow list of black rgba() colours."""
+    """`x y blur spread (r, g, b) alpha` per layer of a box-shadow list of rgb(), rgba() and
+    transparent colours (r, g, b in 0..1)."""
     out = []
     for part in re.split(r",\s*(?![^()]*\))", css):
-        m = re.fullmatch(r"\s*(\S+)\s+(\S+)(?:\s+(\S+))?(?:\s+(\S+))?\s+rgba\(0,0,0,([\d.]+)\)\s*", part)
+        m = re.fullmatch(r"\s*(\S+)\s+(\S+)(?:\s+(\S+))?(?:\s+(\S+))?\s+"
+                         r"(?:rgba?\((\d+),(\d+),(\d+)(?:,([\d.]+))?\)|transparent)\s*", part)
         if not m:
             raise SystemExit(f"window-frame: cannot read shadow layer {part!r}")
         px = [float(v.removesuffix("px")) if v else 0.0 for v in m.groups()[:4]]
-        out.append((*px, float(m.group(5))))
+        if m.group(5) is None:  # transparent
+            out.append((*px, (0.0, 0.0, 0.0), 0.0))
+            continue
+        rgb = tuple(int(v) / 255.0 for v in m.groups()[4:7])
+        out.append((*px, rgb, float(m.group(8) or 1.0)))
     return out
 
 
 def extents(ls):
     """Top, right, bottom, left: how far GTK 3 grows the surface for the shadow."""
     acc = [0, 0, 0, 0]
-    for x, y, blur, spread, _ in ls:
+    for x, y, blur, spread, _, _ in ls:
         reach = math.floor(blur * SCALE * 1.5 + 0.5) + spread
         side = [reach - y, reach + x, reach + y, reach - x]
         acc = [max(a, int(math.ceil(max(s, 0)))) for a, s in zip(acc, side)]
@@ -220,22 +229,27 @@ def frame(src, dst):
     pad = max(extents(ls)) * 2
     grid = (H + 2 * pad, W + 2 * pad)
     bx, by = left + pad, top + pad
-    clear = 1.0
-    for x, y, blur, spread, alpha in ls:
+    # Premultiplied, in the list's order as GTK paints it: each next layer over the ones before.
+    sa = np.zeros(grid)
+    srgb = np.zeros(grid + (3,))
+    for x, y, blur, spread, rgb, alpha in ls:
         r = RADIUS + spread if RADIUS > 0 else 0.0
         a = rounded_box(grid, bx + x - spread, by + y - spread, w + 2 * spread, h + 2 * spread, r)
-        a = gtk_blur(a, blur)
-        clear = clear * (1.0 - alpha * a)
-    shadow = (1.0 - clear) * (1.0 - rounded_box(grid, bx, by, w, h, RADIUS))
-    shadow = shadow[pad:pad + H, pad:pad + W]
+        a = gtk_blur(a, blur) * alpha
+        srgb = np.asarray(rgb) * a[..., None] + srgb * (1.0 - a[..., None])
+        sa = a + sa * (1.0 - a)
+    outside = 1.0 - rounded_box(grid, bx, by, w, h, RADIUS)
+    sa = (sa * outside)[pad:pad + H, pad:pad + W]
+    srgb = (srgb * outside[..., None])[pad:pad + H, pad:pad + W]
 
     ca = np.zeros((H, W))
     crgb = np.zeros((H, W, 3))
     ca[top:top + h, left:left + w] = shot[..., 3]
     crgb[top:top + h, left:left + w] = shot[..., :3]
-    out_a = ca + shadow * (1.0 - ca)
+    out_a = ca + sa * (1.0 - ca)
     with np.errstate(invalid="ignore", divide="ignore"):
-        out_rgb = np.where(out_a[..., None] > 0, crgb * ca[..., None] / out_a[..., None], 0.0)
+        out_rgb = np.where(out_a[..., None] > 0,
+                           (crgb * ca[..., None] + srgb * (1.0 - ca[..., None])) / out_a[..., None], 0.0)
     out = np.dstack([out_rgb, out_a])
     Image.fromarray(np.round(out * 255.0).astype(np.uint8), "RGBA").save(dst)
     print(f"{dst}: {W}x{H}, content {w}x{h} at {left},{top}")
@@ -262,7 +276,7 @@ def measure(path):
     def line(name, vals):
         print(f"  {name:<8}" + " ".join(f"{v:3d}" for v in vals))
 
-    print("  out (px) " + " ".join(f"{s:3d}" for s in steps) + "   (alpha 0..255; +1 is the hairline)")
+    print("  out (px) " + " ".join(f"{s:3d}" for s in steps) + "   (alpha 0..255; +1 is the outline)")
     line("left", [a[my, x0 - s] if x0 - s >= 0 else -1 for s in steps])
     line("right", [a[my, x1 + s] if x1 + s < W else -1 for s in steps])
     line("top", [a[y0 - s, mx] if y0 - s >= 0 else -1 for s in steps])

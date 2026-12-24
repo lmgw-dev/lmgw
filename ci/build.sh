@@ -42,6 +42,10 @@ export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 # binary, the .desktop file) gets owner-only write from this umask, whatever the caller's.
 umask 022
 
+# The release bundle's brotli copies (ci/compress-dist.sh, below) need the brotli tool: say so
+# before a long build, not after it.
+command -v brotli > /dev/null || { echo "ERROR: ci/build.sh needs brotli (dnf install brotli)" >&2; exit 1; }
+
 case "${LMGW_BUILD_SERVER:-}" in
   "") SERVER_ONLY=0 ;;
   only) SERVER_ONLY=1 ;;
@@ -153,11 +157,16 @@ fi
 # The Leptos UI must exist before lmgw-core compiles: rust-embed bakes
 # crates/lmgw-ui/dist/ into the binary (the `cargo clean -p lmgw-core` above
 # already guarantees the embed is re-run). Fail here, not with a UI-less RPM.
-(cd crates/lmgw-ui && trunk build --release)
+# The wasm-release profile is opt-level "z" for every crate in the wasm (Cargo.toml says why).
+(cd crates/lmgw-ui && trunk build --release --cargo-profile wasm-release)
 if [[ ! -f crates/lmgw-ui/dist/index.html ]]; then
   echo "ERROR: trunk build produced no crates/lmgw-ui/dist/index.html" >&2
   exit 1
 fi
+
+# The bundle's brotli copies (ci/compress-dist.sh says what and why), before cargo runs, as it
+# embeds dist/ with these copies; Trunk replaces dist/ on every build, so a debug build has none.
+bash ci/compress-dist.sh crates/lmgw-ui/dist
 
 if [[ "$SERVER_ONLY" == 1 ]]; then
   # `-p lmgw-server` resolves lmgw-core's features for the server alone (no desktop features),

@@ -73,25 +73,27 @@ pub(super) fn is_object(text: &str) -> bool {
 pub(super) fn check(c: CheckIn<'_>) -> Check {
     if c.listed == 0 {
         return Check::Needs(match c.list {
-            ListStatus::Loading => "loading the models that decide…".into(),
-            ListStatus::Failed(_) => "the model list did not load".into(),
-            ListStatus::Ready => "no model here answers /v1/systemone".into(),
+            ListStatus::Loading => "Loading the models that decide…".into(),
+            ListStatus::Failed(_) => "The model list did not load".into(),
+            ListStatus::Ready => "No model here answers /v1/systemone".into(),
         });
     }
     if c.models.is_empty() || c.models[0].trim().is_empty() {
-        return Check::Needs("pick a model".into());
+        return Check::Needs("A model is needed".into());
     }
     if let Some(ok) = c.override_ok {
         if c.variants > 0 {
-            return Check::Invalid(PERTURB_WITH_OVERRIDE.into());
+            return Check::Invalid(crate::labels::capitalise(PERTURB_WITH_OVERRIDE));
         }
         if !ok {
-            return Check::Invalid("override: not a JSON object".into());
+            return Check::Invalid("The override is not a JSON object".into());
         }
     } else if let Err(e) = c.form.check() {
-        let missing = c.form.state.trim().is_empty() || c.form.questions.is_empty();
-        return if missing {
-            Check::Needs(e)
+        // What is still to be written is said as the other labs say it.
+        return if c.form.state.trim().is_empty() {
+            Check::Needs("The state is needed: write what the questions are about".into())
+        } else if c.form.questions.is_empty() {
+            Check::Needs("At least one question is needed".into())
         } else {
             Check::Invalid(e)
         };
@@ -139,7 +141,7 @@ pub(super) fn ask(lab: Lab) {
                 run_cells(lab, id, cells).await;
             }
             Err(e) => {
-                lab.toasts.err(format!("Ask failed: {e}"));
+                lab.toasts.err_for("Ask", e);
                 lab.running.set(false);
             }
         }
@@ -289,17 +291,25 @@ mod tests {
         let mut c = input(&triage, &m);
         c.listed = 0;
         c.list = &ListStatus::Loading;
-        assert!(matches!(check(c), Check::Needs(s) if s.contains("loading")));
+        assert!(matches!(check(c), Check::Needs(s) if s.starts_with("Loading")));
         // no model picked
-        assert!(matches!(check(input(&triage, &[])), Check::Needs(s) if s == "pick a model"));
+        assert!(matches!(check(input(&triage, &[])), Check::Needs(s) if s == "A model is needed"));
         // nothing written yet is something to fill in, not an error
         let empty = DecisionForm::default();
-        assert!(matches!(check(input(&empty, &m)), Check::Needs(_)));
+        assert!(
+            matches!(check(input(&empty, &m)), Check::Needs(s) if s.starts_with("The state is needed"))
+        );
+        let mut no_questions = triage.clone();
+        no_questions.questions.clear();
+        assert_eq!(
+            check(input(&no_questions, &m)),
+            Check::Needs("At least one question is needed".into())
+        );
         // a JSON state that does not parse is invalid
         let mut bad = triage.clone();
         bad.state_mode = lmgw_api_types::decision_lab::StateMode::Json;
         bad.state = "{\"a\":".into();
-        assert!(matches!(check(input(&bad, &m)), Check::Invalid(s) if s.starts_with("state")));
+        assert!(matches!(check(input(&bad, &m)), Check::Invalid(s) if s.starts_with("The state")));
         // an override is checked as an object only, and takes no perturbation
         assert!(is_object("{\"model\":\"x\",\"questions\":7}"));
         let mut c = input(&empty, &m);
@@ -315,7 +325,10 @@ mod tests {
         let mut c = input(&triage, &m);
         c.override_ok = Some(true);
         c.variants = 1;
-        assert_eq!(check(c), Check::Invalid(PERTURB_WITH_OVERRIDE.into()));
+        assert_eq!(
+            check(c),
+            Check::Invalid("Perturbations rewrite the form; drop the override to use them".into())
+        );
         // a note rides on a sendable line
         let mut c = input(&triage, &m);
         c.note = Some("the first ask starts decide/laya".into());

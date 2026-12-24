@@ -158,7 +158,7 @@ async fn under_the_hold_a_cpu_row_keeps_serving_and_the_gpu_row_does_not() {
     assert_eq!(out.kept_on_cpu, ["audio/asr"], "{out:?}");
     assert!(
         out.message
-            .contains("; models that run on the CPU keep serving (audio/asr)"),
+            .contains(". Models that run on the CPU keep serving (audio/asr)"),
         "{out:?}"
     );
     let again = lmgw_core::ops::hold_set(&f.state, true).await.unwrap();

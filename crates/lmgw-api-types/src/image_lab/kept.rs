@@ -62,7 +62,7 @@ impl ImageGenForm {
         num::<i64>("n", &self.n)?;
         num::<i64>("output compression", &self.output_compression)?;
         if let Some(p) = text(&self.prompt) {
-            no_delimiters("the prompt", p)?;
+            no_delimiters("The prompt", p)?;
         }
         Ok(())
     }
@@ -110,7 +110,7 @@ mod tests {
             steps: "eight".into(),
             ..Default::default()
         };
-        assert!(f.check_fields().unwrap_err().contains("steps"));
+        assert!(f.check_fields().unwrap_err().contains("Steps"));
         let f = ImageGenForm {
             width: "512".into(),
             ..Default::default()
@@ -120,7 +120,7 @@ mod tests {
             prompt: format!("x {}", super::super::EXTRA_CLOSE),
             ..Default::default()
         };
-        assert!(f.check_fields().unwrap_err().contains("the prompt"));
+        assert!(f.check_fields().unwrap_err().contains("The prompt"));
         assert_eq!(
             ImageGenForm {
                 prompt: "\n a cat \n on a mat".into(),

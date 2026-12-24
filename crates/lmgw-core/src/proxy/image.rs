@@ -21,6 +21,7 @@ use crate::egress::{apply_bearer_auth, for_protocol};
 use crate::error::GatewayError;
 use crate::gate::GateHeaders;
 use crate::ingress::ClientProto;
+use crate::proxy::hand_on::{along, Ask};
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
 
@@ -113,6 +114,20 @@ pub(crate) async fn image_route_guard(
                 .iter()
                 .find(|m| m.model_id == target.model_id)
                 .ok_or_else(|| GatewayError::UnknownAlias(alias.to_string()))?;
+            // A row whose `modes` name `vid_gen` and no `img_gen` makes video
+            // only: its
+            // image server refuses a still ("current model does not support
+            // img_gen", the same at c678dfe, 0518b34 and a3c49b1), so the
+            // refusal is lmgw's, before a container is started for it, and
+            // says where video is made (video-generation design §3).
+            if row.video_only() {
+                return Err(GatewayError::Unsupported(format!(
+                    "model '{alias}' does not serve {endpoint}: its image row's modes are [{}], \
+                     so its pipeline makes video and no still picture. Video is made in the \
+                     dashboard's Video lab; no /v1 route serves it yet.",
+                    row.modes().join(", ")
+                )));
+            }
             if endpoint == IMAGE_EDITS_ENDPOINT && !row.edit {
                 return Err(GatewayError::Unsupported(format!(
                     "model '{alias}' does not serve {IMAGE_EDITS_ENDPOINT}: its image row has \
@@ -129,6 +144,48 @@ pub(crate) async fn image_route_guard(
             target.class
         ))),
         None => cloud_image_guard(state, route, alias, endpoint).await,
+    }
+}
+
+/// The route check of a video generation ([`crate::gate::RouteCheck::Video`],
+/// video-generation design §3): only a local image row whose `modes` name
+/// `vid_gen`. The request is sd-server's native `POST /sdcpp/v1/vid_gen`,
+/// which no cloud upstream has, so a route onto one (a fallback under the
+/// GPU hold among them) is refused by name instead of being sent a body its
+/// provider would not understand.
+pub(crate) fn video_route_guard(
+    snap: &crate::config::Snapshot,
+    route: &Route,
+    alias: &str,
+) -> Result<(), GatewayError> {
+    match crate::vram::classify(route) {
+        Some(target) if target.class == crate::runtime::Class::Image => {
+            let row = snap
+                .image_models
+                .iter()
+                .find(|m| m.model_id == target.model_id)
+                .ok_or_else(|| GatewayError::UnknownAlias(alias.to_string()))?;
+            if !row.makes_video() {
+                return Err(GatewayError::Unsupported(format!(
+                    "model '{alias}' makes no video: its image row's modes are [{}]. Add \
+                     vid_gen to the row's modes only if its pipeline is a video one (Wan, \
+                     LTX, HunyuanVideo, MiniMax-H3, LingBot-Video).",
+                    row.modes().join(", ")
+                )));
+            }
+            Ok(())
+        }
+        Some(target) => Err(GatewayError::Unsupported(format!(
+            "model '{alias}' is a {} model, and video is made by image models whose modes \
+             name vid_gen",
+            target.class
+        ))),
+        None => Err(GatewayError::Unsupported(format!(
+            "model '{alias}' resolves to upstream '{}', and lmgw makes video only on its own \
+             stable-diffusion.cpp rows: no route here posts a video request to a cloud \
+             upstream",
+            route.upstream.name
+        ))),
     }
 }
 
@@ -245,13 +302,13 @@ async fn learn_from(
 }
 
 /// Resolve, admit, rewrite `model`, send — the JSON path behind
-/// `/v1/images/generations`.
+/// `/v1/images/generations` — on the route the gate opens and on each
+/// fallback the send hands the request to ([`along`]).
 async fn image_json_call(
     state: &SharedState,
+    ask: &Ask<'_>,
     endpoint: &'static str,
     body: &Value,
-    started: Instant,
-    origin: crate::runtime::registry::Origin,
 ) -> Result<MediaOutcome, Failed> {
     let alias = body.get("model").and_then(Value::as_str).ok_or((
         None,
@@ -264,32 +321,45 @@ async fn image_json_call(
     // every other local model. The guard travels out with the outcome (see
     // [`MediaOutcome::admission`]), and a local route comes back on the port
     // its container answers on (§5).
+    let opened = crate::gate::open(state, alias, ask.check, ask.origin)
+        .await
+        .map_err(|f| (f.route, f.headers, f.error))?;
+    let path = image_upstream_path(endpoint);
+    along(state, ask, opened, |o| async move {
+        // The one edit lmgw makes. sd-server ignores `model` outright
+        // (§2.3), so the rewrite costs nothing there and is what a cloud
+        // upstream needs; every other field is forwarded exactly as it
+        // arrived.
+        let mut out = body.clone();
+        out["model"] = Value::String(o.route.upstream_model.clone());
+        image_once(state, o, ask.started, |r| {
+            let url = format!("{}{path}", r.upstream.base());
+            Ok(apply_bearer_auth(
+                state.http.post(url).json(&out),
+                &r.upstream,
+            ))
+        })
+        .await
+    })
+    .await
+}
+
+/// One route's send of an image request built by `build`.
+async fn image_once<F>(
+    state: &SharedState,
+    opened: crate::gate::Opened,
+    started: Instant,
+    build: F,
+) -> Result<MediaOutcome, Failed>
+where
+    F: Fn(&Route) -> Result<reqwest::RequestBuilder, GatewayError>,
+{
     let crate::gate::Opened {
         route,
         hold: admission,
         headers,
-    } = crate::gate::open(
-        state,
-        alias,
-        crate::gate::RouteCheck::Image(endpoint),
-        origin,
-    )
-    .await
-    .map_err(|f| (f.route, f.headers, f.error))?;
-    // The one edit lmgw makes. sd-server ignores `model` outright (§2.3), so
-    // the rewrite costs nothing there and is what a cloud upstream needs;
-    // every other field is forwarded exactly as it arrived.
-    let mut out = body.clone();
-    out["model"] = Value::String(route.upstream_model.clone());
-    let path = image_upstream_path(endpoint);
-    let sent = image_send(state, admission.as_ref(), &route, |r| {
-        let url = format!("{}{path}", r.upstream.base());
-        Ok(apply_bearer_auth(
-            state.http.post(url).json(&out),
-            &r.upstream,
-        ))
-    })
-    .await;
+    } = opened;
+    let sent = image_send(state, admission.as_ref(), &route, build).await;
     // sd-server answers a generation once it is done: one that completed
     // under a partial grant teaches the row the budget it works with
     // (`vram::partial::work`).
@@ -328,14 +398,9 @@ pub async fn handle_image_generation(state: SharedState, ctx: RequestCtx, body: 
     {
         return r;
     }
-    let result = image_json_call(
-        &state,
-        IMAGE_GENERATIONS_ENDPOINT,
-        &body,
-        started,
-        ctx.origin(),
-    )
-    .await;
+    let check = crate::gate::RouteCheck::Image(IMAGE_GENERATIONS_ENDPOINT);
+    let ask = Ask::public(&ctx, &alias, check, RequestClass::Image, started);
+    let result = image_json_call(&state, &ask, IMAGE_GENERATIONS_ENDPOINT, &body).await;
     finish_image(&state, &ctx, alias, started, result).await
 }
 
@@ -399,38 +464,26 @@ pub async fn handle_image_edit(
     // for a request that would kill it. The claim is held until the last byte
     // of the answer has been relayed — see [`MediaOutcome::admission`].
     let check = crate::gate::RouteCheck::Image(IMAGE_EDITS_ENDPOINT);
+    let ask = Ask::public(&ctx, &alias, check, RequestClass::Image, started);
     let result = match crate::gate::open(&state, &alias, check, ctx.origin()).await {
-        Ok(crate::gate::Opened {
-            route,
-            hold: admission,
-            headers,
-        }) => {
+        // The fields are in memory: each route the send is handed to gets
+        // its own encoding ([`along`]), and none gets one twice.
+        Ok(opened) => {
             let path = image_upstream_path(IMAGE_EDITS_ENDPOINT);
-            let encode = |r: &Route| {
-                let url = format!("{}{path}", r.upstream.base());
-                Ok(apply_bearer_auth(
-                    state
-                        .http
-                        .post(url)
-                        .multipart(reencode_multipart(&fields, r)),
-                    &r.upstream,
-                ))
-            };
-            let sent = image_send(&state, admission.as_ref(), &route, encode).await;
-            learn_from(&state, admission.as_ref(), &sent).await;
-            match sent {
-                Ok(resp) => Ok(MediaOutcome {
-                    ttfb_ms: started.elapsed().as_millis() as i64,
-                    resp,
-                    route,
-                    headers,
-                    admission,
-                    chunked: false,
-                    answer: super::audio::usage::Answer::Image,
-                    measured: Default::default(),
-                }),
-                Err(e) => Err((Some(Box::new(route)), headers, e)),
-            }
+            let (state, fields) = (&state, &fields);
+            along(state, &ask, opened, |o| {
+                image_once(state, o, started, move |r: &Route| {
+                    let url = format!("{}{path}", r.upstream.base());
+                    Ok(apply_bearer_auth(
+                        state
+                            .http
+                            .post(url)
+                            .multipart(reencode_multipart(fields, r)),
+                        &r.upstream,
+                    ))
+                })
+            })
+            .await
         }
         Err(f) => Err((f.route, f.headers, f.error)),
     };

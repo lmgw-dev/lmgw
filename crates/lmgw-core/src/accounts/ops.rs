@@ -34,20 +34,22 @@ pub fn caller_account(caller: &Principal) -> Option<i64> {
 pub fn no_account() -> Refusal {
     Refusal {
         status: axum::http::StatusCode::FORBIDDEN,
+        field: None,
         code: "no_account",
-        message: "this credential belongs to no account, and this asks for one: call it with an \
+        message: "This credential belongs to no account, and this asks for one: call it with an \
                   account's owner key or from a signed-in browser"
             .into(),
     }
 }
 
 fn not_found(id: i64) -> Refusal {
-    Refusal::not_found(format!("no account with id {id}"))
+    Refusal::not_found(format!("No account with id {id}"))
 }
 
 pub(super) fn refused(code: &'static str, message: impl Into<String>) -> Refusal {
     Refusal {
         status: axum::http::StatusCode::CONFLICT,
+        field: None,
         code,
         message: message.into(),
     }
@@ -175,7 +177,7 @@ pub(super) async fn reload(state: &SharedState) -> Result<(), Refusal> {
         .reload_snapshot()
         .await
         .map(|_| ())
-        .map_err(|e| Refusal::from(format!("saved, but the reload failed: {e}")))
+        .map_err(|e| Refusal::from(format!("Saved, but the reload failed: {e}")))
 }
 
 /// `account_create { login, display_name }`: the account and its door
@@ -190,7 +192,7 @@ pub async fn create(
     if state.snapshot().account_by_login(&login).is_some() {
         return Err(refused(
             "login_taken",
-            format!("there is an account '{login}' already"),
+            format!("An account named '{login}' exists already: pick another name"),
         ));
     }
     let door = crate::agents::token::mint_owner();
@@ -202,7 +204,7 @@ pub async fn create(
         &door,
     )
     .await
-    .map_err(|e| Refusal::from(format!("creating the account failed: {e}")))?;
+    .map_err(|e| Refusal::from(format!("Creating the account failed: {e}")))?;
     reload(state).await?;
     let account = account_of(&state.snapshot(), id)?;
     tracing::info!(
@@ -257,12 +259,13 @@ pub async fn set(
     Ok(dto::AccountDone {
         message: match enabled {
             Some(false) if account.enabled => format!(
-                "account '{}' is disabled: its {ended} session(s) ended and its owner keys \
-                 authenticate nothing; the client and device keys it made keep working",
-                account.login
+                "Account '{}' is disabled: its {} ended and its owner keys authenticate \
+                 nothing. The client and device keys it made keep working",
+                account.login,
+                crate::ops::counted(ended, "session", "sessions")
             ),
-            Some(true) if !account.enabled => format!("account '{}' is enabled", account.login),
-            _ => format!("account '{}' saved", account.login),
+            Some(true) if !account.enabled => format!("Account '{}' is enabled", account.login),
+            _ => format!("Account '{}' saved", account.login),
         },
         sessions_ended: ended as u64,
     })
@@ -315,10 +318,10 @@ pub async fn delete(
     }
     Ok(dto::AccountDone {
         message: format!(
-            "account '{}' deleted with its {} owner key(s) and {sessions} session(s); the keys \
-             it made keep working",
+            "Account '{}' deleted with its {} and {}. The keys it made keep working",
             account.login,
-            keys.len()
+            crate::ops::counted(keys.len(), "owner key", "owner keys"),
+            crate::ops::counted(sessions, "session", "sessions")
         ),
         sessions_ended: sessions as u64,
     })
@@ -392,11 +395,14 @@ pub async fn session_end(
     let ended = super::sessions::end(state, which).await?;
     if ended == 0 {
         if let Some(id) = id {
-            return Err(Refusal::not_found(format!("no session with id {id}")));
+            return Err(Refusal::not_found(format!("No session with id {id}")));
         }
     }
     Ok(dto::AccountDone {
-        message: format!("{ended} session(s) ended"),
+        message: format!(
+            "{} ended",
+            crate::ops::counted(ended, "session", "sessions")
+        ),
         sessions_ended: ended as u64,
     })
 }
@@ -415,8 +421,9 @@ pub async fn login_link(
     if caller.session().is_some() {
         return Err(Refusal {
             status: axum::http::StatusCode::FORBIDDEN,
+            field: None,
             code: "login_link_cli_only",
-            message: "a one-time sign-in link is minted on the command line (lmgw-server \
+            message: "A one-time sign-in link is minted on the command line (lmgw-server \
                       login-link), not from a signed-in browser; to hand someone access, give \
                       them a set-password link (Settings → Network & access → Accounts)"
                 .into(),

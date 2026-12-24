@@ -184,8 +184,8 @@ pub(super) fn ImageCard(lab: Lab, id: i64) -> impl IntoView {
                 1 => "Save the picture under a readable name",
                 _ => "Save the pictures under readable names, as a zip",
             }),
-            MenuItem::new("Delete", move || lab.history.delete(id))
-                .danger()
+            MenuItem::new("Delete…", move || lab.history.ask_delete(id))
+                .destructive()
                 .disabled(flying)
                 .title(if flying {
                     "In flight: stop it, or delete it once its answer is in"

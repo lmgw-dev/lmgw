@@ -39,10 +39,18 @@ pub struct FileFits {
     /// failed after it began included; a header the process had read before
     /// adds nothing (D123).
     pub read_bytes: u64,
-    /// Why the hub refused, when it refused as it would every read of the
-    /// repo (a gated repo, its rate limit, no connection; D66): a caller
-    /// reading several files stops there.
-    pub hub_failure: Option<String>,
+    /// Why the header wasn't read, when it wasn't. A refusal of the hub's
+    /// that every read of the repo would meet (`hub`: a gated repo, its rate
+    /// limit, no connection; D66) is where a caller reading several files
+    /// stops.
+    pub read_error: Option<hf::ReadError>,
+}
+
+impl FileFits {
+    /// The hub's refusal every read of the repo would meet, when it was one.
+    pub fn hub_failure(&self) -> Option<&hf::ReadError> {
+        self.read_error.as_ref().filter(|e| e.hub)
+    }
 }
 
 /// The fit of `file` in `repo` (module doc), `listing` being the repo's tree
@@ -99,7 +107,7 @@ pub(crate) async fn file_fit_planned(
                 fit: serde_json::from_value(plan["fit"].clone()).unwrap_or_default(),
                 read_bytes: files.source_dto().header_bytes_read,
                 files: Some(files),
-                hub_failure: None,
+                read_error: None,
             },
             plan["params"].as_object().cloned(),
         ),
@@ -131,7 +139,7 @@ pub(crate) async fn file_fit_planned(
                         beside: by(FitMeasure::Beside),
                     },
                     read_bytes: e.received,
-                    hub_failure: e.hub.then(|| e.message.clone()),
+                    read_error: Some(e),
                 },
                 None,
             )

@@ -79,7 +79,7 @@ async fn namespaces_that_run_into_each_other_are_refused() {
         .await;
         assert_ne!(s, 200, "{prefix}: {v}");
         assert!(
-            v.to_string().contains("device 'desktop''s hosting label"),
+            v.to_string().contains("of device 'desktop'"),
             "{prefix}: {v}"
         );
     }

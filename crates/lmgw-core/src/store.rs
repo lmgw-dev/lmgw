@@ -322,6 +322,8 @@ mod gpu_pin;
 pub use gpu_pin::*;
 mod vram_engine;
 pub use vram_engine::*;
+mod llama_template_said;
+pub use llama_template_said::*;
 mod vram_outside;
 pub use vram_outside::*;
 
@@ -529,6 +531,11 @@ pub use chat_search::*;
 
 mod chat_messages;
 pub use chat_messages::*;
+
+/// A thread's messages as a tree and its chosen line (migration 0122):
+/// addressed as `store::chat_tree::…`, since its names (`walk`, `line`,
+/// `subtree`) only make sense under it.
+pub mod chat_tree;
 
 mod chat_approvals;
 pub use chat_approvals::{

@@ -27,6 +27,35 @@ pub(super) const HINTS: &[&str] = &[
 /// keys, where they stay findable while the hints come and go.
 pub(super) const KEYS: &str = "Enter sends · Shift+Enter for a new line · # adds knowledge";
 
+/// Open the conversation's model picker (its button in the head): what
+/// Enter does in a conversation without a model, which Send would refuse.
+pub(super) fn open_model_picker() {
+    use wasm_bindgen::JsCast;
+    if let Some(btn) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(".chat-main .mp-btn").ok().flatten())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        btn.click();
+    }
+}
+
+/// Whether `key` moves the caret without typing (the `#` picker follows
+/// the caret on those; typing is followed by the input itself).
+pub(super) fn moves_caret(key: &str) -> bool {
+    matches!(
+        key,
+        "ArrowLeft"
+            | "ArrowRight"
+            | "ArrowUp"
+            | "ArrowDown"
+            | "Home"
+            | "End"
+            | "PageUp"
+            | "PageDown"
+    )
+}
+
 /// Fit the box to its text: collapse it so `scrollHeight` is the text's own
 /// height, then set that. The CSS `max-height` clamps it, and only past that
 /// does the box get a vertical scrollbar: below the cap a classic bar's
@@ -34,7 +63,7 @@ pub(super) const KEYS: &str = "Enter sends · Shift+Enter for a new line · # ad
 /// reads as a 111 `scrollHeight` at 125%) would show a bar for nothing. The
 /// box's scroll offset survives the collapse, which would otherwise move a
 /// long draft's view while typing in its middle.
-pub(super) fn fit(ta: &web_sys::HtmlTextAreaElement) {
+pub(crate) fn fit(ta: &web_sys::HtmlTextAreaElement) {
     let style = web_sys::HtmlElement::style(ta);
     let top = ta.scroll_top();
     let _ = style.set_property("overflow-y", "hidden");
@@ -53,7 +82,8 @@ pub(super) fn fit(ta: &web_sys::HtmlTextAreaElement) {
 /// and whenever the bubble changes width, which changes where the text
 /// wraps — including coming back from voice mode, whose `display: none`
 /// measured nothing. A frame later, so the value binding has written the
-/// new text first.
+/// new text first, and once per frame however many keys came in it: each
+/// fit lays the whole text out.
 pub(super) fn follow(
     text: RwSignal<String>,
     ta: NodeRef<html::Textarea>,
@@ -61,12 +91,18 @@ pub(super) fn follow(
 ) {
     let size = lmgw_ui_kit::element_size::use_element_size(bubble);
     let width = Memo::new(move |_| size.get().0);
+    let pending = StoredValue::new(false);
     Effect::new(move |_| {
         text.track();
         // Read, not `track()`: a memo computes lazily, and one never read
         // never subscribes to its source, so it would never change.
         let _ = width.get();
+        if pending.get_value() {
+            return;
+        }
+        pending.set_value(true);
         request_animation_frame(move || {
+            pending.try_set_value(false);
             // `None` once the page is gone: a frame can outlive it.
             if let Some(el) = ta.try_get_untracked().flatten() {
                 fit(&el);

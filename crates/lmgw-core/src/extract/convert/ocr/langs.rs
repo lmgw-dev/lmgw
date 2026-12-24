@@ -152,7 +152,7 @@ pub fn osd_hint(platform: InstallPlatform) -> String {
     }
 }
 
-/// Settings › Documents' row for tesseract's orientation data when
+/// Settings › Document conversion' row for tesseract's orientation data when
 /// tesseract is found without it: what it adds (rotated scans) and the
 /// package. Nothing while tesseract itself is missing (its own row says
 /// what to install) or the data is there.

@@ -1,10 +1,20 @@
 //! Small pieces the labs' preference rows share (modern design, WP5): a
 //! file picker as a row's button, and the prompt as a rounded field under
-//! its heading.
+//! its heading; and the words for a send that got no answer.
 
 use leptos::prelude::*;
 
 use crate::widgets::{Ico, Icon};
+
+/// A lab's send that got no answer, in the words every other read uses:
+/// "lmgw did not answer (Failed to fetch)".
+pub(super) fn unanswered(e: gloo_net::Error) -> String {
+    let why = match e {
+        gloo_net::Error::JsError(js) => js.message,
+        other => other.to_string(),
+    };
+    crate::api::Error::Transport(why).to_string()
+}
 
 /// A button that opens the file dialog: a label around a hidden file input,
 /// so the row shows a button, not the browser's own "Browse… No file" box.

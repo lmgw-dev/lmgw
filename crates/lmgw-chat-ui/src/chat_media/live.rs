@@ -164,7 +164,7 @@ pub(super) fn LivePane(
             if let Err(e) = http.post::<MediaCancelled, _>(url, &json!({})).await {
                 match &e {
                     lmgw_ui_kit::http::Error::Api(a) if a.code == "not_running" => {}
-                    _ => ctx.toasts.err(format!("cancelling failed: {e}")),
+                    _ => ctx.toasts.err_for("Cancelling", e),
                 }
                 cancel.set(CancelUi::Idle);
             }

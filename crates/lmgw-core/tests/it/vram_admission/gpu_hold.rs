@@ -911,7 +911,7 @@ async fn a_fallback_served_request_that_fails_upstream_still_names_the_fallback(
 /// The registry drops the entry regardless of the outcome, so a failed stop
 /// leaves a container on the card that lmgw no longer knows about and no later
 /// tick will retry — and before this it was reported as nothing at all:
-/// `stopped: []`, `draining: []`, "0 container(s) stopped". The owner asked for
+/// `stopped: []`, `draining: []`, "0 containers stopped". The owner asked for
 /// their GPU back, so they are told exactly which model still has it.
 #[tokio::test]
 async fn a_stop_that_fails_during_the_hold_sweep_is_reported_as_failed_not_as_nothing() {
@@ -946,7 +946,7 @@ async fn a_stop_that_fails_during_the_hold_sweep_is_reported_as_failed_not_as_no
         "and carrying podman's own reason: {out:?}"
     );
     assert!(
-        out.message.contains("could NOT be stopped"),
+        out.message.contains("could not be stopped"),
         "the one-line message a tray click sees must say it too: {out:?}"
     );
 

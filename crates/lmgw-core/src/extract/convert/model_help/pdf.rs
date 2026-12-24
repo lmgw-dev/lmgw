@@ -167,7 +167,7 @@ pub fn unread_hint(model_help: bool) -> &'static str {
     if model_help {
         ""
     } else {
-        "; a page-reading model would read them too (choose one under Settings → Documents, \
+        "; a page-reading model would read them too (choose one under Settings → Document conversion, \
          \"Read pages with a model\", and leave the request's model_help on)"
     }
 }
@@ -281,14 +281,15 @@ async fn stage(
     // may not use the model never loads it.
     let snap = chosen.state.snapshot();
     let key = chosen.ctx.current_key_name(&snap);
-    if let Err(e) = crate::policy::check_scope(&snap, key.as_deref(), &chosen.alias) {
+    // Not by its name: the key may not use it, and so is told no name of it.
+    if crate::policy::check_scope(&snap, key.as_deref(), &chosen.alias).is_err() {
         stage.partial = true;
         stage.fails(ErrorCode::ModelNotAllowed);
         stage.warnings.push(warning(
             WarningCode::ModelNotAllowed,
             format!(
                 "{} would have been read by the page-reading model, which this key may not \
-                 use ({e}); {KEPT}",
+                 use; {KEPT}",
                 pages_said(&numbers)
             ),
             numbers,

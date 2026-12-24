@@ -101,7 +101,12 @@ build:
       # from pyke's CDN, unpacked to a 105 MB static library. Cached so a
       # pipeline neither re-downloads it nor fails on a CDN hiccup.
       - .cache/ort.pyke.io/
-      - target/
+      # The directories the release build uses, not all of target/, so one no build uses any more
+      # (the dashboard wasm's old target/wasm32-unknown-unknown/release) leaves the archive: the
+      # host release build, and the wasm-release profile's wasm and its host build scripts.
+      - target/release/
+      - target/wasm-release/
+      - target/wasm32-unknown-unknown/wasm-release/
   before_script:
     - bash ci/install-build-deps.sh
   script:
@@ -152,7 +157,10 @@ arch:
       - .cargo/git/db/
       - .cache/trunk/
       - .cache/ort.pyke.io/
-      - target/
+      # The release build's directories, as in `build`.
+      - target/release/
+      - target/wasm-release/
+      - target/wasm32-unknown-unknown/wasm-release/
   script:
     - bash ci/build-arch.sh
   artifacts:
@@ -286,7 +294,9 @@ server-binary:
       - .cargo/bin/
       - .cache/trunk/
       - .cache/ort.pyke.io/
-      - target/
+      - target/release/
+      - target/wasm-release/
+      - target/wasm32-unknown-unknown/wasm-release/
   before_script:
     - bash ci/install-build-deps.sh
     # GNU time measures the build's peak memory (ci/build.sh).

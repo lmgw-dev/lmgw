@@ -1,6 +1,6 @@
 //! What bounds the conversions as a whole (document-conversion design §14,
 //! security round A): the memory answers in flight may hold, and what the
-//! async jobs may store and queue. Shown on Settings › Documents.
+//! async jobs may store and queue. Shown on Settings › Document conversion.
 
 use serde::{Deserialize, Serialize};
 

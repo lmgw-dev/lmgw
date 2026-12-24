@@ -37,8 +37,8 @@ pub(super) fn answers_said(a: &AnswerFacts) -> (String, String) {
     } else if a.callers.sign_in {
         "; one caller may hold all of it, as only one key may call the conversions"
     } else {
-        "; one caller may hold all of it, as Require API key is off; with it on and more than \
-         one key, each caller leaves room for another's conversion"
+        "; one caller may hold all of it, as Require a client key on /v1 is off; with it on \
+         and more than one key, each caller leaves room for another's conversion"
     };
     let now = format!(
         "Now {} holding {}, {} waiting{callers}. A client gets {} s plus 1 s for every {} of an \
@@ -117,10 +117,10 @@ fn save(key: &'static str, value: u64, done: String, saving: RwSignal<bool>) {
         let body = json!({ key: value });
         match crate::api::post::<serde_json::Value, _>("/api/op/settings_set", &body).await {
             Ok(_) => {
-                toasts.ok(done);
+                toasts.ok_for("Saving the limit", done);
                 d.load(false);
             }
-            Err(e) => toasts.err(e.to_string()),
+            Err(e) => toasts.err_for("Saving the limit", e),
         }
         saving.try_set(false);
     });
@@ -188,15 +188,16 @@ pub(super) fn StorageRow(bounds: JobBounds) -> impl IntoView {
                     on:input=move |ev| typed.set(event_target_value(&ev))
                 />
                 <span class="dim">"GiB"</span>
-                <button type="button" class="btn sm" disabled=move || saving.get() on:click=set>
+                <button type="button" class="btn sm" aria-disabled=crate::widgets::Busy::new(saving).aria_disabled() aria-busy=crate::widgets::Busy::new(saving).aria_busy() on:click=crate::widgets::Busy::new(saving).press(set)>
                     "Set"
                 </button>
                 {bounds.storage_by_hand.then(|| view! {
                     <button
                         type="button"
                         class="btn sm flat"
-                        disabled=move || saving.get()
-                        on:click=reset
+                        aria-disabled=crate::widgets::Busy::new(saving).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(saving).aria_busy()
+                        on:click=crate::widgets::Busy::new(saving).press(reset)
                     >
                         "Use the derived size"
                     </button>
@@ -250,15 +251,16 @@ pub(super) fn PerKeyRow(bounds: JobBounds) -> impl IntoView {
                     prop:value=move || typed.get()
                     on:input=move |ev| typed.set(event_target_value(&ev))
                 />
-                <button type="button" class="btn sm" disabled=move || saving.get() on:click=set>
+                <button type="button" class="btn sm" aria-disabled=crate::widgets::Busy::new(saving).aria_disabled() aria-busy=crate::widgets::Busy::new(saving).aria_busy() on:click=crate::widgets::Busy::new(saving).press(set)>
                     "Set"
                 </button>
                 {bounds.per_key_by_hand.then(|| view! {
                     <button
                         type="button"
                         class="btn sm flat"
-                        disabled=move || saving.get()
-                        on:click=reset
+                        aria-disabled=crate::widgets::Busy::new(saving).aria_disabled()
+                        aria-busy=crate::widgets::Busy::new(saving).aria_busy()
+                        on:click=crate::widgets::Busy::new(saving).press(reset)
                     >
                         "Use the derived number"
                     </button>
@@ -295,8 +297,8 @@ mod tests {
         );
         assert!(
             now.starts_with(
-                "Now 2 holding 4.0 GiB, 1 waiting; one caller may hold all of it, as Require API \
-                 key is off;"
+                "Now 2 holding 4.0 GiB, 1 waiting; one caller may hold all of it, as Require a \
+                 client key on /v1 is off;"
             ) && now.contains("60 s")
                 && now.contains("256 KiB"),
             "{now}"

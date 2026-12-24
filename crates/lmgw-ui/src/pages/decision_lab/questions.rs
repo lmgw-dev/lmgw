@@ -72,7 +72,7 @@ pub(super) fn QuestionsCard(lab: Lab) -> impl IntoView {
     view! {
         <section class="pref-group lab-card dl-questions">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"Questions"</h3>
+                <h2 class="lab-h3">"Questions"</h2>
                 <span class="count">{move || n.get()}</span>
                 <span class="spacer"></span>
                 <span class="mini-note dim">"answers come back in this order"</span>

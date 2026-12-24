@@ -75,8 +75,10 @@ mod device_tools;
 mod key_editor;
 mod scope_editor;
 
+mod apps;
 /// The paired devices on `/usage/keys` (client-apps design §1.4).
 mod devices;
+pub use apps::AppsAndDevices;
 
 mod price_hosted;
 mod price_tiers;

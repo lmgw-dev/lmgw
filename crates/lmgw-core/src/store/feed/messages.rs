@@ -20,8 +20,14 @@
 //!   (`rewrite_chat_user_message`), a stored retrieval, a spoken reply's
 //!   annotation or cut, and every write of a reply's pending approvals (a
 //!   decision, a decline by a new message, a close as not run).
-//! - **`message.deleted`**: a delete, a truncation (an edit's resend, a
-//!   regenerate) with the ids its `DELETE … RETURNING id` named.
+//! - **`message.deleted`**: a delete, the cut of an edit's resend, a
+//!   spoken reply nobody heard, with the ids its `DELETE … RETURNING id`
+//!   named. A delete of one message records the children it hung on its
+//!   parent as `message.updated` (their `parent_id` changed).
+//! - **`message.line`**: a write that moved the thread's chosen line other
+//!   than at its end ([`record_line_moved`]): a regenerate's save, a switch
+//!   between answers, a delete that chose an heir, a resend's cut that
+//!   brought task results kept aside back.
 //!
 //! A kept temporary chat records none: its `thread.created` names a thread
 //! a client reads whole. A thread deleted whole records `thread.deleted`
@@ -94,6 +100,28 @@ pub async fn record_deleted(
     by: By<'_>,
 ) -> DbResult<()> {
     record_messages(conn, kind::MESSAGE_DELETED, thread_id, ids, by).await
+}
+
+/// [`kind::MESSAGE_LINE`] for thread `thread_id` when the write in this
+/// transaction moved its line (`chat_tree::line_moved`, read against
+/// `before`): what it added at the end (`added`) and what it deleted
+/// (`gone`) do not count. Every write that records it also records the
+/// `message.added`, `message.updated` or `message.deleted` of what moved in
+/// the same transaction, which is what a client that ignores
+/// `message.line` (the Chat UI re-reads on those) converges by.
+pub(crate) async fn record_line_moved(
+    conn: &mut SqliteConnection,
+    thread_id: i64,
+    before: &super::super::chat_tree::LineBefore,
+    (added, gone): (&[i64], &[i64]),
+    by: By<'_>,
+) -> DbResult<()> {
+    let moved =
+        super::super::chat_tree::line_moved(&mut *conn, thread_id, before, added, gone).await?;
+    match moved {
+        Some(line) => record_messages(conn, kind::MESSAGE_LINE, thread_id, &line, by).await,
+        None => Ok(()),
+    }
 }
 
 impl Record {

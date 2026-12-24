@@ -145,13 +145,13 @@ pub(super) fn routes() -> Vec<DocRoute> {
     all.push(DocRoute {
         description: "Turns one file or several into text a model can read — lmgw's own \
             route. Each file's format is read from its bytes and resolved through the same \
-            table Settings › Documents shows: text as it is, Word/PowerPoint/Excel/\
+            table Settings › Document conversion shows: text as it is, Word/PowerPoint/Excel/\
             OpenDocument files through lmgw's own reader (headings, lists and tables kept), \
             PDFs through poppler's geometry when poppler-utils is installed (headings by \
             font size and weight, columns in reading order, repeated page headers and \
             footers left out with a header_removed warning, aligned cells as tables; poppler \
             reads the span from the first to the last page asked for, and the pages asked \
-            for are answered). With the layout model switched on under Settings › Documents \
+            for are answered). With the layout model switched on under Settings › Document conversion \
             (off until then; its file is downloaded there or by doc_model_add), a PDF's \
             pages with text are laid out from the regions the model finds on the processor: \
             paragraphs, headings, list items, tables, figures (drawn ones too; source onnx), \
@@ -179,7 +179,8 @@ pub(super) fn routes() -> Vec<DocRoute> {
             turned upright before it was read ocr_page_turned, a poppler run that needed \
             more than its memory limit and was run again under the wide one \
             memory_limit_widened, a JPEG 2000 image poppler drew blank image_not_decoded; \
-            HTML, EPUB, e-mail (.eml, \
+            HTML, EPUB, e-mail (.eml, and Outlook messages as Outlook saves them, .msg, \
+            format msg; \
             attachments read like files of their own, each counted against the output \
             bound as it is read) and legacy .xls are read by lmgw's own reader program, a \
             child process with a timeout and a memory limit (tools lists it as reader; a file \
@@ -190,7 +191,7 @@ pub(super) fn routes() -> Vec<DocRoute> {
             a docx with equations through pandoc with the equations as LaTeX (without it \
             lmgw's reader, equations_dropped); audio, and the sound of videos through \
             ffmpeg, is transcribed by the speech-to-text model chosen under Settings › \
-            Documents as the calling key (none chosen: model_not_chosen, 415; the key may \
+            Document conversion as the calling key (none chosen: model_not_chosen, 415; the key may \
             not use it: model_not_allowed, 403; held without a fallback: model_held, 503; \
             the model failed: model_failed, 502; source asr, stats.model_calls 1 and \
             stats.models naming who answered, files_transcribed 1; the call is part of the file's \
@@ -204,7 +205,7 @@ pub(super) fn routes() -> Vec<DocRoute> {
             order, with their bytes for referenced (and embedded with output json); figure \
             blocks name them in json; pictures_left_out and pictures_partial warnings count \
             what was left out or kept without its picture. model_help sends PDF pages (not \
-            picture files yet) to the page-reading model chosen under Settings › Documents \
+            picture files yet) to the page-reading model chosen under Settings › Document conversion \
             (none chosen: a model_not_chosen warning for a value other than off, and no \
             model is ever called), after the text layer and text recognition: absent or \
             missing_or_tables the pages nothing read, the pages text recognition read \
@@ -231,7 +232,7 @@ pub(super) fn routes() -> Vec<DocRoute> {
             0.05, docling's; a smaller one is kept undescribed and counted in \
             stats.pictures_below_describe_min_area; PNG or JPEG of at most \
             PAGE_MAX_PIXELS, others a not_yet warning) to the picture-description model chosen \
-            under Settings › Documents (none chosen: a model_not_chosen warning, pictures kept \
+            under Settings › Document conversion (none chosen: a model_not_chosen warning, pictures kept \
             without a description), with picture_prompt (default: docling's \
             \"Describe this image in a few sentences.\") and the picture's caption and the \
             paragraph before it as context, each cut at PICTURE_CONTEXT_MAX_BYTES (a \
@@ -256,7 +257,7 @@ pub(super) fn routes() -> Vec<DocRoute> {
             caller of its own. An option that changes nothing (page_break on a file without \
             pages, compact_tables with output text) is an option_not_applicable warning. \
             Tool runs share \
-            the gateway-wide tool pool (Settings › Documents, Parallel tool runs), taken \
+            the gateway-wide tool pool (Settings › Document conversion, Parallel tool runs), taken \
             round robin per key. A client that goes away stops its conversion and its tools. \
             Each request writes one usage row (documents, documents/convert).",
         request: Req::MultipartOrJson {

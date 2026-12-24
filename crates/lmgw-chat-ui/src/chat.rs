@@ -4,12 +4,25 @@
 //! [`super::chat_stream`]. Assistant markdown is rendered with pulldown-cmark
 //! (single-user local app — same no-sanitizer trust model as the old UI).
 
+/// What a screen reader hears of a turn.
+mod announce;
 mod composer;
+/// Each conversation's own draft in the composer.
+mod draft;
 /// The thread settings drawer: its draft, a save applied, the drawer.
 mod drawer;
+mod empty;
+/// A failed turn's sentence and its one button.
+mod failure;
 /// The conversation's header bar: the thread's title, its model, its marks
 /// and actions, the window's buttons.
 mod head;
+mod held;
+/// Whether anyone is looking: the window's focus, the page shown.
+mod idle;
+mod jump;
+/// Opening another conversation with unsaved settings in the dock asks first.
+mod leave_dock;
 /// The thread list: dated groups, the filter, folders and pins.
 mod list;
 /// The thread list's head actions: New chat and the list's menu.
@@ -18,6 +31,10 @@ mod list_head;
 mod list_keys;
 /// A reply's markdown written node by node (WebKitGTK moved the pane).
 mod morph;
+/// Deleting a message: the one delete dialog.
+mod msg_delete;
+/// How a reply ended when it was not the whole answer: the note under it.
+mod msg_end;
 /// One message of the transcript, and the stats row under a reply.
 mod msg_view;
 /// The narrow layout: the side panels as drawers below 520 px.
@@ -25,17 +42,33 @@ mod narrow;
 mod open;
 /// The Chat component.
 mod page;
+mod pending;
+mod reasoning_view;
 mod settings_rebase;
 mod stats;
 mod tail;
+/// The timings line under a reply, in the app's number format.
+mod timings;
+mod user_text;
+/// An answer given more than once: the pager between its versions.
+mod variants;
 mod wire;
+
+/// A conversation's delete from the list: its id, the one to open after it
+/// when it was the open one (`None`: none opens, the page says none is
+/// open), and the callback the answer comes back through.
+type DeleteThread = leptos::prelude::Callback<(
+    i64,
+    Option<i64>,
+    leptos::prelude::Callback<Result<(), lmgw_ui_kit::http::Error>>,
+)>;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use lmgw_api_types::chat::{Ack, ContinueState, MessageTask, ThreadTask};
 use lmgw_api_types::chat_approvals::ApprovalRequest;
-use lmgw_api_types::chat_frames::LabelNotice;
-use lmgw_api_types::chat_threads::{AttachmentMeta, SettingsAck, TitleRequest};
+use lmgw_api_types::chat_frames::{LabelNotice, TurnErrorFacts};
+use lmgw_api_types::chat_threads::{AttachmentMeta, SettingsAck, TitleRequest, TurnEnd, Variants};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use wasm_bindgen::{JsCast, JsValue};
@@ -64,6 +97,7 @@ use super::chat_temp::{self, TempBanner};
 use super::chat_turn::{run_turn, Turn, TurnEnv};
 use super::chat_voice::{self, MsgVoice, ThreadVoice, VoiceDraft, VoiceResolved};
 use super::knowledge_source::SourceModal;
+pub(super) use composer::fit as fit_text;
 pub(crate) use drawer::{apply_settings, SettingsDraft};
 #[cfg(test)]
 pub(crate) use list::group_threads;
@@ -74,10 +108,12 @@ use lmgw_ui_kit::widgets::{
     use_dirty_guard, use_slash_focus, use_toasts, Drawer, MenuItem, Modal, ModalSize, RowMenu,
     Side, SplitPane,
 };
+pub(super) use msg_delete::{not_shown, DeleteDone};
 pub(super) use open::Opener;
 use open::{Landed, OpenEnv};
 pub use page::Chat;
 pub(super) use tail::{at_end, scroll_down, unpin};
+pub(super) use variants::VariantPager;
 pub(super) use wire::post_thread;
 
 /// A thread as the page holds it: built from the gateway's `Thread` and
@@ -205,6 +241,22 @@ pub(super) struct MsgRow {
     pub(super) task: Option<MessageTask>,
     /// When the row was stored (UTC, `YYYY-MM-DD HH:MM:SS`).
     pub(super) created_at: String,
+    /// How many messages a delete of it takes along (everything under it).
+    pub(super) following: u32,
+    /// On a user message: how many messages an edit and resend deletes.
+    pub(super) resend_deletes: u32,
+    /// On a reply: how it ended when it was not the model's whole answer
+    /// (stopped, out of room, failed before any answer, cut off).
+    pub(super) end: Option<TurnEnd>,
+    /// On a failed or cut reply: what went wrong, the gateway's sentence.
+    pub(super) error: Option<String>,
+    /// On a failed reply: the code its turn's `error` frame carried.
+    pub(super) error_code: Option<String>,
+    /// On a failed reply: that frame's facts, which word its sentence.
+    pub(super) error_facts: Option<TurnErrorFacts>,
+    /// On an answer given to its message more than once (Regenerate keeps
+    /// the earlier answers): which of them it is, and all of them.
+    pub(super) variants: Option<Variants>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -285,6 +337,33 @@ pub(super) struct Msg {
     /// The turn's model could not start on the graphics card: the 503's
     /// message, shown as its own card (`chat_machine`).
     pub(super) gpu_setup: RwSignal<Option<String>>,
+    /// How many messages a delete of it takes along, as the server counted
+    /// them (everything under it); 0 until a read names it.
+    pub(super) following: RwSignal<u32>,
+    /// On a user message: how many messages an edit and resend of it
+    /// deletes, as the server counted them (what follows it but late task
+    /// results, which stay); 0 until a read names it.
+    pub(super) resend_deletes: RwSignal<u32>,
+    /// A reply's end when it was not the model's whole answer: from the
+    /// stored row, the `done` frame, or the page's own Stop.
+    pub(super) end: RwSignal<Option<TurnEnd>>,
+    /// A failed or cut reply's sentence (the gateway's), and a failed turn's
+    /// code, which words it (`chat_voice::turn_refusal`).
+    pub(super) error: RwSignal<Option<String>>,
+    pub(super) error_code: RwSignal<Option<String>>,
+    /// A failed turn's facts (`TurnErrorFacts`): the numbers and the row
+    /// its sentence names (`msg_end`).
+    pub(super) error_facts: RwSignal<Option<TurnErrorFacts>>,
+    /// Which of its message's answers this is, when there is more than one
+    /// (`variants`, the pager); `None` for the only one.
+    pub(super) variants: RwSignal<Option<Variants>>,
+    /// When the reply's reasoning started arriving and how long it lasted,
+    /// as this page measured them (a stored reply has neither).
+    pub(super) think_start: RwSignal<Option<f64>>,
+    pub(super) thought_ms: RwSignal<Option<f64>>,
+    /// A newer turn or a rewrite of the history took the thread over while
+    /// this reply streamed: it stopped there, and is not stored.
+    pub(super) superseded: RwSignal<bool>,
 }
 
 pub(super) fn new_msg(key: u64, role: &str, content: String) -> Msg {
@@ -310,6 +389,16 @@ pub(super) fn new_msg(key: u64, role: &str, content: String) -> Msg {
         task: RwSignal::new(None),
         created_at: RwSignal::new(None),
         gpu_setup: RwSignal::new(None),
+        following: RwSignal::new(0),
+        resend_deletes: RwSignal::new(0),
+        end: RwSignal::new(None),
+        error: RwSignal::new(None),
+        error_code: RwSignal::new(None),
+        error_facts: RwSignal::new(None),
+        variants: RwSignal::new(None),
+        think_start: RwSignal::new(None),
+        thought_ms: RwSignal::new(None),
+        superseded: RwSignal::new(false),
     }
 }
 
@@ -456,6 +545,29 @@ pub(super) use super::chat_markdown::md_to_html;
 /// `prevent_default` unconditionally, which broke dropping text).
 fn drag_has_files(dt: &web_sys::DataTransfer) -> bool {
     dt.types().includes(&JsValue::from_str("Files"), 0)
+}
+
+/// The control pressed went with what it did (Stop turned back into Send, a
+/// reply's actions rebuilt for its new answer, an approval's buttons gone):
+/// once the page has drawn, a focus left nowhere goes to the composer. A
+/// focus that is somewhere stays there.
+pub(super) fn composer_if_lost() {
+    request_animation_frame(|| {
+        if lmgw_ui_kit::widgets::focus_lost() {
+            focus_composer();
+        }
+    });
+}
+
+/// The composer's text box takes the focus now, without scrolling.
+pub(super) fn focus_composer() {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(".composer-input").ok().flatten())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        lmgw_ui_kit::widgets::focus_el(&el);
+    }
 }
 
 /// Run `f` under the page's owner — what it creates then lives exactly as

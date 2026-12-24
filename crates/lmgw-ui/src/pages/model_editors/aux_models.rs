@@ -11,11 +11,13 @@ use lmgw_api_types::{public_names, AuxModel, AuxModelDetail, AuxModelSaved, Sett
 use super::aux_fields::{self, AuxFields, CpuGpuArgsNote, CpuHoldNote, EngineFields};
 use super::aux_plan::{self, Filling, PlanCard, PlanTargets, ShownPlan};
 use super::aux_save::{save_body, takes_no_pooling, Draft};
+use super::field_input::{FieldArea, FieldInput};
 use super::run_args_note;
 use crate::model_ops::ContainerStatusRow;
+use crate::pages::editor_host::FormSave;
 use crate::pages::fallback_field::{fallback_value, same_type_tasks, FallbackField, Saves};
 use crate::widgets::{
-    use_toasts, Ico, Icon, ImageClass, ImagePicker, Modal, ModalFooter, ModalSize, Select,
+    use_toasts, Field, Ico, Icon, ImageClass, ImagePicker, Modal, ModalFooter, ModalSize, Select,
 };
 
 #[component]
@@ -38,7 +40,7 @@ pub fn AuxEditor(
         }
     });
     view! {
-        <Modal open=open title="Aux model (embedding / rerank / decision)" size=ModalSize::Wide guard=true>
+        <Modal open=open title="Embedding, rerank or decision model" size=ModalSize::Wide guard=true>
             {move || {
                 editing
                     .get()
@@ -69,7 +71,7 @@ pub(crate) fn AuxForm(
     let idle = RwSignal::new(m.idle_seconds.to_string());
     let args = RwSignal::new(m.args.join("\n"));
     // Per-model container overrides (per-model-containers §3.1) — empty
-    // inherits the aux class settings (Settings → Runtimes → Aux).
+    // inherits the aux class settings (Settings → Model containers → Embeddings, rerank and decisions).
     let image = RwSignal::new(m.image.clone().unwrap_or_default());
     let extra_run_args = RwSignal::new(
         m.extra_run_args
@@ -114,7 +116,8 @@ pub(crate) fn AuxForm(
             pin.read(d.gpu_pin.as_deref());
         }
     });
-    let saving = RwSignal::new(false);
+    let fs = FormSave::new();
+    let saving = fs.saving;
     let planning = RwSignal::new(false);
     let plan = RwSignal::new(None::<ShownPlan>);
     let plan_targets = PlanTargets {
@@ -183,16 +186,16 @@ pub(crate) fn AuxForm(
         });
         let mut body = match body {
             Ok(b) => b,
-            Err(e) => {
-                toasts.err(e);
+            Err((field, e)) => {
+                fs.refused(e, Some(field));
                 return;
             }
         };
         pin.add_to(&mut body);
-        saving.set(true);
+        fs.begin();
         spawn_local(async move {
             let res = crate::api::post::<AuxModelSaved, _>("/api/op/aux_model_set", &body).await;
-            saving.set(false);
+            fs.end();
             match res {
                 Ok(v) => {
                     toasts.ok(v.message);
@@ -205,9 +208,8 @@ pub(crate) fn AuxForm(
                     on_saved();
                 }
                 Err(e) => {
-                    let e = e.to_string();
                     if !saves.refused(&e) {
-                        toasts.err(e);
+                        fs.failed(&e);
                     }
                 }
             }
@@ -256,16 +258,8 @@ pub(crate) fn AuxForm(
             <section class="card edit-section">
                 <h3>"Model"</h3>
                 <div class="field-grid">
-                    <div class="field">
-                        <label>"Model id"</label>
-                        <input class="input mono"
-                            prop:value=move || model_id.get()
-                            on:input=move |ev| model_id.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Served as"</label>
-                        <Select value=kind options=kind_opts/>
-                    </div>
+                    <Field label="Model id" field="model_id"><FieldInput value=model_id/></Field>
+                    <Field label="Served as" field="kind"><Select value=kind options=kind_opts/></Field>
                 </div>
                 {move || {
                     public_name()
@@ -279,34 +273,13 @@ pub(crate) fn AuxForm(
                         })
                 }}
                 <div class="field-grid">
-                    <div class="field wide">
-                        <label>"GGUF path" <span class="field-unit">"relative to the aux models dir"</span></label>
-                        <input class="input mono"
-                            prop:value=move || gguf_path.get()
-                            on:input=move |ev| gguf_path.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field wide">
-                        <label>"Projector" <span class="field-unit">"relative to the aux models dir · blank = none"</span></label>
-                        <input class="input mono"
-                            prop:value=move || fields.mmproj_path.get()
-                            on:input=move |ev| fields.mmproj_path.set(event_target_value(&ev))/>
-                    </div>
+                    <Field label="GGUF path" unit="relative to the embeddings models directory" wide=true field="gguf_path"><FieldInput value=gguf_path/></Field>
+                    <Field label="Projector" unit="relative to the embeddings models directory · blank = none" wide=true field="mmproj_path"><FieldInput value=fields.mmproj_path/></Field>
                     <Show when=move || !takes_no_pooling()>
-                        <div class="field">
-                            <label>"Pooling"</label>
-                            <Select value=pooling options=pooling_opts/>
-                        </div>
+                        <Field label="Pooling"><Select value=pooling options=pooling_opts/></Field>
                     </Show>
-                    <div class="field">
-                        <label>"Context size"</label>
-                        <input class="input mono" prop:value=move || ctx_size.get()
-                            on:input=move |ev| ctx_size.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
-                        <label>"Idle seconds" <span class="field-unit">"0 = never sleep"</span></label>
-                        <input class="input mono" prop:value=move || idle.get()
-                            on:input=move |ev| idle.set(event_target_value(&ev))/>
-                    </div>
+                    <Field label="Context size" field="ctx_size"><FieldInput value=ctx_size/></Field>
+                    <Field label="Unload when idle" unit="s" hint=super::aux_save::IDLE_HINT field="idle_seconds"><FieldInput value=idle/></Field>
                 </div>
                 <div class="row" style="margin-top:8px; gap:8px">
                     <button
@@ -338,11 +311,7 @@ pub(crate) fn AuxForm(
                         {move || if planning.get() { "Planning…" } else { "Fill from plan" }}
                     </button>
                 </div>
-                <div class="field">
-                    <label>"Extra llama-server flags (one argument per line)"</label>
-                    <textarea class="input mono ta" prop:value=move || args.get()
-                        on:input=move |ev| args.set(event_target_value(&ev))></textarea>
-                </div>
+                <Field label="Extra llama-server flags (one argument per line)"><FieldArea value=args/></Field>
             </section>
             <section class="card edit-section">
                 <h3>"Engine"</h3>
@@ -357,8 +326,9 @@ pub(crate) fn AuxForm(
                         prop:checked=move || warm_start.get()
                         on:change=move |ev| warm_start.set(event_target_checked(&ev))
                     />
-                    "Start at boot (warm start)"
+                    "Start with lmgw"
                 </label>
+                <p class="field-hint">"Loads the model when lmgw starts, so the first request does not wait"</p>
                 <FallbackField
                     value=fallback
                     tasks=Signal::derive(move || same_type_tasks(&kind.get()))
@@ -371,9 +341,7 @@ pub(crate) fn AuxForm(
                           so a fallback for a vector index is a choice to make knowingly."
                 />
                 <CpuHoldNote f=fields/>
-                <div class="field">
-                    <label>"Image override"</label>
-                    <ImagePicker
+                <Field label="Image override"><ImagePicker
                         value=image
                         class=ImageClass::Aux
                         clearable=true
@@ -382,27 +350,18 @@ pub(crate) fn AuxForm(
                                 .with(|s| s.as_ref().map(|s| s.aux_router.image.clone()))
                                 .unwrap_or_default()
                         })
-                    />
-                </div>
-                <div class="field">
-                    <label>"Extra podman run args override (one argument per line)"</label>
-                    <textarea
-                        class="input mono ta"
-                        placeholder=move || {
+                    /></Field>
+                <Field label="Extra podman run arguments override" unit="one argument per line"><FieldArea value=extra_run_args placeholder=Signal::derive(move || {
                             settings
                                 .with(|s| {
                                     s.as_ref()
                                         .map(|s| aux_fields::inherited_run_args(fields.on_cpu(), s))
                                 })
                                 .unwrap_or_default()
-                        }
-                        prop:value=move || extra_run_args.get()
-                        on:input=move |ev| extra_run_args.set(event_target_value(&ev))
-                    ></textarea>
-                </div>
+                        })/></Field>
                 <CpuGpuArgsNote f=fields own=extra_run_args/>
                 <p class="dim mini-note">
-                    "Blank image/args inherit the aux class settings (Settings → Runtimes → Aux)." " " {run_args_note::OVERRIDE_REPLACES}
+                    "Blank image and arguments inherit the embedding class settings (Settings → Model containers → Embeddings, rerank and decisions)." " " {run_args_note::OVERRIDE_REPLACES}
                 </p>
                 <crate::pages::gpu_pin::GpuPinField
                     value=pin.value

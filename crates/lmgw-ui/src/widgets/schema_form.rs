@@ -482,7 +482,10 @@ fn hint_of(f: &AgentField) -> String {
         // The chip beside the control already reads `directory · rw`; saying it
         // again three words to the left is the same fact twice on one row.
     } else if f.format == QUESTION_SET_FORMAT {
-        parts.push("question set".to_string());
+        // Not where the label says it already ("Question set").
+        if !label_of(f).to_lowercase().contains("question set") {
+            parts.push("question set".to_string());
+        }
     } else if !f.format.is_empty() {
         // A schema format is a wire token (`model_alias`, `multiline`): the
         // control already says what it is, so an unknown one prints nothing.
@@ -702,6 +705,9 @@ fn FieldControl(field: AgentField, draft: Draft, decide: Option<AgentDecide>) ->
 
 fn control_for(f: &AgentField, draft: Draft) -> AnyView {
     let name = StoredValue::new(f.name.clone());
+    // The row's title names the control: its `<label>` also holds the hint
+    // and the chips, so the control carries the title itself.
+    let named = label_of(f);
     match (f.ty.as_str(), f.format.as_str()) {
         ("boolean", _) => {
             // The kit's switch, on a signal of its own that writes the draft;
@@ -725,6 +731,7 @@ fn control_for(f: &AgentField, draft: Draft) -> AnyView {
                     <input
                         class="input mono"
                         type="password"
+                        aria-label=named
                         style="flex:1"
                         disabled=move || draft.is_cleared(&name.get_value())
                         placeholder=if stored {
@@ -787,6 +794,7 @@ fn control_for(f: &AgentField, draft: Draft) -> AnyView {
         ("string", "multiline") => view! {
             <textarea
                 class="input ta mono"
+                aria-label=named
                 prop:value=move || draft.text(&name.get_value())
                 on:input=move |ev| draft.set_text(&name.get_value(), event_target_value(&ev))
             ></textarea>
@@ -795,6 +803,7 @@ fn control_for(f: &AgentField, draft: Draft) -> AnyView {
         ("string", "model_alias") => view! {
             <DraftModel
                 name=name.get_value()
+                label=named
                 draft=draft
                 empty=default_label(f)
                 fallback=f.default.as_ref().map(value_to_text).unwrap_or_default()
@@ -802,20 +811,24 @@ fn control_for(f: &AgentField, draft: Draft) -> AnyView {
         }
         .into_any(),
         ("integer", QUESTION_SET_FORMAT) => {
-            view! { <QuestionSetSelect name=name.get_value() draft=draft/> }.into_any()
+            view! { <QuestionSetSelect name=name.get_value() label=named draft=draft/> }.into_any()
         }
-        ("array", _) => view! { <ListControl name=name.get_value() draft=draft/> }.into_any(),
+        ("array", _) => {
+            view! { <ListControl name=name.get_value() label=named draft=draft/> }.into_any()
+        }
         _ if !f.enum_values.is_empty() => {
             let values = f.enum_values.clone();
             let options =
                 Signal::derive(move || values.iter().map(|v| (v.clone(), v.clone())).collect());
-            view! { <DraftSelect name=name.get_value() draft=draft options=options/> }.into_any()
+            view! { <DraftSelect name=name.get_value() label=named draft=draft options=options/> }
+                .into_any()
         }
         _ => {
             let numeric = f.ty == "integer" || f.ty == "number";
             view! {
                 <input
                     class=if numeric { "input mono w-num" } else { "input mono" }
+                    aria-label=named
                     inputmode=if numeric { "numeric" } else { "text" }
                     prop:value=move || draft.text(&name.get_value())
                     on:input=move |ev| draft.set_text(&name.get_value(), event_target_value(&ev))
@@ -858,6 +871,7 @@ fn MountControl(
         <div class="row secret-row">
             <input
                 class="input mono"
+                aria-label=title.get_value()
                 style="flex:1"
                 readonly=shell
                 placeholder=move || crate::deployment::mount_placeholder(shell, deployment.get())
@@ -960,6 +974,8 @@ fn pick_path(directory: bool, title: String, draft: Draft, name: StoredValue<Str
 #[component]
 fn DraftModel(
     name: String,
+    /// The row's title: the picker's accessible name.
+    label: String,
     draft: Draft,
     empty: String,
     /// The schema default, which an empty value runs on.
@@ -992,6 +1008,7 @@ fn DraftModel(
         view! {
             <ModelPicker
                 value=value
+                label=label.clone()
                 tasks=tasks.get()
                 empty_label=empty.get_value()
                 recent_key="agents"
@@ -1006,7 +1023,12 @@ fn DraftModel(
 /// never all on screen. Re-measured when the text changes and when the box
 /// changes width, which is what changes where it wraps.
 #[component]
-fn ListControl(name: String, draft: Draft) -> impl IntoView {
+fn ListControl(
+    name: String,
+    /// The row's title: the box's accessible name.
+    label: String,
+    draft: Draft,
+) -> impl IntoView {
     let key = StoredValue::new(name);
     let boxed: NodeRef<leptos::html::Div> = NodeRef::new();
     let area: NodeRef<leptos::html::Textarea> = NodeRef::new();
@@ -1024,6 +1046,7 @@ fn ListControl(name: String, draft: Draft) -> impl IntoView {
         <div class="list-box" node_ref=boxed>
             <textarea
                 class="input ta list-ta"
+                aria-label=label
                 rows="1"
                 node_ref=area
                 prop:value=move || draft.text(&key.get_value())
@@ -1040,6 +1063,8 @@ fn ListControl(name: String, draft: Draft) -> impl IntoView {
 #[component]
 fn DraftSelect(
     name: String,
+    /// The row's title: the select's accessible name.
+    label: String,
     draft: Draft,
     #[prop(into)] options: Signal<Vec<(String, String)>>,
 ) -> impl IntoView {
@@ -1049,7 +1074,7 @@ fn DraftSelect(
         let picked = value.get();
         draft.set_text(&key.get_value(), picked);
     });
-    view! { <Select value=value options=options placeholder="pick one"/> }
+    view! { <Select value=value options=options placeholder="pick one" label=label/> }
 }
 
 #[cfg(test)]

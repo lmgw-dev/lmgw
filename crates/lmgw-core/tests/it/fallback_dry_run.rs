@@ -101,6 +101,7 @@ async fn a_move_that_changes_a_referrers_type_is_judged_on_the_new_catalog() {
         }
         let e = ops::upstream_set(&w.state, moved(), ops::RowWriter::Dashboard)
             .await
+            .map_err(String::from)
             .unwrap_err();
         assert!(
             e.contains(

@@ -52,6 +52,9 @@ use webkit2gtk::WebViewExt;
 
 use super::{parse_layout, radius_ok, Action, State, DEFAULT_RADIUS};
 
+/// Which resize a press starts.
+mod resize;
+
 /// The style class the provider's rules are scoped to: the provider is the
 /// screen's, so a file dialog or any other GTK window keeps its theme.
 const CLASS: &str = "lmgw-csd";
@@ -61,6 +64,9 @@ struct Chrome {
     app: tauri::AppHandle,
     provider: gtk::CssProvider,
     radius: Cell<f64>,
+    /// The page's theme, dark or not, once it has said
+    /// ([`Action::Theme`]).
+    page_dark: Cell<Option<bool>>,
     /// The latest button press on the webview: the drag, the window menu
     /// and the compositor need its serial, time and position.
     press: RefCell<Option<gdk::Event>>,
@@ -83,13 +89,36 @@ fn chrome() -> Option<std::rc::Rc<Chrome>> {
 /// `DecorationSettings::largeSpacing` (breezedecoration.cpp,
 /// `recalculateBorders`), the height of an M in the title font rounded up
 /// to even (kdecoration 6.8.3): 10 px with Plasma's Noto Sans 10 pt at
-/// scale 1. KWin's corners reach `2 * largeSpacing` along each edge, which
-/// GTK's default `decoration-resize-handle` (20 px) already matches.
+/// scale 1. KWin's corners reach `2 * largeSpacing` along each edge, as
+/// GTK's default `decoration-resize-handle` (20 px) would: the shell starts
+/// the band's resizes itself ([`resize`] says why, with the measurements).
 const RESIZE_BAND: u32 = 10;
 
-/// The mockup's window shadow with its hairline outline, dark or light, and
-/// a lighter one for an unfocused window. GTK 3 blurs with the blur radius
-/// as the standard deviation, where browsers take half of it (CSS
+/// The window's outline and the design's shadow, dark or light, focused and
+/// unfocused. A tiled window keeps both, as a Breeze-decorated one does
+/// (measured 2026-11-25, nested KWin 6.8.3: Dolphin tiled to the right half
+/// keeps its shadow on its inner edge, alpha 58 at 10 px out and 108 at
+/// 2 px, where lmgw drew none; the parts past the screen's edge fall on the
+/// output beside it, if any, for both).
+///
+/// **The outline is Breeze's:** a solid 1 px line just outside the content,
+/// in the resize band, along the rounded corners, on every edge (a tiled
+/// window keeps it; where an edge touches the screen's it falls outside the
+/// screen), gone maximized and fullscreen. Its colours are those a Breeze-decorated
+/// Dolphin's line reads, measured 2026-11-25 in a nested KWin 6.8.3 with the
+/// stock Breeze decoration: 83,86,89 focused and 76,78,81 unfocused with
+/// Breeze Dark, 185,187,189 and 198,200,201 with Breeze Light, opaque over
+/// any background. Breeze derives them from the title bar of the colour
+/// scheme the window uses (an app's own scheme wins over the desktop's: a
+/// Dolphin set to Breeze Dark on a Breeze Light desktop draws 83,86,89);
+/// these are the stock schemes' (another scheme's are not read yet). So the
+/// theme, the shadow's too, is the page's ([`dark`]). The line is the list's
+/// last layer: GTK 3 paints a
+/// `box-shadow` list in its order, so the last lies on top, the reverse of
+/// CSS (as the first layer, the shadow darkened it to 51,53,54 at the
+/// side, 2026-11-25).
+///
+/// GTK 3 blurs with the blur radius as the standard deviation, where browsers take half of it (CSS
 /// Backgrounds 3, `box-shadow`), so the mockup's blur radii are halved here:
 /// `0 18px 60px` in the page is `0 18px 30px` in GTK. Halving also halves
 /// the surface GTK adds around the content for the shadow (85 px instead of
@@ -112,29 +141,32 @@ const RESIZE_BAND: u32 = 10;
 /// active one's widest layer, transparent, at the same place in the list:
 /// the extents stay the same, and so do they at every step of the
 /// transition between the two lists, which GTK interpolates layer by layer
-/// (Adwaita's own backdrop shadow does the same).
-fn shadows(dark: bool) -> (&'static str, &'static str, &'static str) {
+/// (Adwaita's own backdrop shadow does the same). The focused list has a
+/// transparent third layer for the same reason: both lists are as long, so
+/// the line is the same layer in both and stays a line through the
+/// transition.
+fn shadows(dark: bool) -> [&'static str; 2] {
     if dark {
-        (
-            "0 0 0 1px rgba(0,0,0,0.75), 0 18px 30px rgba(0,0,0,0.55), 0 4px 7px rgba(0,0,0,0.35)",
-            "0 0 0 1px rgba(0,0,0,0.6), 0 18px 30px transparent, 0 10px 18px rgba(0,0,0,0.4), \
-             0 2px 4px rgba(0,0,0,0.25)",
-            "0 0 0 1px rgba(0,0,0,0.75)",
-        )
+        [
+            "0 18px 30px rgba(0,0,0,0.55), 0 4px 7px rgba(0,0,0,0.35), 0 2px 4px transparent, \
+             0 0 0 1px rgb(83,86,89)",
+            "0 18px 30px transparent, 0 10px 18px rgba(0,0,0,0.4), 0 2px 4px rgba(0,0,0,0.25), \
+             0 0 0 1px rgb(76,78,81)",
+        ]
     } else {
-        (
-            "0 0 0 1px rgba(0,0,0,0.14), 0 18px 30px rgba(20,30,40,0.22), 0 4px 7px rgba(20,30,40,0.10)",
-            "0 0 0 1px rgba(0,0,0,0.12), 0 18px 30px transparent, 0 10px 18px rgba(20,30,40,0.14), \
-             0 2px 4px rgba(20,30,40,0.08)",
-            "0 0 0 1px rgba(0,0,0,0.14)",
-        )
+        [
+            "0 18px 30px rgba(20,30,40,0.22), 0 4px 7px rgba(20,30,40,0.10), 0 2px 4px transparent, \
+             0 0 0 1px rgb(185,187,189)",
+            "0 18px 30px transparent, 0 10px 18px rgba(20,30,40,0.14), \
+             0 2px 4px rgba(20,30,40,0.08), 0 0 0 1px rgb(198,200,201)",
+        ]
     }
 }
 
 /// The window's rules: a transparent window background (the page draws the
 /// content, the corners stay clear), a zero-height titlebar, the
-/// decoration's radius and shadow; no radius and no shadow maximized or
-/// fullscreen; tiled, the hairline only.
+/// decoration's radius, outline and shadow; tiled no radius, maximized or
+/// fullscreen no outline or shadow either.
 ///
 /// The decoration's margin is the resize band ([`RESIZE_BAND`], the module
 /// doc says why), the same focused and unfocused (`:backdrop` changes only
@@ -143,7 +175,7 @@ fn shadows(dark: bool) -> (&'static str, &'static str, &'static str) {
 /// only `tiled` when it says nothing per edge, which GTK reads as all four),
 /// and every edge maximized or fullscreen.
 fn css(radius: f64, dark: bool) -> String {
-    let (active, backdrop, hairline) = shadows(dark);
+    let [active, backdrop] = shadows(dark);
     let w = format!("window.{CLASS}");
     format!(
         "{w}, {w}.background {{ background-color: transparent; background-image: none; }}\n\
@@ -153,8 +185,7 @@ fn css(radius: f64, dark: bool) -> String {
          margin: {RESIZE_BAND}px; box-shadow: {active}; }}\n\
          {w}:backdrop decoration {{ box-shadow: {backdrop}; }}\n\
          {w}.tiled decoration, {w}.tiled-top decoration, {w}.tiled-right decoration, \
-         {w}.tiled-bottom decoration, {w}.tiled-left decoration {{ border-radius: 0; \
-         box-shadow: {hairline}; }}\n\
+         {w}.tiled-bottom decoration, {w}.tiled-left decoration {{ border-radius: 0; }}\n\
          {w}.tiled-top decoration {{ margin-top: 0; }}\n\
          {w}.tiled-right decoration {{ margin-right: 0; }}\n\
          {w}.tiled-bottom decoration {{ margin-bottom: 0; }}\n\
@@ -162,12 +193,19 @@ fn css(radius: f64, dark: bool) -> String {
          {w}.tiled:not(.tiled-top):not(.tiled-right):not(.tiled-bottom):not(.tiled-left) \
          decoration {{ margin: 0; }}\n\
          {w}.maximized decoration, {w}.fullscreen decoration {{ border-radius: 0; \
-         box-shadow: none; margin: 0; }}\n"
+         box-shadow: none; margin: 0; }}\n\
+         {w}.maximized:backdrop decoration, {w}.fullscreen:backdrop decoration {{ \
+         box-shadow: none; }}\n"
     )
 }
 
+/// Whether the outline and the shadow are the dark theme's: the page's
+/// theme once it has said, GTK's dark preference (which KDE sets from its
+/// colour scheme) before.
 fn dark() -> bool {
-    gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+    chrome().and_then(|c| c.page_dark.get()).unwrap_or_else(|| {
+        gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+    })
 }
 
 /// Sets the window up for the CSD frame. Call before it is first shown.
@@ -187,6 +225,13 @@ pub(super) fn decorate(window: &WebviewWindow) {
     gtk_window.set_titlebar(Some(&bar));
     gtk_window.style_context().add_class(CLASS);
 
+    // The smallest content (`MIN_SIZE`). The builder's minimum is GTK's
+    // geometry hint, which with this frame counts the shadow in and so let
+    // the content shrink by its width; the content's own size request is
+    // what the window's minimum is built around then.
+    if let Some(child) = gtk_window.child() {
+        child.set_size_request(super::MIN_SIZE.0 as i32, super::MIN_SIZE.1 as i32);
+    }
     // The content's size, shadow excluded (`content_size`).
     gtk_window.connect_size_allocate(|w, _| {
         let (width, height) = w.size();
@@ -194,9 +239,25 @@ pub(super) fn decorate(window: &WebviewWindow) {
     });
     // Every change of maximized, tiled, fullscreen and focus goes to the
     // page.
-    gtk_window.connect_window_state_event(|_, _| {
+    gtk_window.connect_window_state_event(|_, event| {
+        super::set_tiled_or_fullscreen(
+            event
+                .new_window_state()
+                .intersects(TILED.union(gdk::WindowState::FULLSCREEN)),
+        );
         push();
         glib::Propagation::Proceed
+    });
+
+    // The resize band's presses, before tao's press handlers take them
+    // (`resize`): the window's `event` signal comes before its
+    // `button-press-event`.
+    gtk_window.connect_event(|w, event| {
+        if event.event_type() == gdk::EventType::ButtonPress && start_resize(w, event) {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
     });
 
     let result = window.with_webview(move |platform| {
@@ -209,8 +270,17 @@ pub(super) fn decorate(window: &WebviewWindow) {
         }
         // The page's radius is in its CSS pixels, which the zoom scales.
         view.connect_zoom_level_notify(|_| push());
-        view.connect_button_press_event(|_, event| {
+        view.connect_button_press_event(|view, event| {
             if event.event_type() == gdk::EventType::ButtonPress {
+                // A rounded corner's pixels outside its curve resize the
+                // window rather than reach the page.
+                let resized = view
+                    .toplevel()
+                    .and_then(|t| t.downcast::<gtk::Window>().ok())
+                    .is_some_and(|w| start_resize(&w, event));
+                if resized {
+                    return glib::Propagation::Stop;
+                }
                 if let Some(c) = chrome() {
                     *c.press.borrow_mut() = Some((**event).clone());
                 }
@@ -221,6 +291,53 @@ pub(super) fn decorate(window: &WebviewWindow) {
     if let Err(e) = result {
         tracing::warn!("CSD frame: the webview could not be set up: {e}");
     }
+}
+
+/// Starts the resize a primary press starts ([`resize::edge`]), if any:
+/// `true` when it did. Nothing maximized or fullscreen, and a tiled edge
+/// does not resize.
+fn start_resize(gtk_window: &impl IsA<gtk::Window>, event: &gdk::Event) -> bool {
+    let gtk_window = gtk_window.as_ref();
+    if event.button() != Some(1) || !gtk_window.is_resizable() {
+        return false;
+    }
+    let (Some(c), Some(toplevel), Some((rx, ry))) =
+        (chrome(), gtk_window.window(), event.root_coords())
+    else {
+        return false;
+    };
+    let flags = toplevel.state();
+    if flags.intersects(gdk::WindowState::MAXIMIZED | gdk::WindowState::FULLSCREEN) {
+        return false;
+    }
+    let Some(view) = c.view.borrow().upgrade() else {
+        return false;
+    };
+    // The press on the content, from the surface's root coordinates, as
+    // `window_menu` turns them.
+    let (_, ox, oy) = toplevel.origin();
+    let Some((cx, cy)) = view.translate_coordinates(gtk_window, 0, 0) else {
+        return false;
+    };
+    let x = rx - f64::from(ox) - f64::from(cx);
+    let y = ry - f64::from(oy) - f64::from(cy);
+    let (w, h) = (
+        f64::from(view.allocated_width()),
+        f64::from(view.allocated_height()),
+    );
+    // Tiled corners are square.
+    let radius = if flags.intersects(TILED) {
+        0.0
+    } else {
+        c.radius.get()
+    };
+    let resizes = tiled_edges(flags).map(|tiled| !tiled);
+    let Some(edge) = resize::edge(x, y, w, h, resizes, radius) else {
+        return false;
+    };
+    tracing::debug!("resize {edge:?} from a press at {x},{y} on the content");
+    gtk_window.begin_resize_drag(edge, 1, rx as i32, ry as i32, event.time());
+    true
 }
 
 /// The provider (once per process) and the frame's state.
@@ -249,6 +366,7 @@ fn install(app: &tauri::AppHandle) -> std::rc::Rc<Chrome> {
         app: app.clone(),
         provider,
         radius: Cell::new(radius),
+        page_dark: Cell::new(None),
         press: RefCell::new(None),
         view: RefCell::new(glib::WeakRef::new()),
     });
@@ -273,6 +391,18 @@ const TILED: gdk::WindowState = gdk::WindowState::TILED
     .union(gdk::WindowState::BOTTOM_TILED)
     .union(gdk::WindowState::LEFT_TILED);
 
+/// The tiled edges, top, right, bottom, left: the ones GDK names, or all
+/// four when it says only `TILED` (a compositor that names no edge), as
+/// GTK's own `tiled` style class reads it.
+fn tiled_edges(flags: gdk::WindowState) -> [bool; 4] {
+    use gdk::WindowState as W;
+    let named = [W::TOP_TILED, W::RIGHT_TILED, W::BOTTOM_TILED, W::LEFT_TILED];
+    if !flags.intersects(named.iter().fold(W::empty(), |a, e| a | *e)) {
+        return [flags.contains(W::TILED); 4];
+    }
+    named.map(|e| flags.contains(e))
+}
+
 /// The main window's state as the page is told it.
 fn state() -> Option<State> {
     let c = chrome()?;
@@ -295,11 +425,16 @@ fn state() -> Option<State> {
         .map(|l| parse_layout(&l))
         .unwrap_or_default();
     let zoom = c.view.borrow().upgrade().map_or(1.0, |v| v.zoom_level());
+    let edges = tiled_edges(flags);
     Some(State {
         csd: true,
         maximized: flags.contains(gdk::WindowState::MAXIMIZED),
         fullscreen: flags.contains(gdk::WindowState::FULLSCREEN),
         tiled: flags.intersects(TILED),
+        tiled_top: edges[0],
+        tiled_right: edges[1],
+        tiled_bottom: edges[2],
+        tiled_left: edges[3],
         inactive: !flags.contains(gdk::WindowState::FOCUSED),
         radius: c.radius.get(),
         zoom,
@@ -371,6 +506,13 @@ pub(super) fn act(window: &WebviewWindow, action: Action) -> Result<Option<State
             gtk_window.queue_draw();
             push();
         }
+        Action::Theme { dark } => {
+            tracing::debug!("the page's theme: {}", if dark { "dark" } else { "light" });
+            if chrome.page_dark.replace(Some(dark)) != Some(dark) {
+                reload_css();
+                gtk_window.queue_draw();
+            }
+        }
     }
     Ok(None)
 }
@@ -431,6 +573,19 @@ fn window_menu(gtk_window: &gtk::ApplicationWindow, chrome: &Chrome) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tiled_edges_are_gdks_or_all_four_when_it_names_none() {
+        use gdk::WindowState as W;
+        // KWin's right half: its top, right and bottom touch an edge.
+        let right_half = W::TILED | W::TOP_TILED | W::RIGHT_TILED | W::BOTTOM_TILED;
+        assert_eq!(tiled_edges(right_half), [true, true, true, false]);
+        // A quarter at the bottom right.
+        let quarter = W::TILED | W::RIGHT_TILED | W::BOTTOM_TILED;
+        assert_eq!(tiled_edges(quarter), [false, true, true, false]);
+        assert_eq!(tiled_edges(W::TILED), [true; 4]);
+        assert_eq!(tiled_edges(W::MAXIMIZED | W::FOCUSED), [false; 4]);
+    }
 
     #[test]
     fn the_rules_are_scoped_to_the_window_and_drop_the_frame_when_maximized() {
@@ -563,6 +718,49 @@ mod tests {
         }
     }
 
+    /// The outline and the shadow are on every edge but maximized and
+    /// fullscreen, focused or not; tiled they stay. A maximized window can
+    /// carry GTK's tiled classes as well.
+    #[test]
+    fn the_outline_and_shadow_go_maximized_and_fullscreen_and_stay_tiled() {
+        for dark in [true, false] {
+            let css = css(17.5, dark);
+            let [active, backdrop] = shadows(dark);
+            for classes in [
+                &[][..],
+                &["tiled", "tiled-top", "tiled-left"][..],
+                &["tiled", "tiled-top", "tiled-right", "tiled-bottom"][..],
+                &["tiled"][..],
+            ] {
+                assert_eq!(decoration(&css, classes, false).1, active, "{classes:?}");
+                assert_eq!(decoration(&css, classes, true).1, backdrop, "{classes:?}");
+            }
+            for classes in [
+                &["maximized"][..],
+                &["fullscreen"][..],
+                &[
+                    "maximized",
+                    "tiled",
+                    "tiled-top",
+                    "tiled-right",
+                    "tiled-bottom",
+                    "tiled-left",
+                ][..],
+            ] {
+                for backdrop in [false, true] {
+                    assert_eq!(decoration(&css, classes, backdrop).1, "none", "{classes:?}");
+                }
+            }
+            // The line is the last layer, the one GTK paints on top, and
+            // the same layer focused and unfocused.
+            for list in [active, backdrop] {
+                let last = list.rsplit(", ").next().unwrap_or_default();
+                assert!(last.starts_with("0 0 0 1px rgb("), "{list}");
+            }
+            assert_eq!(layers(active).len(), layers(backdrop).len(), "dark {dark}");
+        }
+    }
+
     /// A shadow list's layers as `[x, y, blur, spread]`.
     fn layers(list: &str) -> Vec<[f64; 4]> {
         let mut parts = vec![String::new()];
@@ -622,10 +820,10 @@ mod tests {
     #[test]
     fn a_focus_change_keeps_the_shadow_extents_and_so_the_window_size() {
         for dark in [true, false] {
-            let (active, backdrop, _) = shadows(dark);
+            let [active, backdrop, ..] = shadows(dark);
             let (active, backdrop) = (layers(active), layers(backdrop));
             let want = extents(&active);
-            // The mockup's shadow at its 125 %: 85 px at the sides, less
+            // The design's shadow at its 125 %: 85 px at the sides, less
             // above and more below for the 18 px drop.
             assert_eq!(want, [67.0, 85.0, 103.0, 85.0], "dark {dark}");
             for step in 0..=20 {

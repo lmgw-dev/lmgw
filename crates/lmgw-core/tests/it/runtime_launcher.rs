@@ -17,8 +17,8 @@ use lmgw_core::erased::Erased;
 use lmgw_core::runtime::argv::{LlamaArgs, RenderSpec};
 use lmgw_core::runtime::descriptor::ModelRuntime;
 use lmgw_core::runtime::launcher::{
-    Exited, Found, Launch, LaunchFailure, Launched, Launcher, Listed, Listing, Prepare, Prepared,
-    Presence,
+    Ended, Exited, Found, Launch, LaunchFailure, Launched, Launcher, Listed, Listing, Prepare,
+    Prepared, Presence,
 };
 use lmgw_core::runtime::registry::{
     AcquireSpec, CmdOutput, CommandRunner, Registry, RuntimeError, RuntimeState,
@@ -26,6 +26,9 @@ use lmgw_core::runtime::registry::{
 use lmgw_core::runtime::{container_name, Class, Placement};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod change_hooks;
+mod exit_watch;
 
 /// A runner that fails the test if anything shells podman: a model's
 /// process is the launcher's business.
@@ -70,6 +73,28 @@ struct Fake {
     found: Mutex<Option<Found>>,
     /// Whether `same_start` agrees.
     same: Mutex<bool>,
+    /// The process each name runs now, one per launch (or per instance it
+    /// was asked to wait on without launching it: an adopted one): true
+    /// once it has ended (a stop or a removal ends it, [`Fake::end`] does by
+    /// itself). A relaunch replaces it; a wait already waiting keeps the one
+    /// it waits on.
+    lives: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<bool>>>>,
+    /// Set by [`Fake::hold_waits`]: every `wait_ended` from then on waits
+    /// for the test to [`Fake::release`] it, by its index, instead of for
+    /// its process, so that a wait can return late (after its container
+    /// was replaced) or early (while its container still runs).
+    held: Mutex<Option<Vec<Arc<tokio::sync::watch::Sender<bool>>>>>,
+    /// How `wait_ended` says a process ended; `None` says the default.
+    ending: Mutex<Option<Ended>>,
+    /// The `wait_ended` calls still waiting.
+    waiting: std::sync::atomic::AtomicUsize,
+    /// What `logs_tail` answers instead of its default; `Err` refuses.
+    log: Mutex<Option<Result<String, String>>>,
+    /// Whether `exists` says `Present` (else `Absent`).
+    present: Mutex<bool>,
+    /// What `exists` answers first, one per call, before [`Fake::present`]
+    /// decides: a Podman that cannot be asked for a while.
+    presences: Mutex<VecDeque<Presence>>,
 }
 
 impl Fake {
@@ -87,6 +112,29 @@ impl Fake {
             .iter()
             .map(|(v, _)| v.clone())
             .collect()
+    }
+
+    /// `name`'s process ends, as a stop or a crash ends it.
+    fn end(&self, name: &str) {
+        if let Some(life) = self.lives.lock().unwrap().get(name) {
+            life.send_replace(true);
+        }
+    }
+
+    /// Hand every `wait_ended` from now on to the test ([`Fake::held`]).
+    fn hold_waits(&self) {
+        *self.held.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// How many held waits there have been.
+    fn held(&self) -> usize {
+        self.held.lock().unwrap().as_ref().map_or(0, Vec::len)
+    }
+
+    /// Let held wait `index` (0 = the first) return.
+    fn release(&self, index: usize) {
+        let held = self.held.lock().unwrap();
+        held.as_ref().expect("waits are held")[index].send_replace(true);
     }
 
     fn named(&self, verb: &str) -> Vec<String> {
@@ -117,6 +165,10 @@ impl Launcher for Fake {
     fn launch<'a>(&'a self, launch: Launch<'a>) -> Erased<'a, Result<Launched, LaunchFailure>> {
         Box::pin(async move {
             self.record("launch", &launch.render.container_name);
+            self.lives.lock().unwrap().insert(
+                launch.render.container_name.clone(),
+                Arc::new(tokio::sync::watch::channel(false).0),
+            );
             self.launches.lock().unwrap().push(Started {
                 name: launch.render.container_name.clone(),
                 port: launch.render.host_port,
@@ -139,9 +191,44 @@ impl Launcher for Fake {
         })
     }
 
+    fn wait_ended<'a>(&'a self, name: &'a str) -> Erased<'a, Option<Ended>> {
+        Box::pin(async move {
+            self.record("wait_ended", name);
+            let held = self.held.lock().unwrap().as_mut().map(|held| {
+                let wait = Arc::new(tokio::sync::watch::channel(false).0);
+                held.push(wait.clone());
+                wait
+            });
+            let life = match held {
+                Some(wait) => wait,
+                None => self
+                    .lives
+                    .lock()
+                    .unwrap()
+                    .entry(name.to_string())
+                    .or_insert_with(|| Arc::new(tokio::sync::watch::channel(false).0))
+                    .clone(),
+            };
+            let mut ended = life.subscribe();
+            self.waiting
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = ended.wait_for(|e| *e).await;
+            self.waiting
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Some(
+                self.ending
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| Ended::plain("the engine exited with code 1")),
+            )
+        })
+    }
+
     fn stop<'a>(&'a self, name: &'a str, _unload_timeout: Duration) -> Erased<'a, Option<String>> {
         Box::pin(async move {
             self.record("stop", name);
+            self.end(name);
             None
         })
     }
@@ -153,6 +240,7 @@ impl Launcher for Fake {
     fn remove<'a>(&'a self, name: &'a str) -> Erased<'a, Result<(), String>> {
         Box::pin(async move {
             self.record("remove", name);
+            self.end(name);
             Ok(())
         })
     }
@@ -160,7 +248,10 @@ impl Launcher for Fake {
     fn logs_tail<'a>(&'a self, name: &'a str, lines: usize) -> Erased<'a, Result<String, String>> {
         Box::pin(async move {
             self.record("logs_tail", name);
-            Ok(format!("{lines} lines of {name}\n"))
+            match self.log.lock().unwrap().clone() {
+                Some(log) => log,
+                None => Ok(format!("{lines} lines of {name}\n")),
+            }
         })
     }
 
@@ -174,7 +265,13 @@ impl Launcher for Fake {
     fn exists<'a>(&'a self, name: &'a str) -> Erased<'a, Presence> {
         Box::pin(async move {
             self.record("exists", name);
-            Presence::Absent
+            if let Some(said) = self.presences.lock().unwrap().pop_front() {
+                return said;
+            }
+            match *self.present.lock().unwrap() {
+                true => Presence::Present,
+                false => Presence::Absent,
+            }
         })
     }
 

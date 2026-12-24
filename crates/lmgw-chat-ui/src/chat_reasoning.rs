@@ -162,21 +162,24 @@ pub(super) fn ReasoningFields(
             .map(|b| format!("Default · {b}"))
             .unwrap_or_else(|| "Default".to_string())
     };
+    let effort_id = StoredValue::new(lmgw_ui_kit::widgets::field_ctx::unique_id("reason-effort"));
+    let budget_id = lmgw_ui_kit::widgets::field_ctx::unique_id("reason-budget");
     view! {
         <div class="field">
             <label>"Reasoning"</label>
             <div class="field-grid" style="--field-min:90px">
                 <div class="field">
                     <label title="x-lmgw-reasoning">"Thinking"</label>
-                    <Select value=think options=think_opts/>
+                    <Select value=think options=think_opts label="Thinking"/>
                 </div>
                 <div class="field">
-                    <label title="x-lmgw-reasoning-effort">"Effort"</label>
+                    <label title="x-lmgw-reasoning-effort" for=effort_id.get_value()>"Effort"</label>
                     {move || {
                         if levels.with(Vec::is_empty) {
                             view! {
                                 <input
                                     class="input mono"
+                                    id=effort_id.get_value()
                                     placeholder="Default"
                                     prop:value=move || effort.get()
                                     on:input=move |ev| effort.set(event_target_value(&ev))
@@ -184,14 +187,15 @@ pub(super) fn ReasoningFields(
                             }
                                 .into_any()
                         } else {
-                            view! { <Select value=effort options=effort_opts/> }.into_any()
+                            view! { <Select value=effort options=effort_opts label="Effort"/> }.into_any()
                         }
                     }}
                 </div>
                 <div class="field">
-                    <label title="x-lmgw-reasoning-budget">"Budget"</label>
+                    <label title="x-lmgw-reasoning-budget" for=budget_id.clone()>"Budget"</label>
                     <input
                         class="input mono"
+                        id=budget_id
                         inputmode="numeric"
                         placeholder=budget_ph
                         prop:value=move || budget.get()

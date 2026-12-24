@@ -11,6 +11,11 @@ use super::logic::{
 };
 use crate::widgets::{use_dirty_guard, use_slash_focus, DirtyGuard};
 
+mod delete;
+pub use delete::Deleting;
+/// A list whose rows are links.
+mod links;
+
 /// What identifies a row: a path, an id, a page's own selection type.
 pub trait RowId: Clone + PartialEq + Send + Sync + 'static {}
 impl<T: Clone + PartialEq + Send + Sync + 'static> RowId for T {}
@@ -138,7 +143,9 @@ impl<K: RowId> ListNav<K> {
                 if nav.cursor.with_untracked(|c| c.as_ref() != Some(s)) {
                     nav.cursor.set(Some(s.clone()));
                 }
-                if reveal_now(prev.as_ref(), &now) {
+                // A Back or a sidebar return that puts the list's position
+                // back keeps it (crate::scroll_keep).
+                if reveal_now(prev.as_ref(), &now) && !crate::scroll_keep::list_held() {
                     nav.reveal(s);
                 }
             }
@@ -192,6 +199,49 @@ impl<K: RowId> ListNav<K> {
         }
     }
 
+    /// The highlighted row, as [`ListNav::lit`] has it. Tracked.
+    fn active(self) -> Option<K> {
+        if self.narrow.get() {
+            self.cursor.get()
+        } else {
+            self.wide.get()
+        }
+    }
+
+    /// Keep the list's `aria-activedescendant` on the highlighted row,
+    /// giving the row an `id` if it has none; none while no row is
+    /// highlighted or the row is not drawn.
+    pub(super) fn track_active(self) {
+        static NEXT_ROW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Effect::new(move |_| {
+            let active = self.active();
+            // The rows are drawn after the order changes: look again then.
+            self.order.track();
+            let Some(list) = self.list.get() else {
+                return;
+            };
+            let key = active.map(|k| (self.key_of)(&k));
+            request_animation_frame(move || {
+                let row = key.and_then(|key| {
+                    let sel = format!("[data-key=\"{}\"]", key.replace('"', "\\\""));
+                    list.query_selector(&sel).ok().flatten()
+                });
+                match row {
+                    Some(row) => {
+                        if row.id().is_empty() {
+                            let n = NEXT_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            row.set_id(&format!("mlist-row-{n}"));
+                        }
+                        let _ = list.set_attribute("aria-activedescendant", &row.id());
+                    }
+                    None => {
+                        let _ = list.remove_attribute("aria-activedescendant");
+                    }
+                }
+            });
+        });
+    }
+
     /// A click on a row.
     pub fn click(self, id: K) {
         self.cursor.set(Some(id.clone()));
@@ -230,6 +280,9 @@ impl<K: RowId> ListNav<K> {
                 ev.prevent_default();
                 self.step(s);
             }
+            // Enter on a control inside the list (a fold's heading, "Load
+            // older") is that control's press, not the open row's.
+            Some(ListKey::Open) if on_inner_control(&ev) => {}
             Some(ListKey::Open) => {
                 if let Some(c) = self.cursor.get_untracked() {
                     ev.prevent_default();
@@ -379,4 +432,28 @@ impl Default for Nav {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Is the key's target a control of its own inside the list (a button, a
+/// field, a link that is not a row's own), rather than the list or a row?
+fn on_inner_control(ev: &web_sys::KeyboardEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    let Some(t) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return false;
+    };
+    let is_list = ev
+        .current_target()
+        .and_then(|c| c.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|c| c.is_same_node(Some(t.as_ref())));
+    !is_list
+        && matches!(
+            t.closest(
+                "button, input, select, textarea, [contenteditable], [role=button], \
+                 a[href]:not(.lrow-link)"
+            ),
+            Ok(Some(_))
+        )
 }

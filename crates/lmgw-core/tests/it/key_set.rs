@@ -328,7 +328,7 @@ async fn a_value_lmgw_cannot_read_later_is_refused_now() {
     )
     .await
     .unwrap_err();
-    assert!(e.contains("day|month|total"), "{e}");
+    assert!(e.contains("day, month or total"), "{e}");
 
     let e = ops::key_set(
         &st,
@@ -340,7 +340,7 @@ async fn a_value_lmgw_cannot_read_later_is_refused_now() {
     )
     .await
     .unwrap_err();
-    assert!(e.contains("no key with id 9999"), "{e}");
+    assert!(e.contains("No key with id 9999"), "{e}");
 }
 
 #[tokio::test]
@@ -514,10 +514,7 @@ async fn key_create_takes_scope_fields_and_normalises_them() {
     )
     .await;
     assert_eq!(status, 400, "{v}");
-    assert!(
-        v["message"].as_str().unwrap().contains("tool_scope_mode"),
-        "{v}"
-    );
+    assert!(v["field"] == "tool_scope_mode", "{v}");
     assert!(!st.snapshot().api_keys.iter().any(|k| k.name == "broken"));
 
     // No scope fields: the row is the default, as before.

@@ -106,8 +106,8 @@ impl Podman {
         let state = rows.into_iter().next()?.state?;
         match state.status.as_str() {
             "exited" | "stopped" | "dead" if !state.running => Some(format!(
-                "the container exited with code {} ({}) while the model was loading",
-                state.exit_code, state.status
+                "the container exited with code {} while the model was loading",
+                state.exit_code
             )),
             _ => None,
         }

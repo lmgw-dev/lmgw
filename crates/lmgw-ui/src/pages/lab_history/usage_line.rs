@@ -69,25 +69,49 @@ pub(in crate::pages) fn kept_title(u: Option<&LabUsage>) -> String {
     out
 }
 
-/// What Clear asks before it deletes a lab's history: the runs, the set
-/// runs and the files it takes with them (the question sets stay).
-pub(in crate::pages) fn clear_confirm(u: Option<&LabUsage>, groups: usize) -> String {
+/// What Clear's dialog says goes with a lab's history: the results the list
+/// counts (`results`), then the runs, the set runs and the files that go
+/// with them (the question sets stay).
+pub(in crate::pages) fn clear_consequence(u: Option<&LabUsage>, results: usize) -> String {
+    let n = results as u64;
+    let lead = format!(
+        "Its {} {} deleted on the server",
+        plural(n, "result", "results"),
+        if n == 1 { "is" } else { "are" }
+    );
     let Some(u) = u else {
-        return format!("Delete all {}?", plural(groups as u64, "group", "groups"));
+        return format!("{lead}.");
     };
-    let mut parts = vec![plural(u.runs, "run", "runs")];
+    let mut parts = Vec::new();
+    if u.runs > 0 {
+        parts.push(plural(u.runs, "run", "runs"));
+    }
     if u.batches > 0 {
         parts.push(plural(u.batches, "set run", "set runs"));
     }
     if u.artifact_files > 0 {
         parts.push(plural(u.artifact_files, "file", "files"));
     }
-    let last = parts.pop().unwrap_or_default();
-    if parts.is_empty() {
-        format!("Delete all {last}?")
+    let Some(last) = parts.pop() else {
+        return format!("{lead}.");
+    };
+    let all = if parts.is_empty() {
+        last
     } else {
-        format!("Delete all {} and {last}?", parts.join(", "))
+        format!("{} and {last}", parts.join(", "))
+    };
+    if n == 0 {
+        // Only set runs are kept: they are what goes.
+        let one = u.batches == 0 && u.artifact_files == 0 && u.runs == 1;
+        return format!(
+            "{all} {} deleted on the server.",
+            if one { "is" } else { "are" }
+        );
     }
+    format!(
+        "{lead}, with {} {all}.",
+        if n == 1 { "its" } else { "their" }
+    )
 }
 
 #[cfg(test)]
@@ -150,23 +174,37 @@ mod tests {
     }
 
     #[test]
-    fn clear_names_the_runs_and_the_files() {
+    fn clear_names_the_results_then_what_goes_with_them() {
         assert_eq!(
-            clear_confirm(Some(&usage(48, 2)), 9),
-            "Delete all 48 runs and 2 files?"
+            clear_consequence(Some(&usage(48, 2)), 9),
+            "Its 9 results are deleted on the server, with their 48 runs and 2 files."
         );
-        assert_eq!(clear_confirm(Some(&usage(1, 0)), 1), "Delete all 1 run?");
-        assert_eq!(clear_confirm(None, 2), "Delete all 2 groups?");
+        assert_eq!(
+            clear_consequence(Some(&usage(1, 1)), 25),
+            "Its 25 results are deleted on the server, with their 1 run and 1 file."
+        );
+        assert_eq!(
+            clear_consequence(Some(&usage(1, 0)), 1),
+            "Its 1 result is deleted on the server, with its 1 run."
+        );
+        assert_eq!(
+            clear_consequence(Some(&usage(0, 0)), 2),
+            "Its 2 results are deleted on the server."
+        );
+        assert_eq!(
+            clear_consequence(None, 1),
+            "Its 1 result is deleted on the server."
+        );
         let mut u = usage(48, 2);
         u.batches = 1;
         assert_eq!(
-            clear_confirm(Some(&u), 9),
-            "Delete all 48 runs, 1 set run and 2 files?"
+            clear_consequence(Some(&u), 9),
+            "Its 9 results are deleted on the server, with their 48 runs, 1 set run and 2 files."
         );
         u.artifact_files = 0;
         assert_eq!(
-            clear_confirm(Some(&u), 9),
-            "Delete all 48 runs and 1 set run?"
+            clear_consequence(Some(&u), 0),
+            "48 runs and 1 set run are deleted on the server."
         );
     }
 }

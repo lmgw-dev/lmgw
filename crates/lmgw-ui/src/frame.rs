@@ -1,14 +1,15 @@
 //! The window's own frame, the page's side (src-tauri/src/window_chrome.rs
-//! has the contract): with `LMGW_WINDOW=csd` the shell draws no title bar,
-//! and the dashboard's header bars hold the window buttons and move the
-//! window.
+//! has the contract): on Linux the shell draws no title bar by default
+//! (`LMGW_WINDOW=kwin` gives KWin's back), and the dashboard's header bars
+//! hold the window buttons and move the window.
 //!
 //! The shell's script (window_chrome/page.js) puts the window's state on
 //! `<html>` (`csd`, `maximized`, `fullscreen`, `tiled`, `inactive`, which
 //! app.css answers) and in `lmgwWindow.state`, and dispatches each change as
 //! the `lmgw-window` event. This module keeps the part the page draws by:
-//! whether there is a frame of ours at all and where the desktop puts the
-//! buttons (`gtk-decoration-layout`). Every header bar is marked
+//! whether there is a frame of ours at all, where the desktop puts the
+//! buttons (`gtk-decoration-layout`) and whether the window is maximized
+//! (its maximize button is Restore then). Every header bar is marked
 //! `data-window-header`; the buttons are `data-window-button`, which the
 //! script wires. A plain browser and a window in KWin's frame have no state
 //! and draw no buttons.
@@ -34,6 +35,8 @@ pub struct Frame {
     pub start: Vec<String>,
     /// The buttons at the end of the rightmost header.
     pub end: Vec<String>,
+    /// The window is maximized: its maximize button restores.
+    pub maximized: bool,
 }
 
 /// Which end of the header bars.
@@ -63,6 +66,7 @@ fn read(state: &JsValue) -> Option<(Frame, f64, f64)> {
         csd: get(state, "csd").as_bool().unwrap_or(false),
         start: names(&get(&layout, "start")),
         end: names(&get(&layout, "end")),
+        maximized: get(state, "maximized").as_bool().unwrap_or(false),
     };
     let radius = get(state, "radius").as_f64().unwrap_or(0.0);
     let zoom = get(state, "zoom")
@@ -138,10 +142,14 @@ pub fn WindowButtons(end: End) -> impl IntoView {
             }
         })
     });
+    // Maximized, the maximize button is Restore, as Breeze's is. Only its
+    // title and glyph follow: the button itself stays, so a press on it
+    // keeps its click.
+    let maximized = Memo::new(move |_| frame.with(|f| f.maximized));
     move || {
         let names = names.get();
         let buttons: Vec<_> = names
-            .iter()
+            .into_iter()
             .filter_map(|n| {
                 let (title, ico) = match n.as_str() {
                     "minimize" => ("Minimize", Ico::WinMin),
@@ -149,9 +157,24 @@ pub fn WindowButtons(end: End) -> impl IntoView {
                     "close" => ("Close", Ico::Close),
                     _ => return None,
                 };
+                let is_max = n == "maximize";
+                let restores = move || is_max && maximized.get();
+                let title = move || if restores() { "Restore" } else { title };
+                let glyph = move || {
+                    let ico = if restores() { Ico::WinRestore } else { ico };
+                    view! { <Icon ico=ico/> }
+                };
+                // Out of the tab order, as KWin's title-bar buttons are; the
+                // shell's script keeps a press from focusing them.
                 Some(view! {
-                    <button type="button" class="wbtn" title=title data-window-button=n.clone()>
-                        <Icon ico=ico/>
+                    <button
+                        type="button"
+                        class="wbtn"
+                        tabindex="-1"
+                        title=title
+                        data-window-button=n
+                    >
+                        {glyph}
                     </button>
                 })
             })

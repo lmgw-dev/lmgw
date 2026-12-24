@@ -51,14 +51,14 @@ pub(crate) fn new_chat_goes(
 /// <folder>".
 pub(crate) fn new_chat_label(goes: NewChatIn, folders: &[FolderInfo]) -> String {
     let id = match goes {
-        NewChatIn::Unfiled => return "New chat".to_string(),
+        NewChatIn::Unfiled => return "New conversation".to_string(),
         NewChatIn::Folder(id) | NewChatIn::Ongoing(id) => id,
     };
     folders
         .iter()
         .find(|f| f.id == id)
-        .map(|f| format!("New chat in {}", f.name))
-        .unwrap_or_else(|| "New chat".to_string())
+        .map(|f| format!("New conversation in {}", f.name))
+        .unwrap_or_else(|| "New conversation".to_string())
 }
 
 /// The ongoing conversation the head goes back to.
@@ -163,7 +163,10 @@ mod tests {
             new_chat_goes("chat", Some(&in_work), &f),
             NewChatIn::Folder(1)
         );
-        assert_eq!(new_chat_label(NewChatIn::Folder(1), &f), "New chat in Work");
+        assert_eq!(
+            new_chat_label(NewChatIn::Folder(1), &f),
+            "New conversation in Work"
+        );
     }
 
     #[test]
@@ -174,7 +177,10 @@ mod tests {
             let t = thread(id, Some(2), "");
             assert_eq!(new_chat_goes("chat", Some(&t), &f), NewChatIn::Ongoing(2));
         }
-        assert_eq!(new_chat_label(NewChatIn::Ongoing(2), &f), "New chat in Kai");
+        assert_eq!(
+            new_chat_label(NewChatIn::Ongoing(2), &f),
+            "New conversation in Kai"
+        );
     }
 
     #[test]
@@ -185,7 +191,7 @@ mod tests {
         assert_eq!(new_chat_goes("chat", Some(&loose), &f), NewChatIn::Unfiled);
         let gone = thread(31, Some(99), "");
         assert_eq!(new_chat_goes("chat", Some(&gone), &f), NewChatIn::Unfiled);
-        assert_eq!(new_chat_label(NewChatIn::Unfiled, &f), "New chat");
+        assert_eq!(new_chat_label(NewChatIn::Unfiled, &f), "New conversation");
     }
 
     #[test]

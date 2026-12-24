@@ -180,8 +180,17 @@ pub(super) fn meta_of(r: &Row, bytes: Option<u64>) -> String {
 
 /// A row's state as the list says it: the dot and its word. `rt` is its
 /// container's entry in the runtime frame, `downloading` whether its start
-/// waits for the download for the graphics card.
-pub(super) fn state_of(r: &Row, rt: Option<&RuntimeStatus>, downloading: bool) -> (Dot, String) {
+/// waits for the download for the graphics card, `doing` the container
+/// action pressed for it that the frame does not show yet: what it does is
+/// said from the press. `held`: the GPU hold is on, so a stopped row that
+/// needs the card is "On hold" (a failed start still says it failed).
+pub(super) fn state_of(
+    r: &Row,
+    rt: Option<&RuntimeStatus>,
+    downloading: bool,
+    doing: Option<&str>,
+    held: bool,
+) -> (Dot, String) {
     if !r.enabled {
         return (Dot::Off, "Disabled".into());
     }
@@ -197,13 +206,65 @@ pub(super) fn state_of(r: &Row, rt: Option<&RuntimeStatus>, downloading: bool) -
         Class::Candidate => return (Dot::Remote, "Ready".into()),
         _ => {}
     }
-    match rt.map(|r| r.state.as_str()) {
+    let state = rt.map(|r| r.state.as_str());
+    match doing {
+        Some("failed") => return (Dot::Error, "Failed to start".into()),
+        Some("stop") => return (Dot::Busy, "Stopping".into()),
+        Some("restart" | "apply") => return (Dot::Busy, "Restarting".into()),
+        Some("start") if state != Some("ready") && !downloading => {
+            return (Dot::Busy, "Starting".into())
+        }
+        _ => {}
+    }
+    match state {
         Some("ready") => (Dot::Running, "Running".into()),
         Some("starting") => (Dot::Busy, "Starting".into()),
         Some("stopping") => (Dot::Busy, "Stopping".into()),
         Some(other) => (Dot::Busy, other.to_string()),
         None if downloading => (Dot::Busy, "Downloading".into()),
-        None => (Dot::Stopped, "Stopped".into()),
+        None => match &r.failure {
+            Some(f) if f.start => (Dot::Error, "Failed to start".into()),
+            _ if held && !r.on_cpu => (Dot::Off, "On hold".into()),
+            Some(_) => (Dot::Warn, "Stopped by itself".into()),
+            None => (Dot::Stopped, "Stopped".into()),
+        },
+    }
+}
+
+/// What answers for a row on hold meanwhile: the alias that has its name,
+/// the first hop of its fallback chain that can answer under the hold, or
+/// nobody.
+pub(super) fn held_line(r: &Row) -> String {
+    if let Some(s) = &r.shadow {
+        return s.line();
+    }
+    match &r.held_answer {
+        Some(f) => format!("answers with {f}"),
+        None => "refused while held".to_string(),
+    }
+}
+
+/// The rows a delete of `gone` may hand the selection to: the configured
+/// models of its own group when it has others, else every configured model;
+/// never an upstream catalog's line, which is no model.
+pub(super) fn delete_scope(order: &[Sel], gone: &Sel) -> Vec<Sel> {
+    let rows: Vec<Sel> = order
+        .iter()
+        .filter(|s| matches!(s, Sel::Row(..)))
+        .cloned()
+        .collect();
+    let Sel::Row(class, _) = gone else {
+        return rows;
+    };
+    let same: Vec<Sel> = rows
+        .iter()
+        .filter(|s| matches!(s, Sel::Row(c, _) if c == class))
+        .cloned()
+        .collect();
+    if same.len() > 1 {
+        same
+    } else {
+        rows
     }
 }
 
@@ -270,6 +331,7 @@ pub(super) fn ListPane(
     open_row: Callback<(Sel, bool)>,
 ) -> impl IntoView {
     let live = crate::live::use_live();
+    let ops = crate::ops_state::use_ops();
     let catalog = crate::catalog::use_model_catalog();
     let data = page.data;
     let query = crate::url_state::use_query_signal("q");
@@ -353,14 +415,24 @@ pub(super) fn ListPane(
             .into_iter()
             .find(|(id, _)| *id == f)
             .map_or("All classes", |(_, l)| l);
+        // "—" until the list is read (its own line says it is read, or why
+        // it failed).
         match data.full.with(Option::is_some) {
             true => format!("{label} · {}", shown.with(|(_, n)| *n)),
-            false if data.error.with(Option::is_some) => "not loaded".to_string(),
-            false => "Loading…".to_string(),
+            false => format!("{label} · {}", lmgw_ui_kit::widgets::load_error::DASH),
         }
     };
 
-    let nav = ListNav::new(refs, order, sel, narrow, open_row, |s: &Sel| s.path());
+    // While a delete is planned, the rows it may hand the selection to.
+    let scoped = Signal::derive(move || match page.delete_scope.get() {
+        Some(gone) => order.with(|o| delete_scope(o, &gone)),
+        None => order.get(),
+    });
+    let nav = ListNav::new(refs, scoped, sel, narrow, open_row, |s: &Sel| s.path());
+    page.list_nav.set(Some(nav));
+    on_cleanup(move || {
+        page.list_nav.try_set(None);
+    });
 
     let fopen = RwSignal::new(false);
     let fbtn: NodeRef<html::Button> = NodeRef::new();
@@ -382,12 +454,16 @@ pub(super) fn ListPane(
                 );
                 let st = Memo::new(move |_| {
                     let downloading = dl.with(Option::is_some);
+                    let held = super::detail::held_now(live);
                     r.with_value(|row| {
+                        let doing = row.class.runtime().and_then(|c| {
+                            ops.doing(&crate::ops_state::model_key(c, &row.model_id))
+                        });
                         live.runtime.with(|rt| {
                             let me = rt
                                 .as_deref()
                                 .and_then(|rt| runtime_of(rt, row.class, &row.model_id));
-                            state_of(row, me, downloading)
+                            state_of(row, me, downloading, doing, held)
                         })
                     })
                 });
@@ -396,11 +472,17 @@ pub(super) fn ListPane(
                         key=s.path()
                         name=r.with_value(|r| r.name.clone())
                         meta=move || {
+                            let on_hold = st.with(|(_, w)| w == "On hold");
                             r.with_value(|r| {
                                 let bytes = (r.class == Class::Chat)
                                     .then(|| sizes.with(|m| m.get(&r.copy).copied()))
                                     .flatten();
-                                meta_of(r, bytes)
+                                let meta = meta_of(r, bytes);
+                                match &r.shadow {
+                                    _ if on_hold => format!("{} · {meta}", held_line(r)),
+                                    Some(s) => format!("{} · {meta}", s.line()),
+                                    None => meta,
+                                }
                             })
                         }
                         dot=Signal::derive(move || st.get().0)
@@ -428,7 +510,7 @@ pub(super) fn ListPane(
                         name=l.name.clone()
                         meta=format!("requests as {prefix}/<id>")
                         dot=Signal::stored(Dot::Remote)
-                        state=move || format!("{} models", grouped(total.get() as u64))
+                        state=move || crate::fmt::count_of(total.get(), "models")
                         selected=Signal::derive(move || nav.lit(&s))
                         on_click=Callback::new(move |()| nav.click(s))
                     />
@@ -450,7 +532,7 @@ pub(super) fn ListPane(
                 on:click=move |_| fopen.update(|o| *o = !*o)
             >
                 <span>{filter_label}</span>
-                <Icon ico=Ico::Down/>
+                <Icon ico=Ico::Down class="sm"/>
             </button>
         }
     });
@@ -498,8 +580,7 @@ pub(super) fn ListPane(
         <ListSearch nav=nav query=query placeholder="Search models"/>
         <ListNotice
             error=data.error
-            stale=Signal::derive(move || data.full.with(Option::is_some))
-            failed="Loading models failed: "
+            what="the model list"
             retry=Callback::new(move |()| data.load())
         />
         <ListBox nav=nav label="Models">
@@ -508,8 +589,14 @@ pub(super) fn ListPane(
                 error=data.error
                 empty=Signal::derive(move || shown.with(|(es, _)| es.is_empty()))
                 query=query
-                none="Nothing here yet: add a model with +"
-                no_match="No models match"
+                things="models"
+                action="add one with +"
+                what="the model list"
+                retry=Callback::new(move |()| data.load())
+                filtered=Signal::derive(move || {
+                    !facet.with(String::is_empty) && rows.with(|r| !r.is_empty())
+                })
+                clear_filter=Callback::new(move |()| facet.set(String::new()))
             />
             <For each=move || shown.with(|(es, _)| es.clone()) key=|e| e.clone() let:e>
                 {render(e)}
@@ -532,17 +619,17 @@ fn add_menu(page: PageCtx) -> Signal<Vec<MenuItem>> {
                 "Find a model by the name someone told you: lmgw picks the file that fits your graphics card",
             ),
             MenuItem::new("Add from Hugging Face…", move || page.wizard_open.set(true))
-                .title("Search a repository, pick a file, download it; the row is made when it lands"),
+                .title("Search a repository, pick a file, download it; the model is added when the download finishes"),
             MenuItem::new("Local chat model from a file…", move || {
                 page.go(&Sel::NewChat.path(), false);
             })
             .separated()
-            .title("Wire up a GGUF that is already in the models dir"),
-            MenuItem::new("Aux model from a file…", move || {
+            .title("Use a GGUF that is already in the models directory"),
+            MenuItem::new("Embedding, rerank or decision model from a file…", move || {
                 editors.aux.set(Some(blank_aux_model()))
             })
             .title(
-                "Wire up an embedding, rerank or decision GGUF that is already in the aux models dir; Fill from plan reads its header",
+                "Use an embedding, rerank or decision GGUF that is already in the embeddings models directory; Fill from plan reads its header",
             ),
             MenuItem::new("Audio model…", move || {
                 editors.audio.set(Some(blank_audio_model()))
@@ -568,13 +655,13 @@ fn add_menu(page: PageCtx) -> Signal<Vec<MenuItem>> {
                     .set(Some(crate::pages::candidate_alias_editor::blank_candidate_alias()))
             })
             .title(
-                "A client-facing name backed by a primary local model plus alternates, used only when already loaded",
+                "A name clients request, backed by local models in order: the primary first, then the other candidates that are already loaded",
             ),
             MenuItem::new("Upstream catalogs", move || {
                 page.go("/models/catalog", false);
             })
                 .separated()
-                .title("Every model of an expose-all upstream, resolved live"),
+                .title("Every model of an upstream that offers its whole catalog"),
         ]
     })
 }
@@ -582,6 +669,26 @@ fn add_menu(page: PageCtx) -> Signal<Vec<MenuItem>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delete_hands_over_inside_the_configured_models() {
+        let (a1, a2, b1) = (
+            Sel::Row(Class::Chat, 1),
+            Sel::Row(Class::Chat, 2),
+            Sel::Row(Class::Aux, 1),
+        );
+        let (c1, cat) = (Sel::Row(Class::Candidate, 1), Sel::Catalog(4));
+        let order = vec![a1, a2, b1, c1, cat];
+        // Its group has another row: only the group.
+        assert_eq!(delete_scope(&order, &a2), vec![a1, a2]);
+        // The only row of its group: every configured model, no catalog.
+        assert_eq!(delete_scope(&order, &c1), vec![a1, a2, b1, c1]);
+        use crate::widgets::nav_split::{after_delete, AfterDelete};
+        let next = |gone: &Sel| after_delete(&delete_scope(&order, gone), gone, Some(gone));
+        assert_eq!(next(&c1), AfterDelete::Select(Some(b1)));
+        assert_eq!(next(&a2), AfterDelete::Select(Some(a1)));
+        assert_eq!(next(&b1), AfterDelete::Select(Some(c1)));
+    }
 
     #[test]
     fn a_split_model_counts_every_shard() {

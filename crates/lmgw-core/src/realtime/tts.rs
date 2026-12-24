@@ -52,11 +52,13 @@ impl TtsResolution {
 }
 
 /// Resolve `requested`, the session's `lmgw.tts_model` (`None` when it names
-/// none). An `Err` is a name the client sent that is not a TTS alias; a
-/// missing setting is not an error (module doc).
+/// none), for the key named `key`: a broken setting is reported without the
+/// name of a model outside its scope. An `Err` is a name the client sent
+/// that is not a TTS alias; a missing setting is not an error (module doc).
 pub async fn resolve_tts(
     state: &SharedState,
     requested: Option<&str>,
+    key: Option<&str>,
 ) -> Result<TtsResolution, GatewayError> {
     if let Some(name) = requested.map(str::trim).filter(|n| !n.is_empty()) {
         match alias_task(state, name).await {
@@ -99,8 +101,13 @@ pub async fn resolve_tts(
         ));
     }
     if !is_tts_alias(state, &setting).await {
+        let named = if crate::policy::in_scope(&state.snapshot(), key, &setting) {
+            format!("'{setting}'")
+        } else {
+            super::policy::OUTSIDE_SCOPE.to_string()
+        };
         return Ok(TtsResolution::missing(format!(
-            "the setting realtime.tts_alias names '{setting}', which is not a text-to-speech \
+            "the setting realtime.tts_alias names {named}, which is not a text-to-speech \
              alias this gateway serves (task tts, or vdes for a designed voice)"
         )));
     }

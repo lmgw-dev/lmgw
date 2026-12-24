@@ -32,6 +32,7 @@ pub(super) fn StateCard(lab: Lab) -> impl IntoView {
                 type="button"
                 class="seg-btn"
                 class:active=move || f.mode.get() == mode
+                aria-pressed=move || (f.mode.get() == mode).to_string()
                 title=title
                 on:click=move |_| f.mode.set(mode)
             >
@@ -42,8 +43,8 @@ pub(super) fn StateCard(lab: Lab) -> impl IntoView {
     view! {
         <section class="pref-group lab-card dl-state">
             <div class="dl-card-head">
-                <h3 class="lab-h3">"State"</h3>
-                <div class="seg">
+                <h2 class="lab-h3" id="dl-state-title">"State"</h2>
+                <div class="seg" role="group" aria-label="State as">
                     {seg(StateMode::Text, "Text", "Plain text, sent as a JSON string")}
                     {seg(
                         StateMode::Json,
@@ -55,6 +56,7 @@ pub(super) fn StateCard(lab: Lab) -> impl IntoView {
             <div class="boxed lab-box">
                 <textarea
                     class="input ta mono lab-prompt-field dl-state-ta"
+                    aria-labelledby="dl-state-title"
                     spellcheck="false"
                     placeholder=move || match f.mode.get() {
                         StateMode::Text => "What the questions are about: a message, a ticket, a transcript…",

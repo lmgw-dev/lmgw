@@ -6,6 +6,16 @@
 //! reports nothing, and a preview is passed on only when its `(pass, step)`
 //! changed since the last one — the image server keeps the latest frame
 //! only, so a poll between two steps reads the same one again.
+//!
+//! **Steps and stage** ([`steps_of`], [`stage_of`]): a job's steps are its
+//! preview's `(pass, step, total_steps)` where it has one, which is all
+//! `0518b34` reports; a newer build also publishes a `progress` object on
+//! every poll, with or without a preview (`stage`, `pass`, `completed`,
+//! `total`, `unit`; api.md "Job Model", read at `a3c49b1` and `9e2415c`),
+//! whose steps stand in where the preview has none and whose stage
+//! (`conditioning`, `sampling`, `vae_decode`, `encoding`, …) is passed on
+//! as the image server's own word. A video job spends minutes outside its
+//! steps, decoding and encoding the clip, and the stage is what says so.
 
 use lmgw_api_types::chat_media::{CancelKind, MediaPhase};
 use serde_json::Value;
@@ -72,6 +82,9 @@ pub(crate) enum MediaProgress {
     Generating {
         model: String,
         steps: Option<Steps>,
+        /// What the job is doing, in the image server's own word, where its
+        /// build reports one (module doc).
+        stage: Option<String>,
         preview: Option<String>,
         cancel: CancelKind,
     },
@@ -89,16 +102,18 @@ impl MediaProgress {
                 Self::Generating {
                     model,
                     steps,
+                    stage,
                     cancel,
                     ..
                 },
                 Self::Generating {
                     model: m,
                     steps: s,
+                    stage: g,
                     cancel: c,
                     ..
                 },
-            ) => (model, steps, cancel) != (m, s, c),
+            ) => (model, steps, stage, cancel) != (m, s, g, c),
             _ => self != last,
         }
     }
@@ -219,28 +234,71 @@ pub(crate) fn of_job(
             cancel,
         }),
         "generating" => {
-            let p = job.get("preview").filter(|p| p.is_object());
-            let steps = p.and_then(|p| {
-                Some(Steps {
-                    pass: n(p.get("pass"))?,
-                    step: n(p.get("step"))?,
-                    total: n(p.get("total_steps"))?,
-                })
-            });
-            let preview = p
+            let preview = job
+                .get("preview")
+                .filter(|p| p.is_object())
                 .and_then(|p| p.get("b64_json"))
                 .and_then(Value::as_str)
                 .filter(|b| !b.is_empty())
                 .map(str::to_string);
             Some(MediaProgress::Generating {
                 model: model.to_string(),
-                steps,
+                steps: steps_of(job),
+                stage: stage_of(job),
                 preview,
                 cancel,
             })
         }
         _ => None,
     }
+}
+
+/// Where a generating job's steps stand (module doc): its preview's, else
+/// its `progress` object's while that counts steps of a pass.
+pub(super) fn steps_of(job: &Value) -> Option<Steps> {
+    let n = |v: Option<&Value>| v.and_then(Value::as_u64).map(|n| n as u32);
+    let of_preview = job.get("preview").filter(|p| p.is_object()).and_then(|p| {
+        Some(Steps {
+            pass: n(p.get("pass"))?,
+            step: n(p.get("step"))?,
+            total: n(p.get("total_steps"))?,
+        })
+    });
+    of_preview.or_else(|| {
+        let p = job.get("progress").filter(|p| p.is_object())?;
+        if p.get("unit").and_then(Value::as_str) != Some("steps") {
+            return None;
+        }
+        let steps = Steps {
+            pass: n(p.get("pass"))?,
+            step: n(p.get("completed"))?,
+            total: n(p.get("total"))?,
+        };
+        // Pass 0 is before sampling, and a total of 0 counts nothing.
+        (steps.pass > 0 && steps.total > 0).then_some(steps)
+    })
+}
+
+/// What a generating job is doing, in its image server's own word (module
+/// doc): `progress.stage`, with its `detail` where it has one
+/// (`sampling · high_noise`, `encoding · video`). `None` on a build that
+/// publishes no `progress`.
+pub(super) fn stage_of(job: &Value) -> Option<String> {
+    let p = job.get("progress").filter(|p| p.is_object())?;
+    let stage = p
+        .get("stage")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let detail = p
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    Some(match detail {
+        Some(d) => format!("{stage} · {d}"),
+        None => stage.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -282,10 +340,79 @@ mod tests {
             Some(MediaProgress::Generating {
                 model: "image/z".into(),
                 steps: None,
+                stage: None,
                 preview: None,
                 cancel: CancelKind::Native,
             })
         );
+    }
+
+    /// A newer build's `progress` object (api.md "Job Model", `a3c49b1` and
+    /// later): its steps stand in where the job has no preview, its stage is
+    /// news of its own, and the stages before sampling count no steps.
+    #[test]
+    fn a_progress_object_gives_steps_and_the_stage() {
+        let job = |stage: &str, detail: &str, pass: u32, done: Value, total: Value, unit: Value| {
+            json!({"status": "generating", "progress": {
+                "stage": stage, "detail": detail, "pass": pass, "completed": done,
+                "total": total, "unit": unit, "stage_elapsed_ms": 10, "elapsed_ms": 20}})
+        };
+        let read = |j: &Value| of_job("generating", j, "image/wan", CancelKind::Native).unwrap();
+        let conditioning = read(&job(
+            "conditioning",
+            "positive_prompt",
+            0,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ));
+        let MediaProgress::Generating { steps, stage, .. } = &conditioning else {
+            panic!()
+        };
+        assert_eq!(*steps, None, "before sampling there are no steps");
+        assert_eq!(stage.as_deref(), Some("conditioning · positive_prompt"));
+
+        let sampling = read(&job(
+            "sampling",
+            "high_noise",
+            1,
+            json!(3),
+            json!(20),
+            json!("steps"),
+        ));
+        let MediaProgress::Generating { steps, stage, .. } = &sampling else {
+            panic!()
+        };
+        assert_eq!(steps.map(|s| (s.pass, s.step, s.total)), Some((1, 3, 20)));
+        assert_eq!(stage.as_deref(), Some("sampling · high_noise"));
+        assert!(sampling.is_news_after(Some(&conditioning)));
+
+        // The decode after the last step: the same steps no longer count
+        // (another unit), and the stage alone is news.
+        let decode = read(&job(
+            "vae_decode",
+            "",
+            2,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ));
+        let MediaProgress::Generating { steps, stage, .. } = &decode else {
+            panic!()
+        };
+        assert_eq!((*steps, stage.as_deref()), (None, Some("vae_decode")));
+        assert!(decode.is_news_after(Some(&sampling)));
+        assert!(!decode.clone().is_news_after(Some(&decode)));
+
+        // A preview's own steps win where it has them.
+        let both = json!({"status": "generating",
+            "preview": {"pass": 1, "step": 2, "total_steps": 20, "b64_json": "AAA"},
+            "progress": {"stage": "sampling", "detail": "", "pass": 1, "completed": 3,
+                         "total": 20, "unit": "steps"}});
+        assert_eq!(steps_of(&both).map(|s| s.step), Some(2));
+        // An encoding stage counts images, not steps.
+        let encoding = job("encoding", "video", 2, json!(1), json!(1), json!("images"));
+        assert_eq!(steps_of(&encoding), None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::config::HopKey;
 use crate::detached::detached;
 use crate::ir::Params;
+use crate::principal::Refusal;
 use crate::state::SharedState;
 use crate::store::{self, NewAlias, NewUpstream};
 
@@ -74,17 +75,17 @@ pub async fn upstream_quota_clear(
     let u = store::get_upstream(&state.db, p.id)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no upstream with id {}", p.id))?;
+        .ok_or_else(|| format!("No upstream with id {}", p.id))?;
     let message = if state
         .upstream_quota
         .clear(u.id, &u.name, "the owner asked to check now")
     {
         format!(
-            "upstream '{}' is no longer remembered out of quota: the next request goes to it",
+            "Upstream '{}' is no longer remembered out of quota: the next request goes to it",
             u.name
         )
     } else {
-        format!("upstream '{}' was not remembered out of quota", u.name)
+        format!("Upstream '{}' was not remembered out of quota", u.name)
     };
     Ok(dto::RowSaved::new(u.id, message))
 }
@@ -93,8 +94,10 @@ pub async fn upstream_set(
     state: &SharedState,
     p: UpstreamPatch,
     writer: RowWriter,
-) -> Result<dto::RowSaved, String> {
-    let id_of = |p: &UpstreamPatch| p.id.ok_or_else(|| format!("'{}' requires id", p.action));
+) -> Result<dto::RowSaved, Refusal> {
+    let id_of = |p: &UpstreamPatch| {
+        p.id.ok_or_else(|| format!("The action '{}' needs an id", p.action))
+    };
     // From the snapshot the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
 
@@ -108,13 +111,19 @@ pub async fn upstream_set(
                     p.protocol.is_some(),
                 ),
             ])?;
-            let name = opt(&p.name).ok_or("name must not be empty")?;
-            let base_url = opt(&p.base_url).ok_or("base_url must not be empty")?;
-            let protocol =
-                sent_protocol(p.protocol.as_deref())?.ok_or("protocol must not be empty")?;
+            let name = opt(&p.name).ok_or_else(|| Refusal::invalid("name", "A name is needed"))?;
+            let base_url = opt(&p.base_url)
+                .ok_or_else(|| Refusal::invalid("base_url", "A base URL is needed"))?;
+            super::web_address("Base URL", &base_url)
+                .map_err(|m| Refusal::invalid("base_url", m))?;
+            super::upstream_name_taken(&state.snapshot(), &name, None)
+                .map_err(|m| Refusal::taken("name", m))?;
+            let protocol = sent_protocol(p.protocol.as_deref())
+                .map_err(|m| Refusal::invalid("protocol", m))?
+                .ok_or_else(|| Refusal::invalid("protocol", "A protocol is needed"))?;
             let settled = settle(
                 Some(protocol),
-                sent_kind(p.kind.as_deref())?,
+                sent_kind(p.kind.as_deref()).map_err(|m| Refusal::invalid("kind", m))?,
                 p.supports_responses,
                 UpstreamShape::NEW_ROW,
             )?
@@ -133,7 +142,7 @@ pub async fn upstream_set(
                 supports_responses: settled.shape.supports_responses,
                 catalog_all_modalities: p.catalog_all_modalities.unwrap_or(true),
             };
-            let message = settled.message(format!("upstream '{name}' created"));
+            let message = settled.message(format!("Upstream '{name}' created"));
             // An `expose_all` upstream answers the names under its prefix,
             // which a dangling fallback may hold: a dry run (§14.2).
             let mut tx = store::begin_write(&state.db)
@@ -162,11 +171,11 @@ pub async fn upstream_set(
                 // Published first, then the caches flushed, then MCP reconciled:
                 // the reconcile can take seconds, and a request meanwhile must not
                 // read the replaced upstream's catalog or facts.
-                let snap = st.publish_snapshot().await.map_err(|e| e.to_string())?;
+                st.publish_snapshot().await.map_err(|e| e.to_string())?;
                 st.catalog.invalidate(id).await;
                 st.llama_facts.invalidate(id);
                 drop(routing);
-                st.mcp.reconcile(&snap).await;
+                st.mcp.reconcile().await;
                 Ok(dto::RowSaved::new(id, message))
             })
             .await
@@ -177,19 +186,40 @@ pub async fn upstream_set(
             let cur = store::get_upstream(&state.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no upstream with id {id}"))?;
+                .ok_or_else(|| format!("No upstream with id {id}"))?;
             let enabled = match p.action.as_str() {
                 "enable" => true,
                 "disable" => false,
                 _ => p.enabled.unwrap_or(cur.enabled),
             };
+            // An address sent emptied is refused, as the create refuses it,
+            // rather than read as "keep".
+            if p.base_url.as_deref().is_some_and(|u| u.trim().is_empty()) {
+                return Err(Refusal::invalid("base_url", super::needed("a base URL")));
+            }
             // Whichever action this is, a move of the row's address checks
             // the stored key against the one the call sends.
             let base_url = opt(&p.base_url).unwrap_or_else(|| cur.base_url.clone());
+            // Only a new address is checked: a row stored before the check
+            // stays editable.
+            if base_url != cur.base_url {
+                super::web_address("Base URL", &base_url)
+                    .map_err(|m| Refusal::invalid("base_url", m))?;
+            }
+            // A name the form sent emptied is refused, as the create refuses
+            // it, rather than read as "keep".
+            if p.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+                return Err(Refusal::invalid("name", "A name is needed"));
+            }
+            if let Some(n) = opt(&p.name) {
+                super::upstream_name_taken(&state.snapshot(), &n, Some(id))
+                    .map_err(|m| Refusal::taken("name", m))?;
+            }
             // From what was sent, not from the merged row (design §5).
             let settled = settle(
-                sent_protocol(p.protocol.as_deref())?,
-                sent_kind(p.kind.as_deref())?,
+                sent_protocol(p.protocol.as_deref())
+                    .map_err(|m| Refusal::invalid("protocol", m))?,
+                sent_kind(p.kind.as_deref()).map_err(|m| Refusal::invalid("kind", m))?,
                 p.supports_responses,
                 UpstreamShape::of(&cur),
             )?
@@ -201,7 +231,7 @@ pub async fn upstream_set(
             if let Some(why) =
                 credential_move::upstream_refusal(writer, &cur, &base_url, new_key.as_deref())
             {
-                return Err(why);
+                return Err(why.into());
             }
             let new = NewUpstream {
                 name: opt(&p.name).unwrap_or(cur.name),
@@ -228,7 +258,7 @@ pub async fn upstream_set(
                 super::fallback::upstream_prefix_rewrites(state, &snap, id, &new.expose_prefix)
                     .await;
             let message =
-                settled.message(format!("upstream '{}' {}", new.name, saved_verb(&p.action)));
+                settled.message(format!("Upstream '{}' {}", new.name, saved_verb(&p.action)));
             // What a prefix, an enable or an `expose_all` change does to the
             // fallbacks naming this upstream's models, in a dry run (§14.2).
             let mut tx = store::begin_write(&state.db)
@@ -267,13 +297,13 @@ pub async fn upstream_set(
                 // Published first, then the caches flushed, then MCP reconciled:
                 // the reconcile can take seconds, and a request meanwhile must not
                 // read the replaced upstream's catalog or facts.
-                let snap = st.publish_snapshot().await.map_err(|e| e.to_string())?;
+                st.publish_snapshot().await.map_err(|e| e.to_string())?;
                 st.catalog.invalidate(id).await;
                 st.llama_facts.invalidate(id);
                 drop(routing);
                 // The key may have changed (openai egress design §14.6).
                 st.upstream_quota.clear(id, &new.name, "its row was edited");
-                st.mcp.reconcile(&snap).await;
+                st.mcp.reconcile().await;
                 Ok(dto::RowSaved::new(id, message).with_fallback_notes(rewrites.notes))
             })
             .await
@@ -288,7 +318,7 @@ pub async fn upstream_set(
             let cur = store::get_upstream(&state.db, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no upstream with id {id}"))?;
+                .ok_or_else(|| format!("No upstream with id {id}"))?;
             // Its aliases go with it: the rows whose fallback names one of
             // them, or one of its passthrough ids, are named ("confirm, then
             // do", §14.2).
@@ -305,24 +335,24 @@ pub async fn upstream_set(
                 // Published first, then the caches flushed, then MCP reconciled:
                 // the reconcile can take seconds, and a request meanwhile must not
                 // read the replaced upstream's catalog or facts.
-                let snap = st.publish_snapshot().await.map_err(|e| e.to_string())?;
+                st.publish_snapshot().await.map_err(|e| e.to_string())?;
                 st.catalog.invalidate(id).await;
                 st.llama_facts.invalidate(id);
                 drop(routing);
                 st.upstream_quota
                     .clear(id, &cur.name, "its row was deleted");
-                st.mcp.reconcile(&snap).await;
+                st.mcp.reconcile().await;
                 Ok(
-                    dto::RowSaved::new(id, format!("upstream '{}' deleted", cur.name))
+                    dto::RowSaved::new(id, format!("Upstream '{}' deleted", cur.name))
                         .with_fallback_notes(fallback_notes),
                 )
             })
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable)"
-        )),
+        other => {
+            Err(format!("Unknown action '{other}' (create|update|delete|enable|disable)").into())
+        }
     }
 }
 
@@ -367,20 +397,20 @@ async fn resolve_upstream(state: &SharedState, r: &str) -> Result<i64, String> {
         {
             return Ok(id);
         }
-        return Err(format!("no upstream with id {id}"));
+        return Err(format!("No upstream with id {id}"));
     }
     store::get_upstream_by_name(&state.db, r)
         .await
         .map_err(|e| e.to_string())?
         .map(|u| u.id)
-        .ok_or_else(|| format!("no upstream named '{r}'"))
+        .ok_or_else(|| format!("No upstream named '{r}'"))
 }
 
 /// Create, update or delete an alias. Each write is followed, in the task
 /// it runs as, by the reload and by `/mcp` sessions told to list again: the
 /// image and audio tools list the rows and aliases that serve them
 /// (chat-media-tools design §3.2).
-pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSaved, String> {
+pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSaved, Refusal> {
     // From the snapshot the checks read to the commit (§14.2).
     let routing = state.routing_write().await;
     let snap = state.snapshot();
@@ -389,12 +419,12 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
             return all
                 .into_iter()
                 .find(|a| a.id == id)
-                .ok_or_else(|| format!("no alias with id {id}"));
+                .ok_or_else(|| format!("No alias with id {id}"));
         }
-        let alias = alias.ok_or("this action requires id or alias")?;
+        let alias = alias.ok_or("This action needs an id or an alias")?;
         all.into_iter()
             .find(|a| a.alias.eq_ignore_ascii_case(&alias))
-            .ok_or_else(|| format!("no alias named '{alias}'"))
+            .ok_or_else(|| format!("No alias named '{alias}'"))
     };
 
     match p.action.as_str() {
@@ -404,14 +434,21 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 ("upstream (name or id)", p.upstream.is_some()),
                 ("upstream_model", p.upstream_model.is_some()),
             ])?;
-            let alias = opt(&p.alias).ok_or("alias must not be empty")?;
-            refuse_if_candidate_alias_name(&snap, &alias)?;
-            let upstream = opt(&p.upstream).ok_or("upstream must not be empty")?;
-            let upstream_id = resolve_upstream(state, &upstream).await?;
-            let upstream_model =
-                opt(&p.upstream_model).ok_or("upstream_model must not be empty")?;
+            let alias =
+                opt(&p.alias).ok_or_else(|| Refusal::invalid("alias", "An alias is needed"))?;
+            refuse_if_candidate_alias_name(&snap, &alias)
+                .map_err(|m| Refusal::taken("alias", m))?;
+            super::alias_name_taken(&snap, &alias, None).map_err(|m| Refusal::taken("alias", m))?;
+            let upstream = opt(&p.upstream)
+                .ok_or_else(|| Refusal::invalid("upstream", "An upstream is needed"))?;
+            let upstream_id = resolve_upstream(state, &upstream)
+                .await
+                .map_err(|m| Refusal::invalid("upstream", m))?;
+            let upstream_model = opt(&p.upstream_model)
+                .ok_or_else(|| Refusal::invalid("upstream_model", "An upstream model is needed"))?;
             let capabilities_override = match p.capabilities_override.as_ref() {
-                Some(v) => parse_capabilities_override(v)?,
+                Some(v) => parse_capabilities_override(v)
+                    .map_err(|m| Refusal::invalid("capabilities_override", m))?,
                 None => None,
             };
             let save = super::fallback::settle_alias(
@@ -426,7 +463,8 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 p.clear.as_deref(),
                 &p.fallback,
             )
-            .await?;
+            .await
+            .map_err(|m| Refusal::invalid("fallback", m))?;
             let fallback_notes = save.notes;
             let new = NewAlias {
                 alias: alias.clone(),
@@ -471,7 +509,7 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 if let Some(f) = &new.fallback {
                     notes.extend(super::fallback::facet_notes(&st, &alias, f).await);
                 }
-                Ok(dto::RowSaved::new(id, format!("alias '{alias}' created"))
+                Ok(dto::RowSaved::new(id, format!("Alias '{alias}' created"))
                     .with_fallback_notes(notes))
             })
             .await
@@ -488,7 +526,9 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 _ => p.enabled.unwrap_or(cur.enabled),
             };
             let upstream_id = match opt(&p.upstream) {
-                Some(r) => resolve_upstream(state, &r).await?,
+                Some(r) => resolve_upstream(state, &r)
+                    .await
+                    .map_err(|m| Refusal::invalid("upstream", m))?,
                 None => cur.upstream_id,
             };
             // `alias` doubles as the lookup key, so on update it only renames
@@ -503,18 +543,25 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
             // must not be refused forever over a name it never chose to
             // change (review finding X4).
             if new_alias != cur.alias {
-                refuse_if_candidate_alias_name(&snap, &new_alias)?;
+                refuse_if_candidate_alias_name(&snap, &new_alias)
+                    .map_err(|m| Refusal::taken("alias", m))?;
+                super::alias_name_taken(&snap, &new_alias, Some(cur.id))
+                    .map_err(|m| Refusal::taken("alias", m))?;
             }
             for name in clear_names(p.clear.as_deref()) {
                 if !matches!(name, "capabilities_override" | "fallback") {
-                    return Err(format!("clear: '{name}' is not a clearable field name"));
+                    return Err(Refusal::invalid(
+                        "clear",
+                        format!("The field '{name}' cannot be cleared"),
+                    ));
                 }
             }
             let capabilities_override = if clear_has(p.clear.as_deref(), "capabilities_override") {
                 None
             } else {
                 match p.capabilities_override.as_ref() {
-                    Some(v) => parse_capabilities_override(v)?,
+                    Some(v) => parse_capabilities_override(v)
+                        .map_err(|m| Refusal::invalid("capabilities_override", m))?,
                     None => cur.capabilities_override.clone(),
                 }
             };
@@ -531,7 +578,8 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 p.clear.as_deref(),
                 &p.fallback,
             )
-            .await?;
+            .await
+            .map_err(|m| Refusal::invalid("fallback", m))?;
             let (fallback_notes, rewrites, fallback_changed, checked) =
                 (save.notes, save.rewrites, save.changed, save.checked);
             let new = NewAlias {
@@ -563,7 +611,7 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                 checked.then_some(own),
             )
             .await?;
-            let message = format!("alias '{}' {}", new.alias, saved_verb(&p.action));
+            let message = format!("Alias '{}' {}", new.alias, saved_verb(&p.action));
             // The write and everything after it are a task of their own
             // (*changed 2026-10-24*, see [`crate::detached::detached`]): a
             // dropped request would leave the snapshot serving the old alias.
@@ -612,15 +660,15 @@ pub async fn model_set(state: &SharedState, p: AliasPatch) -> Result<dto::RowSav
                     .map_err(|e| e.to_string())?;
                 st.mcp.notify_tools_changed();
                 Ok(
-                    dto::RowSaved::new(cur.id, format!("alias '{}' deleted", cur.alias))
+                    dto::RowSaved::new(cur.id, format!("Alias '{}' deleted", cur.alias))
                         .with_fallback_notes(fallback_notes),
                 )
             })
             .await
             .map_err(|r| r.message)?
         }
-        other => Err(format!(
-            "unknown action '{other}' (create|update|delete|enable|disable)"
-        )),
+        other => {
+            Err(format!("Unknown action '{other}' (create|update|delete|enable|disable)").into())
+        }
     }
 }

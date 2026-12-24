@@ -201,6 +201,34 @@ impl Finder {
         });
     }
 
+    /// The card read again once a get ended: its download line says the
+    /// time on this connection from then on, as lmgw has measured a
+    /// download. What else the finder shows (the marks, the lists, the
+    /// get's end) stays.
+    fn reread_card(self) {
+        let q = self.asked.get_untracked();
+        if q.is_empty() {
+            return;
+        }
+        let gen = self.generation.get_value();
+        self.scope.spawn(async move {
+            let args = ModelFindArgs {
+                query: q,
+                ..ModelFindArgs::default()
+            };
+            let res = crate::api::post::<ModelFind, _>("/api/op/model_find", &args).await;
+            if self.generation.get_value() != gen {
+                return;
+            }
+            if let Ok(a) = res {
+                self.note_budget(&a);
+                if a.answer != FindAnswer::RateLimited {
+                    self.found.set(Found::Answer(Box::new(a)));
+                }
+            }
+        });
+    }
+
     /// The card the finder shows, which neither list repeats.
     fn card_origin(self) -> Option<String> {
         self.found.with_untracked(|f| match f {
@@ -277,7 +305,7 @@ impl Finder {
                         l.apply(&ask, items, more, total, next, lead, shown.as_deref())
                     });
                 }
-                Err(e) => self.toasts.err(e.to_string()),
+                Err(e) => self.toasts.err_for("Loading more models", e),
             }
         });
     }
@@ -359,6 +387,14 @@ pub fn ModelFinder(
         }
     });
 
+    // The page's finder opens with its search field focused, unless a
+    // link's query already searches; a compact one inside another view
+    // leaves the focus where its host put it.
+    let input: NodeRef<leptos::html::Input> = NodeRef::new();
+    if !compact && query.with_untracked(|q| q.as_deref().is_none_or(|q| q.trim().is_empty())) {
+        crate::widgets::focus_later(input);
+    }
+
     let wait = Memo::new(move |_| f.waiting_secs());
     let submit = move || f.search(f.text.get_untracked());
     // The limit's words for the button's tooltip: what the hub allows, with
@@ -377,6 +413,7 @@ pub fn ModelFinder(
                 <label class="mf-search">
                     <Icon ico=Ico::Search/>
                     <input
+                    node_ref=input
                     class="mf-input"
                     type="search"
                     placeholder="A model's name, like qwen 3.6, or a Hugging Face address"

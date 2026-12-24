@@ -70,7 +70,11 @@ tool-result images, which llama-server accepts and lmgw flattens to text today.
 14. **Unknown means today.** With no facts, or a fact that is absent, the request carries today's
     bytes.
 15. **Nothing is keyed on a build number.** `chat_template_kwargs.enable_thinking` stays the only
-    thinking switch on every build (§7).
+    thinking switch on every build (§7). *(rev 2026-11-24: beside it, an off also goes out as
+    `reasoning_effort: "none"` to a server whose `/props` lists `none` among the efforts its
+    template took. Keyed on what the server said, not on its build: model-capabilities design
+    §3.7, §5.3. rev 2026-12-10: to every server that sent an effort list, whatever is in it,
+    §7.)*
 16. **The move is byte-identical. Intended changes come after it, one commit each** (§3.3).
 17. **The OpenAI egress keeps** the sampler extensions (`top_k`, `min_p`, `repeat_penalty`, the
     client's own fields), the `reasoning_content` replay (DeepSeek reads it too), embeddings'
@@ -387,6 +391,19 @@ switch on every build. Keying on `build_info` would need a table of builds that 
 the kind of probing decision 4 rules out; `build_info` is shown for diagnosis only. Later,
 `chat_template_caps.supports_reasoning_effort` could stop a level from reaching a template that
 raises on one (`openai.rs:211-212`).
+
+*Rev 2026-12-10: an off is also `reasoning_effort: "none"` to every server that sent an effort
+list.* A server that sends `chat_template_caps.reasoning_effort_levels` reads `none` in a request
+by that list (`server-common.cpp`, the same code at b12648 and b13151): it turns thinking off,
+hands the template `none` where the list names it, and otherwise erases `reasoning_effort` from
+the template's variables, its own `--reasoning-effort` default included. The kwarg alone cannot
+take that default out, and Qwen4's template raises on `enable_thinking=false` beside any level
+but its own `off`: on a row with a default effort every off was a 500 ("Conflicting thinking
+settings: enable_thinking=false with reasoning_effort=low", b13151, 2026-12-10). The list is the
+key because the code that treats `none` this way reads it; a server that sends none (an older
+build, ik) still gets the kwarg alone, since it would hand `none` to the template as a level.
+Not changed: the benchmark's probes send the kwarg alone, as benchmark design §5 defines them, so
+on such a row they report that 500.
 
 ## 8. Tool-result images (the first feature)
 

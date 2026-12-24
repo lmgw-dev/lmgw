@@ -58,6 +58,7 @@ mod relay_tests;
 mod turn_order;
 
 pub use call_stop::take_call_stop;
+pub(crate) use call_stop::CallCancel;
 pub use cancel::{Cancel, CANCEL_POLL};
 pub use record::RunError;
 pub(crate) use record::{close_trailing_calls, ABANDONED_CALL, UNMADE_CALL};

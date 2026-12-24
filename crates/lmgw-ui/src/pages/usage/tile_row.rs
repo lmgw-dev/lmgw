@@ -3,6 +3,7 @@ use lmgw_api_types::{UsageCell, UsageLocalResponse, UsageSeriesResponse};
 
 use crate::charts::{self, sparkline};
 use crate::fmt::{compact, grouped, pct};
+use crate::widgets::load_error::DASH;
 
 use super::*;
 
@@ -17,24 +18,35 @@ fn delta_span(d: Option<f64>, good_up: Option<bool>, note: &str) -> AnyView {
         return view! { <span class="dim">"no previous window"</span> }.into_any();
     };
     let moved = d.abs() > 0.005;
-    let cls = match good_up {
+    // The colour is not the only thing that says it: the words do too.
+    let (cls, words) = match good_up {
         Some(up) if moved => {
             if (d > 0.0) == up {
-                "delta good"
+                ("delta good", "Better than the previous window")
             } else {
-                "delta bad"
+                ("delta bad", "Worse than the previous window")
             }
         }
-        _ => "delta flat",
+        _ if !moved => ("delta flat", "About the same as the previous window"),
+        _ if d > 0.0 => ("delta flat", "Up on the previous window"),
+        _ => ("delta flat", "Down on the previous window"),
     };
     let sign = if d > 0.0 { "+" } else { "" };
+    let figure = format!("{sign}{:.0}%", d * 100.0);
+    let said = format!("{figure}: {}", words.to_lowercase());
     let note = note.to_string();
     view! {
-        <span class=cls>{format!("{sign}{:.0}%", d * 100.0)}</span>
+        <span class=cls role="img" title=words aria-label=said>{figure}</span>
         " "
         <span class="dim">{note}</span>
     }
     .into_any()
+}
+
+/// A tile line before its figures are read: an empty line of the same
+/// height, so nothing moves when they land.
+fn unread_line() -> AnyView {
+    view! { "\u{a0}" }.into_any()
 }
 
 fn ratio(now: f64, prev: f64) -> Option<f64> {
@@ -60,6 +72,10 @@ pub(super) fn TileRow(
             .map(|r| r.currency)
             .unwrap_or_else(|| "EUR".into())
     });
+    // Until the series answered, a figure is "—" and a line says nothing: a
+    // zero there would claim "every request priced" and "0 % errors".
+    let read = Memo::new(move |_| series.data.with(Option::is_some));
+    let fig = move |f: &dyn Fn() -> String| if read.get() { f() } else { DASH.to_string() };
     let totals = Memo::new(move |_| series.data.get().map(|r| r.totals).unwrap_or_default());
     let prev = Memo::new(move |_| series.data.get().and_then(|r| r.previous));
     let sparks = Memo::new(move |_| {
@@ -113,6 +129,28 @@ pub(super) fn TileRow(
     let s_err = spark(|c| (c.errors + c.refusals) as f64);
     // The local tile's sparkline needs the per-bucket local split, which only
     // the alias grouping carries — whatever the page is grouped by.
+    // The quantity band holds its room from the first frame while the last
+    // answer showed any of its tiles (and on a first visit), so the grid
+    // under it does not move when the series lands.
+    let qty_seen = crate::prefs::persisted_bool("usage.quantity_tiles", true);
+    let qty_reserve = qty_seen.get_untracked();
+    Effect::new(move |_| {
+        let any = series.data.with(|d| {
+            d.as_ref().map(|r| {
+                let measured = |of: fn(&UsageCell) -> i64| {
+                    of(&r.totals) > 0 || r.previous.as_ref().is_some_and(|p| of(p) > 0)
+                };
+                measured(|c| c.audio_in_ms)
+                    || measured(|c| c.chars_in)
+                    || measured(|c| c.images_out)
+            })
+        });
+        if let Some(any) = any {
+            if qty_seen.get_untracked() != any {
+                qty_seen.set(any);
+            }
+        }
+    });
     let s_local = Memo::new(move |_| {
         let Some(r) = by_alias.data.get() else {
             return Vec::<f64>::new();
@@ -132,7 +170,9 @@ pub(super) fn TileRow(
         <div class="tiles">
             <div class="card tile hero anim-fade">
                 <div class="tile-label">"Spend"</div>
-                <div class="tile-value">{move || money((spend.get() * 1e6) as i64, &currency.get())}</div>
+                <div class="tile-value">
+                    {move || fig(&|| money((spend.get() * 1e6) as i64, &currency.get()))}
+                </div>
                 // Unknown is not zero (§2.3), and at the weight of the figure
                 // it qualifies: "$0.00" over a window that is 98 % unpriced
                 // says nothing about what was spent.
@@ -140,6 +180,9 @@ pub(super) fn TileRow(
                     class="hero-unpriced"
                     title=move || {
                         let t = totals.get();
+                        if !read.get() {
+                            return String::new();
+                        }
                         unpriced_of(&t)
                             .map(|n| format!("{n} — their cost is unknown, not zero"))
                             .unwrap_or_else(|| "every request in this window was priced".into())
@@ -147,6 +190,9 @@ pub(super) fn TileRow(
                 >
                     {move || {
                         let t = totals.get();
+                        if !read.get() {
+                            return unread_line();
+                        }
                         if t.cost_unknown_requests <= 0 {
                             return view! { "every request priced" }.into_any();
                         }
@@ -160,6 +206,9 @@ pub(super) fn TileRow(
                 </div>
                 <div class="tile-sub">
                     {move || {
+                        if !read.get() {
+                            return unread_line();
+                        }
                         delta_span(
                             prev
                                 .get()
@@ -176,12 +225,15 @@ pub(super) fn TileRow(
 
             <div class="card tile anim-fade">
                 <div class="tile-label">"Requests"</div>
-                <div class="tile-value">{move || compact(reqs.get())}</div>
+                <div class="tile-value">{move || fig(&|| compact(reqs.get()))}</div>
                 <div class="tile-sub" title="cloud + local, every class the filter row selects">
                     "cloud + local"
                 </div>
                 <div class="tile-sub">
                     {move || {
+                        if !read.get() {
+                            return unread_line();
+                        }
                         delta_span(
                             prev
                                 .get()
@@ -196,12 +248,15 @@ pub(super) fn TileRow(
 
             <div class="card tile anim-fade">
                 <div class="tile-label">"Tokens in / out"</div>
-                <div class="tile-value">{move || compact(tok_in.get())}</div>
+                <div class="tile-value">{move || fig(&|| compact(tok_in.get()))}</div>
                 // One line; a narrow tile clips it, the tooltip has it whole.
                 <div
-                    class="tile-sub"
+                    class="tile-sub one-line"
                     title=move || {
                         let t = totals.get();
+                        if !read.get() {
+                            return String::new();
+                        }
                         format!(
                             "out {} · in:out {} · cache {} read, {} written",
                             compact(t.tokens_out as f64),
@@ -217,6 +272,9 @@ pub(super) fn TileRow(
                 >
                     {move || {
                         let t = totals.get();
+                        if !read.get() {
+                            return unread_line();
+                        }
                         let r = if t.tokens_out > 0 {
                             format!("{:.1} : 1", t.tokens_in as f64 / t.tokens_out as f64)
                         } else {
@@ -238,10 +296,14 @@ pub(super) fn TileRow(
                         view! {
                             "out " <b>{compact(t.tokens_out as f64)}</b> " · ratio " {r} {cache}
                         }
+                            .into_any()
                     }}
                 </div>
                 <div class="tile-sub">
                     {move || {
+                        if !read.get() {
+                            return unread_line();
+                        }
                         delta_span(
                             prev
                                 .get()
@@ -285,6 +347,9 @@ pub(super) fn TileRow(
                 </div>
                 <div class="tile-sub">
                     {move || {
+                        if !read.get() {
+                            return unread_line();
+                        }
                         let now = mean_ms(totals.get().total_sum, totals.get().total_count);
                         let was = prev.get().and_then(|p| mean_ms(p.total_sum, p.total_count));
                         delta_span(
@@ -299,10 +364,13 @@ pub(super) fn TileRow(
 
             <div class="card tile anim-fade">
                 <div class="tile-label">"Error + refusal rate"</div>
-                <div class="tile-value">{move || pct(errs.get())}</div>
+                <div class="tile-value">{move || fig(&|| pct(errs.get()))}</div>
                 <div class="tile-sub">
                     {move || {
                         let t = totals.get();
+                        if !read.get() {
+                            return "\u{a0}".to_string();
+                        }
                         format!(
                             "{} of {} requests",
                             grouped((t.errors + t.refusals).max(0) as u64),
@@ -312,6 +380,9 @@ pub(super) fn TileRow(
                 </div>
                 <div class="tile-sub">
                     {move || {
+                        if !read.get() {
+                            return unread_line();
+                        }
                         let t = totals.get();
                         let now = if t.requests > 0 {
                             Some((t.errors + t.refusals) as f64 / t.requests as f64)
@@ -345,11 +416,19 @@ pub(super) fn TileRow(
                             .map(|l| {
                                 view! {
                                     <b>{compact(l.local_tokens as f64)}</b>
-                                    " tokens never left the house"
+                                    " tokens answered on this computer"
                                 }
                                     .into_any()
                             })
-                            .unwrap_or_else(|| view! { "no local split available" }.into_any())
+                            .unwrap_or_else(|| {
+                                // Not read yet, or the read failed (its card
+                                // says why): nothing to claim either way.
+                                if local.busy.get() || local.err.with(Option::is_some) {
+                                    unread_line()
+                                } else {
+                                    view! { "no local split available" }.into_any()
+                                }
+                            })
                     }}
                 </div>
                 <div class="tile-sub">
@@ -363,6 +442,7 @@ pub(super) fn TileRow(
             // chat-only gateway shows none.
             <QtyTile
                 label="Audio transcribed"
+                reserve=qty_reserve
                 what="input audio sent to speech-to-text models"
                 series=series
                 since=since
@@ -374,6 +454,7 @@ pub(super) fn TileRow(
             />
             <QtyTile
                 label="Text spoken"
+                reserve=qty_reserve
                 what="characters sent to text-to-speech models"
                 series=series
                 since=since
@@ -385,6 +466,7 @@ pub(super) fn TileRow(
             />
             <QtyTile
                 label="Images generated"
+                reserve=qty_reserve
                 what="images in image-generation answers"
                 series=series
                 since=since
@@ -410,6 +492,8 @@ fn QtyTile(
     /// What the figure counts, for the tooltip.
     what: &'static str,
     series: Src<UsageSeriesResponse>,
+    /// Stands with "—" until the series answered (the band keeps its room).
+    reserve: bool,
     since: Signal<Option<String>>,
     prev_unrecorded: Signal<bool>,
     of: fn(&UsageCell) -> i64,
@@ -427,7 +511,10 @@ fn QtyTile(
             .data
             .with(|d| d.as_ref().and_then(|r| r.previous.as_ref().map(of)))
     });
-    let open = Memo::new(move |_| now.get() > 0 || was.get().is_some_and(|v| v > 0));
+    let unread = Memo::new(move |_| series.data.with(Option::is_none));
+    let open = Memo::new(move |_| {
+        (reserve && unread.get()) || now.get() > 0 || was.get().is_some_and(|v| v > 0)
+    });
     let vals = Signal::derive(move || {
         series.data.with(|d| {
             let Some(r) = d.as_ref() else {
@@ -449,9 +536,12 @@ fn QtyTile(
         <Show when=move || open.get()>
             <div class="card tile qty anim-fade" title=tip>
                 <div class="tile-label">{label}</div>
-                <div class="tile-value">{move || text(now.get())}</div>
+                <div class="tile-value">
+                    {move || if unread.get() { DASH.to_string() } else { text(now.get()) }}
+                </div>
                 <div class="tile-sub">
-                    "measured"
+                    {move || unread.get().then(unread_line)}
+                    {move || (!unread.get()).then_some("measured")}
                     {move || since.get().map(|s| format!(" {s}"))}
                     {move || {
                         let left = series
@@ -465,6 +555,9 @@ fn QtyTile(
                         // A previous window reaching back before the recording
                         // reads low because nobody counted part of it: no delta
                         // against it.
+                        if unread.get() {
+                            return unread_line();
+                        }
                         if prev_unrecorded.get() {
                             return view! { <span class="dim">"previous window not recorded"</span> }
                                 .into_any();

@@ -1,6 +1,6 @@
 [
  {
-  "js": "'Traffic and Conversations as lists beside the opened record (modern design WP10), on the faked request log and conversations of scripts/drive/records-fake.js: the status page beside the list at a wide window, a click opens a request at its path, the arrows move the selection, an error opens with its message, a request the list does not hold opens by its id (a deep link) and an answer for one no longer opened is dropped, the model search (/ focuses, Esc clears) narrows the list and keeps the opened request, the filters popover (errors only lights its button and filters the list, Clear filters), Load older appends and pauses the live tail, Resume, the Requests and Conversations switch, the old ?chain= link landing on the chain path, a conversation with its turns and what it waits for, Delete asking first (Keep it), and the narrow window (one pane at a time, the back button). Nothing is written: the fake answers the reads, and the only write it could reach (Delete) is cancelled. Run: scripts/ui-drive.py scripts/drive/traffic-split.json --init-script scripts/drive/records-fake.js --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
+  "js": "'Traffic and Stored responses as lists beside the opened record (modern design WP10), on the faked request log and conversations of scripts/drive/records-fake.js: the status page beside the list at a wide window, a click opens a request at its path, the arrows move the selection, an error opens with its message, a request the list does not hold opens by its id (a deep link) and an answer for one no longer opened is dropped, the model search (/ focuses, Esc clears) narrows the list and keeps the opened request, the filters popover (errors only lights its button and filters the list, Clear filters), Load older appends and pauses the live tail, Resume, the Requests and Conversations switch, the old ?chain= link landing on the chain path, a conversation with its turns and what it waits for, Delete asking first (Keep it), and the narrow window (one pane at a time, the back button). Nothing is written: the fake answers the reads, and the only write it could reach (Delete) is cancelled. Run: scripts/ui-drive.py scripts/drive/traffic-split.json --init-script scripts/drive/records-fake.js --dsf 1.25 --token-file <dir>.token --base http://<addr>'"
  },
  {
   "js": "localStorage.removeItem('lmgw.ui.traffic.list.width'); localStorage.removeItem('lmgw.ui.conversations.list.width'); localStorage.setItem('lmgw.ui.pagesize.traffic', '50'); 'reset'"
@@ -17,7 +17,7 @@
   "label": "the list has the newest faked request"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
  },
  {
   "expect": "document.querySelector('.traffic-split:not(.narrow)') && document.querySelector('.tr-status') && __sel().length === 0",
@@ -43,6 +43,10 @@
   "label": "the opened request is its fields as boxed groups, its row selected"
  },
  {
+  "expect": "[...document.querySelectorAll('.mdetail-head .actions button')].some(b => b.textContent.trim() === 'Copy as curl' && /does not keep request bodies/.test(b.title)) && !document.querySelector('.mdetail-head a[href^=\"/chat\"]')",
+  "label": "a chat request a client sent copies as curl and, being no Chat turn, has no conversation link"
+ },
+ {
   "shot": "traffic-row"
  },
  {
@@ -53,6 +57,21 @@
   "until": "location.pathname === '/traffic/9297' && __groups()[0] === 'Error'",
   "timeout": 5,
   "label": "the arrows move the selection; a failed request opens with its error first"
+ },
+ {
+  "key": "ArrowUp"
+ },
+ {
+  "until": "location.pathname === '/traffic/9298' && !document.querySelector('.mdetail-head .actions .btn')",
+  "timeout": 5,
+  "label": "an embeddings request has no curl yet (its row does not say which aux route it came by)"
+ },
+ {
+  "key": "ArrowDown"
+ },
+ {
+  "until": "location.pathname === '/traffic/9297'",
+  "timeout": 5
  },
  {
   "expect": "/did not answer/.test(document.querySelector('.mdetail-pane pre.code-block.err').textContent) && document.querySelector('.mlist .lrow.sel .dot.err')",
@@ -122,7 +141,7 @@
   "nav": "/traffic/9001"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
  },
  {
   "until": "__h1() === 'cloud-demo/large' && __sel().length === 0",
@@ -222,7 +241,7 @@
   "nav": "/traffic/conversations?chain=resp_demo_chain_beta"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
  },
  {
   "until": "location.pathname === '/traffic/conversations/resp_demo_chain_beta' && !location.search.includes('chain=') && document.querySelectorAll('.conv-detail .pref-group').length === 3",
@@ -237,7 +256,7 @@
   "shot": "conversations-chain"
  },
  {
-  "click": ".mdetail-head .actions button[title=\"More\"]"
+  "click": ".mdetail-head .actions button[title=\"More actions\"]"
  },
  {
   "wait": 0.3
@@ -247,17 +266,17 @@
   "nth": 0
  },
  {
-  "until": "document.querySelector('dialog[open]') && /Delete this conversation/.test(document.querySelector('dialog[open]').textContent)",
+  "until": "(() => { const d = document.querySelector('dialog[open]'); return d && /Delete stored response chain/.test(d.querySelector('h2, .modal-head').textContent) && /Delete 'resp_demo_chain_beta'\\? The chain and its \\d+ responses? with \\S+ go; the last was \\w{3} \\d+ \\w{3}/.test(d.textContent) && /Delete stored response chain/.test(d.querySelector('.btn.danger').textContent) && document.activeElement && document.activeElement.textContent.trim() === 'Keep it'; })()",
   "timeout": 3,
-  "label": "Delete asks first"
+  "label": "Delete asks first, naming the chain by its id with its model and last activity, the focus on Keep it"
  },
  {
-  "click": "dialog[open] .btn.ghost"
+  "key": "Enter"
  },
  {
   "until": "!document.querySelector('dialog[open]') && location.pathname === '/traffic/conversations/resp_demo_chain_beta'",
   "timeout": 3,
-  "label": "Keep it leaves the conversation as it is"
+  "label": "Enter on Keep it leaves the stored response as it is"
  },
  {
   "size": "819x560"
@@ -266,7 +285,7 @@
   "nav": "/traffic"
  },
  {
-  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h1') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
+  "js": "window.__sel = () => [...document.querySelectorAll('.mlist .lrow.sel')].map(r => r.dataset.key); window.__h1 = () => (document.querySelector('.mdetail-pane .detail-hero h2') || {}).textContent; window.__groups = () => [...document.querySelectorAll('.mdetail-pane .pref-group > .pref-head h2')].map(h => h.textContent); window.__rows = () => [...document.querySelectorAll('.mlist .lrow')]; 'helpers'"
  },
  {
   "until": "document.querySelector('.traffic-split.narrow') && __rows().length === 50",

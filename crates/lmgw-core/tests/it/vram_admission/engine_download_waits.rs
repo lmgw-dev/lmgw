@@ -211,7 +211,7 @@ async fn a_container_start_reads_its_row_again_after_the_download() {
     release.send(true).unwrap();
     let err = starting.await.unwrap().expect_err("the row is gone");
     assert!(
-        err.contains("no chat model 'chat-model' is configured"),
+        err.contains("No chat model 'chat-model' is configured"),
         "{err}"
     );
     assert!(f.runs().is_empty());

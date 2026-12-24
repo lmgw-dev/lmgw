@@ -236,8 +236,11 @@ pub(super) async fn aux_plan(
         }
     }
 
-    // The location rule, said before anything else the caller might act on.
+    // The location rule, said before anything else the caller might act on:
+    // in words for a person among the warnings, and the tool calls that
+    // move the file in `next_step`.
     let mut apply_ready = true;
+    let mut move_step = None;
     if found_in != Class::Aux {
         apply_ready = false;
         let aux_dir = models_dir_of(snap, Class::Aux);
@@ -263,25 +266,39 @@ pub(super) async fn aux_plan(
                 .to_string(),
         };
         warnings.push(format!(
-            "{rel} is a {} model, which the aux class serves — but it was found in the {} \
-             models dir, and an aux row can only address files under the aux models dir \
-             ({}). {} Do not hard-link or copy it across, and do not create a chat-class \
-             row for it: a chat row cannot embed, and the file would fall out of the \
-             updater's view.",
-            kind.as_str(),
-            found_in.as_str(),
+            "{rel} is {} model, which belongs in the aux models dir ({}), but it is in the {} \
+             models dir: an aux model uses files from its own dir only. {}",
+            match kind {
+                AuxKind::Embed => "an embedding",
+                AuxKind::Rerank => "a rerank",
+                AuxKind::Decision => "a decision",
+            },
             if aux_dir.trim().is_empty() {
-                "not configured — Settings → Runtimes → Aux".to_string()
+                "not set yet: Settings → Model containers → Embeddings, rerank and decisions"
+                    .to_string()
             } else {
                 aux_dir.clone()
             },
+            found_in.as_str(),
             if in_aux {
-                "The same path already exists there: plan again with target=aux and create \
-                 the row from that."
-                    .to_string()
+                "The same file is in the aux models dir already: plan that one."
             } else {
-                format!("Get it there with {fetch}, then plan again with target=aux.")
+                "Download it again as an aux model rather than copying it: a copy falls out of \
+                 the updater's view."
             }
+        ));
+        let step = if in_aux {
+            "the same path already exists in the aux models dir: run lmgw__local_model_plan \
+             again with target=aux and create the row from that"
+                .to_string()
+        } else {
+            format!(
+                "get it there with {fetch}, then run lmgw__local_model_plan again with target=aux"
+            )
+        };
+        move_step = Some(format!(
+            "{step}. Do not hard-link or copy it across, and do not create a chat-class row for \
+             it: a chat row cannot embed, and the file would fall out of the updater's view"
         ));
     }
 
@@ -315,10 +332,8 @@ pub(super) async fn aux_plan(
         .filter(|c| c["in_sync"] == Value::Bool(false))
         .count();
     let model_id = suggest_model_id(rel);
-    let next_step = if !apply_ready {
-        "get the file into the aux models dir (see warnings), then run lmgw__local_model_plan \
-         again with target=aux"
-            .to_string()
+    let next_step = if let Some(step) = move_step {
+        step
     } else if configured.is_empty() {
         format!(
             "pass these to lmgw__aux_model_set action=create (adding model_id, e.g. \

@@ -217,7 +217,7 @@ pub struct SettingsFullPatch {
     /// Days an ended async document-conversion job and its results are
     /// kept. `0` keeps them.
     documents_job_retention_days: Option<i64>,
-    /// Settings › Documents' "Transcribe audio with": the alias audio and
+    /// Settings › Document conversion' "Transcribe audio with": the alias audio and
     /// video files are transcribed with in a conversion; `""` = none.
     documents_asr_alias: Option<String>,
     /// Keep hourly usage rollups this many months. `0` = forever.
@@ -300,6 +300,9 @@ pub struct SettingsFullPatch {
     chat_voice_audio_input: Option<String>,
     /// Tokens of knowledge-base excerpts one Chat turn may carry; above 0.
     chat_kb_budget_tokens: Option<i64>,
+    /// Titles from cloud models: off, only a conversation on a local model
+    /// gets a title from its model.
+    chat_titles_from_cloud: Option<bool>,
     /// The image and audio tools' default models: only the fields given
     /// change, `""` clears one. Each name must be one of its tool's
     /// `model` choices (`GET /chat/api/media/defaults`).
@@ -394,7 +397,7 @@ pub struct VramSettingsPatch {
 }
 
 impl VramSettingsPatch {
-    fn apply(self, v: &mut VramSettings) -> Result<(), String> {
+    fn apply(self, v: &mut VramSettings) -> Result<(), Refusal> {
         if let Some(x) = self.enabled {
             v.enabled = x;
         }
@@ -414,17 +417,19 @@ impl VramSettingsPatch {
             // 0 here is not "unlimited" but "give up before the load starts",
             // which would refuse every cold model.
             if x == 0 {
-                return Err("a load timeout of 0 would refuse every model that is not \
-                            already resident"
-                    .into());
+                return Err(Refusal::invalid(
+                    "vram.load_timeout_seconds",
+                    "A load timeout of 0 would refuse every model that is not already resident",
+                ));
             }
             v.load_timeout_seconds = x;
         }
         if let Some(x) = self.unload_timeout_seconds {
             if x == 0 {
-                return Err(
-                    "an unload timeout of 0 would stop waiting before any memory is freed".into(),
-                );
+                return Err(Refusal::invalid(
+                    "vram.unload_timeout_seconds",
+                    "An unload timeout of 0 would stop waiting before any memory is freed",
+                ));
             }
             v.unload_timeout_seconds = x;
         }
@@ -461,7 +466,9 @@ pub struct FtsWeightsPatch {
 }
 
 impl DocsSearchPatch {
-    fn apply(self, s: &mut crate::config::DocsSearchSettings) -> Result<(), String> {
+    fn apply(self, s: &mut crate::config::DocsSearchSettings) -> Result<(), Refusal> {
+        // The key a refusal of both stages off names: the one this save set.
+        let self_k_vec_set = self.k_vec.is_some();
         // A stage asked for zero candidates is a stage switched off, which is a
         // legitimate thing to measure — except for the two that decide whether
         // an answer exists at all.
@@ -473,7 +480,10 @@ impl DocsSearchPatch {
         }
         if let Some(v) = self.rrf_k {
             if v <= 0.0 {
-                return Err("the RRF constant must be positive".into());
+                return Err(Refusal::invalid(
+                    "docs_search.rrf_k",
+                    "The RRF constant must be positive",
+                ));
             }
             s.rrf_k = v;
         }
@@ -487,9 +497,12 @@ impl DocsSearchPatch {
                 ("derived_summary", w.derived_summary),
             ] {
                 if v.is_some_and(|v| v < 0.0) {
-                    return Err(format!(
-                        "the BM25 weight for {label} cannot be negative — 0 switches the column \
-                         off, below that inverts it"
+                    return Err(Refusal::invalid(
+                        format!("docs_search.fts_weights.{label}"),
+                        format!(
+                            "The BM25 weight for {label} cannot be negative: 0 switches the \
+                             column off, below that inverts it"
+                        ),
                     ));
                 }
             }
@@ -504,7 +517,10 @@ impl DocsSearchPatch {
         }
         if let Some(v) = self.limit {
             if v == 0 {
-                return Err("a result limit of 0 would answer every query with nothing".into());
+                return Err(Refusal::invalid(
+                    "docs_search.limit",
+                    "A result limit of 0 would answer every query with nothing",
+                ));
             }
             s.limit = v;
         }
@@ -513,12 +529,23 @@ impl DocsSearchPatch {
         }
         if let Some(v) = self.eval_k {
             if v == 0 {
-                return Err("hit@0 is not a measurement".into());
+                return Err(Refusal::invalid(
+                    "docs_search.eval_k",
+                    "An evaluation depth of 0 (hit@0) is not a measurement",
+                ));
             }
             s.eval_k = v;
         }
         if s.k_fts == 0 && s.k_vec == 0 {
-            return Err("both retrieval stages cannot be off — set k_fts or k_vec above 0".into());
+            return Err(Refusal::invalid(
+                if self_k_vec_set {
+                    "docs_search.k_vec"
+                } else {
+                    "docs_search.k_fts"
+                },
+                "Both retrieval stages cannot be off: set the full-text or the vector \
+                 candidates above 0",
+            ));
         }
         Ok(())
     }
@@ -682,10 +709,14 @@ async fn save_full(
     let mut bind_addr_moved = false;
     if let Some(addr) = p.bind_addr {
         let addr = addr.trim().to_string();
-        addr.parse::<std::net::SocketAddr>()
-            .map_err(|_| format!("'{addr}' is not a valid bind address (host:port)"))?;
+        addr.parse::<std::net::SocketAddr>().map_err(|_| {
+            Refusal::invalid(
+                "bind_addr",
+                format!("'{addr}' is not a valid bind address (host:port)"),
+            )
+        })?;
         if addr != s.bind_addr {
-            notes.push("bind address changes take effect after an app restart".into());
+            notes.push("Bind address changes take effect after an app restart".into());
             bind_addr_moved = true;
         }
         s.bind_addr = addr;
@@ -707,7 +738,7 @@ async fn save_full(
     notes.extend(tls_saved.notes);
     if let Some(a) = p.accounts {
         if !a.apply(&mut s.accounts)?.is_empty() {
-            notes.push("a session's lifetime applies to sessions signed in from now on".into());
+            notes.push("A session's lifetime applies to sessions signed in from now on".into());
         }
     }
     let origin_moved_by_public_url = tls_saved.origin_moved;
@@ -729,18 +760,22 @@ async fn save_full(
     }
     if let Some(v) = p.documents_job_retention_days {
         if v < 0 {
-            return Err(
-                format!("documents_job_retention_days {v} is negative; 0 keeps the jobs").into(),
-            );
+            return Err(Refusal::invalid(
+                "documents_job_retention_days",
+                format!("A retention of {v} days is negative; 0 keeps the jobs"),
+            ));
         }
         s.documents.job_retention_days = v;
     }
     if let Some(v) = p.documents_asr_alias {
         let v = v.trim().to_string();
         if !v.is_empty() {
-            crate::ops::validate_stt_alias(st, &v)
-                .await
-                .map_err(|e| format!("documents_asr_alias: {e}"))?;
+            crate::ops::validate_stt_alias(st, &v).await.map_err(|e| {
+                Refusal::invalid(
+                    "documents_asr_alias",
+                    format!("The transcription model: {e}"),
+                )
+            })?;
         }
         s.documents.asr_alias = v;
     }
@@ -750,8 +785,9 @@ async fn save_full(
     if let Some(v) = p.currency {
         let v = v.trim().to_string();
         if v.is_empty() {
-            return Err(bad_request(
-                "currency cannot be empty — it is the label every amount is shown under",
+            return Err(Refusal::invalid(
+                "currency",
+                "The currency cannot be empty: it is the label every amount is shown under",
             ));
         }
         s.currency = v;
@@ -763,9 +799,12 @@ async fn save_full(
         // non-empty name is checked, and checked now rather than at the first
         // read of the Usage page.
         if !v.is_empty() {
-            st.snapshot()
-                .resolve(&v)
-                .map_err(|e| format!("local_reference_alias '{v}': {e}"))?;
+            st.snapshot().resolve(&v).map_err(|e| {
+                Refusal::invalid(
+                    "local_reference_alias",
+                    format!("The local reference '{v}': {e}"),
+                )
+            })?;
         }
         s.local_reference_alias = v;
     }
@@ -776,8 +815,8 @@ async fn save_full(
         s.global_budget_period = BudgetPeriod::parse(&v);
     }
     if let Some(v) = p.quota_recheck_seconds {
-        s.quota_recheck_seconds =
-            crate::ops::validate_quota_recheck_seconds(v).map_err(bad_request)?;
+        s.quota_recheck_seconds = crate::ops::validate_quota_recheck_seconds(v)
+            .map_err(|m| Refusal::invalid("quota_recheck_seconds", m))?;
     }
     if let Some(v) = p.max_body_mb {
         s.max_body_mb = v;
@@ -805,17 +844,24 @@ async fn save_full(
         s.chat_profile = crate::ops::validate_chat_profile(&st.snapshot(), v)?;
     }
     if let Some(v) = p.chat_pdf_mode {
-        s.chat_pdf_mode = crate::ops::validate_chat_pdf_mode(&v)?;
+        s.chat_pdf_mode = crate::ops::validate_chat_pdf_mode(&v)
+            .map_err(|m| Refusal::invalid("chat_pdf_mode", m))?;
     }
     if let Some(v) = p.chat_stt_alias {
         let v = v.trim().to_string();
         if !v.is_empty() {
-            crate::ops::validate_stt_alias(st, &v).await?;
+            crate::ops::validate_stt_alias(st, &v)
+                .await
+                .map_err(|m| Refusal::invalid("chat_stt_alias", m))?;
         }
         s.chat_stt_alias = v;
     }
     if let Some(v) = p.chat_kb_budget_tokens {
-        s.chat_kb_budget_tokens = crate::ops::validate_chat_kb_budget(v)?;
+        s.chat_kb_budget_tokens = crate::ops::validate_chat_kb_budget(v)
+            .map_err(|m| Refusal::invalid("chat_kb_budget_tokens", m))?;
+    }
+    if let Some(v) = p.chat_titles_from_cloud {
+        s.chat_titles_from_cloud = v;
     }
     let media_changed = match &p.chat_media_defaults {
         Some(m) => {
@@ -843,8 +889,12 @@ async fn save_full(
     )
     .await?;
     if let Some(v) = p.self_admin {
-        s.self_admin =
-            SelfAdmin::parse(&v).ok_or_else(|| format!("unknown self-admin mode '{v}'"))?;
+        s.self_admin = SelfAdmin::parse(&v).ok_or_else(|| {
+            Refusal::invalid(
+                "self_admin",
+                format!("Unknown self-admin mode '{v}' (off, read_only or full)"),
+            )
+        })?;
     }
     if let Some(v) = p.sampling_alias {
         s.sampling_alias = v.trim().to_string();
@@ -854,8 +904,9 @@ async fn save_full(
     }
     if let Some(v) = p.responses_timeout_seconds {
         if v == 0 {
-            return Err(bad_request(
-                "responses time limit of 0 would expire before the first turn",
+            return Err(Refusal::invalid(
+                "responses_timeout_seconds",
+                "A time limit of 0 would expire before the first turn",
             ));
         }
         s.responses_timeout_seconds = v;
@@ -871,15 +922,19 @@ async fn save_full(
     }
     if let Some(v) = p.docs_ingest_reply_tokens {
         if v == 0 {
-            return Err(bad_request(
-                "an extraction reply budget of 0 leaves no room for an answer",
+            return Err(Refusal::invalid(
+                "docs_ingest_reply_tokens",
+                "An extraction reply budget of 0 leaves no room for an answer",
             ));
         }
         s.docs_ingest_reply_tokens = v;
     }
     if let Some(v) = p.docs_embed_batch {
         if v == 0 {
-            return Err(bad_request("an embed batch of 0 would never send anything"));
+            return Err(Refusal::invalid(
+                "docs_embed_batch",
+                "An embed batch of 0 would never send anything",
+            ));
         }
         s.docs_embed_batch = v;
     }
@@ -895,9 +950,9 @@ async fn save_full(
         // so only a non-empty name is checked — and it is checked now rather
         // than at the first query, where it would surface as a skipped stage.
         if !v.is_empty() {
-            st.snapshot()
-                .resolve(&v)
-                .map_err(|e| format!("docs rerank model '{v}': {e}"))?;
+            st.snapshot().resolve(&v).map_err(|e| {
+                Refusal::invalid("docs_rerank_model", format!("The rerank model '{v}': {e}"))
+            })?;
         }
         s.docs_rerank_model = v;
     }
@@ -935,7 +990,10 @@ async fn save_full(
         );
     }
     if let Some(v) = p.container_prefix {
-        let v = validate_container_prefix(&v)?;
+        let v = validate_container_prefix(&v).map_err(|r| Refusal {
+            field: Some("container_prefix".into()),
+            ..Refusal::from(r)
+        })?;
         // The boot refusal's rule, on the write as well (chat-voice WP11
         // review m1): a dev instance holds production's model ids, so its
         // next start under the production prefix would `--replace` the
@@ -943,6 +1001,7 @@ async fn save_full(
         if let Some(why) = crate::config::dev_prefix_refusal(st.dev(), &v) {
             return Err(Refusal {
                 status: StatusCode::BAD_REQUEST,
+                field: Some("container_prefix".into()),
                 code: "dev_production_prefix",
                 message: why,
             });
@@ -960,15 +1019,16 @@ async fn save_full(
             let running = st.runtime().list().len();
             if running > 0 {
                 notes.push(format!(
-                    "container name prefix changed while {running} model container(s) are \
-                     running — they keep the old prefix until they are restarted, and \
-                     reconciliation under the new prefix will not recognise them; stop the \
-                     running models (Overview → stop, or lmgw__container action=stop) before \
-                     or right after this change"
+                    "The container name prefix changed while {} {} running: they keep the old \
+                     prefix until they are restarted, and reconciliation under the new prefix \
+                     will not recognise them. Stop the running models (Overview → stop, or \
+                     lmgw__container action=stop) before or right after this change",
+                    crate::ops::counted(running, "model container", "model containers"),
+                    if running == 1 { "is" } else { "are" }
                 ));
             } else {
                 notes.push(
-                    "container name prefix changed — it applies to the next container each \
+                    "The container name prefix changed: it applies to the next container each \
                      model starts"
                         .into(),
                 );
@@ -978,7 +1038,10 @@ async fn save_full(
     }
     let mut origin_suffix_moved = false;
     if let Some(v) = p.agent_origin_suffix {
-        let v = validate_origin_suffix(&v)?;
+        let v = validate_origin_suffix(&v).map_err(|r| Refusal {
+            field: Some("agent_origin_suffix".into()),
+            ..Refusal::from(r)
+        })?;
         // The other direction of the manifest-write check (origins §4.1): a
         // suffix that is part of an address this gateway answers on would let
         // an agent named like that address's first label be served at the
@@ -988,6 +1051,7 @@ async fn save_full(
         if let Some(why) = crate::agents::service::origin_suffix_refusal(&v, &s) {
             return Err(Refusal {
                 status: StatusCode::BAD_REQUEST,
+                field: Some("agent_origin_suffix".into()),
                 code: "origin_suffix_shadows_gateway",
                 message: why,
             });
@@ -996,7 +1060,7 @@ async fn save_full(
             origin_suffix_moved = true;
             s.agent_origin_suffix = v;
             notes.push(format!(
-                "agent UIs are served at {} from now on",
+                "Agent UIs are served at {} from now on",
                 crate::agents::service::agent_origin(
                     &s,
                     st.snapshot().serving_tls.as_ref(),
@@ -1014,6 +1078,7 @@ async fn save_full(
         {
             return Err(Refusal {
                 status: StatusCode::BAD_REQUEST,
+                field: Some("public_url".into()),
                 code: "origin_suffix_shadows_gateway",
                 message: format!(
                     "the public URL {} makes the agent origin suffix shadow the dashboard: {why}",
@@ -1030,7 +1095,7 @@ async fn save_full(
         let v = if v.is_empty() {
             let d = crate::config::Settings::default().agent_script_image;
             notes.push(format!(
-                "agent script image cleared — back to the shipped default {d}"
+                "The agent script image is cleared: back to the shipped default {d}"
             ));
             d
         } else {
@@ -1040,22 +1105,28 @@ async fn save_full(
             // an argv nobody wrote. Refused here, where the owner is looking,
             // rather than at the first Start of a script step.
             if v.starts_with('-') {
-                return Err(bad_request(format!(
-                    "agent_script_image is '{v}'; an image reference cannot start with '-' — \
-                     podman would read it as a flag"
-                )));
+                return Err(Refusal::invalid(
+                    "agent_script_image",
+                    format!(
+                        "The image reference '{v}' cannot start with '-': podman would read it \
+                         as a flag"
+                    ),
+                ));
             }
             if v.split_whitespace().count() > 1 {
-                return Err(bad_request(format!(
-                    "agent_script_image is '{v}'; an image reference is one word — it is passed \
-                     to podman as a single argument, not a command line"
-                )));
+                return Err(Refusal::invalid(
+                    "agent_script_image",
+                    format!(
+                        "The image reference '{v}' is more than one word: it is passed to \
+                         podman as a single argument, not a command line"
+                    ),
+                ));
             }
             v
         };
         if v != s.agent_script_image {
             notes.push(format!(
-                "agent script image is now {v} — it applies to the next script step that runs"
+                "The agent script image is now {v}: it applies to the next script step that runs"
             ));
             s.agent_script_image = v;
         }
@@ -1079,7 +1150,7 @@ async fn save_full(
             match crate::backends::paths::tmpfs_refusal(&effective) {
                 Some(why) => notes.push(why),
                 None => notes.push(format!(
-                    "builds now use {} — mirrors and logs already under the old directory \
+                    "Builds now use {}: mirrors and logs already under the old directory \
                      stay there",
                     effective.display()
                 )),
@@ -1094,7 +1165,7 @@ async fn save_full(
     if let Some(r) = p.router {
         r.apply(&mut s.router);
         notes.push(
-            "chat class definition changed — running chat models keep the previous one until \
+            "The chat class definition changed: running chat models keep the previous one until \
              they restart"
                 .into(),
         );
@@ -1102,7 +1173,7 @@ async fn save_full(
     if let Some(r) = p.aux_router {
         r.apply(&mut s.aux_router);
         notes.push(
-            "aux class definition changed — running aux models keep the previous one until they \
+            "The aux class definition changed: running aux models keep the previous one until they \
              restart"
                 .into(),
         );
@@ -1115,9 +1186,12 @@ async fn save_full(
         if let Some(v) = a.voice_transcribe_alias.take() {
             let v = v.trim().to_string();
             if !v.is_empty() {
-                crate::ops::validate_stt_alias(st, &v)
-                    .await
-                    .map_err(|e| format!("audio.voice_transcribe_alias: {e}"))?;
+                crate::ops::validate_stt_alias(st, &v).await.map_err(|e| {
+                    Refusal::invalid(
+                        "audio.voice_transcribe_alias",
+                        format!("The voice transcription model: {e}"),
+                    )
+                })?;
             }
             s.audio.voice_transcribe_alias = v;
         }
@@ -1130,7 +1204,7 @@ async fn save_full(
         a.apply(&mut s.audio);
         if serde_json::to_value(&s.audio).ok() != before {
             notes.push(
-                "audio class definition changed — running audio models keep the previous one \
+                "The audio class definition changed: running audio models keep the previous one \
                  until they restart"
                     .into(),
             );
@@ -1140,7 +1214,7 @@ async fn save_full(
     if let Some(i) = p.image {
         i.apply(&mut s.image);
         notes.push(
-            "image class definition changed — running image models keep the previous one until \
+            "The image class definition changed: running image models keep the previous one until \
              they restart"
                 .into(),
         );
@@ -1197,7 +1271,7 @@ async fn save_full(
                 // Dropped without a commit: nothing of this save is kept.
                 *row_changed = Some(w.model_id.clone());
                 return Err(bad_request(format!(
-                    "model '{}' changed while its settings were being switched, so nothing was \
+                    "Model '{}' changed while its settings were being switched, so nothing was \
                      changed; check again and switch again",
                     w.model_id
                 )));
@@ -1219,7 +1293,9 @@ async fn save_full(
             // A dev instance on a models dir outside its data dir saves the
             // setting, creates nothing there, and says so.
             if let Err(why) = st.refuse_shared_models_dir(std::path::Path::new(&root)) {
-                notes.push(format!("the loras/upscalers dirs were not created: {why}"));
+                notes.push(format!(
+                    "The LoRA and upscaler folders were not created: {why}"
+                ));
             } else {
                 for (_, sub) in crate::runtime::image::DEFAULT_DIRS {
                     let dir = std::path::Path::new(&root).join(sub);
@@ -1229,7 +1305,7 @@ async fn save_full(
                         // mount it) and worth naming, because the first start
                         // will fail on it otherwise with sd-server's own
                         // filesystem exception instead of this sentence.
-                        notes.push(format!("could not create {root}/{sub}: {e}"));
+                        notes.push(format!("Could not create {root}/{sub}: {e}"));
                     }
                 }
             }
@@ -1260,7 +1336,7 @@ async fn save_full(
     }
     if let Some(e) = published.reload_failed {
         notes.push(format!(
-            "the rest of the configuration could not be reloaded ({e}); these settings apply \
+            "The rest of the configuration could not be reloaded ({e}): these settings apply \
              now, and the rest at the next reload"
         ));
     }
@@ -1271,7 +1347,7 @@ async fn save_full(
         // port nothing is listening on — across restarts, because nothing else
         // re-derives it.
         crate::agents::service::resync_all(st).await;
-        notes.push("each agent's own MCP registration was re-pointed at the new address".into());
+        notes.push("Each agent's own MCP registration was re-pointed at the new address".into());
         // A stored `dev_url` was checked against the *old* bind address, and
         // one of the things that check refuses is lmgw's own port — pointing
         // an agent's origin at the gateway makes it proxy the dashboard through
@@ -1281,7 +1357,7 @@ async fn save_full(
         let cleared = crate::agents::service::revalidate_dev_urls(st, &s.bind_addr).await;
         if !cleared.is_empty() {
             notes.push(format!(
-                "the dev server override was cleared on {} — {}",
+                "The dev server override was cleared on {}: {}",
                 if cleared.len() == 1 {
                     "one agent".to_string()
                 } else {
@@ -1305,17 +1381,40 @@ async fn save_full(
                 .await;
         if !stopped.is_empty() {
             notes.push(format!(
-                "{} app container(s) were stopped because they were started under the old \
-                 origin ({}); the next request to an agent's origin starts it again",
-                stopped.len(),
+                "{} {} stopped because {} started under the old origin ({}): the next \
+                 request to an agent's origin starts it again",
+                crate::ops::counted(stopped.len(), "app container", "app containers"),
+                if stopped.len() == 1 { "was" } else { "were" },
+                if stopped.len() == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                },
                 stopped.join(", ")
             ));
         }
     }
+    // Each note a sentence of its own: the ones other modules make start
+    // lower case, and some end with their own stop. One that starts with a
+    // setting's key ("devices.port is written …") keeps the key as it is.
     let message = if notes.is_empty() {
-        "settings saved".to_string()
+        "Settings saved".to_string()
     } else {
-        format!("settings saved — {}", notes.join("; "))
+        let notes: Vec<String> = notes
+            .iter()
+            .map(|n| {
+                let n = n.trim().trim_end_matches('.');
+                let first = n.split_whitespace().next().unwrap_or_default();
+                if first.contains(['.', '_']) {
+                    return n.to_string();
+                }
+                let mut c = n.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        format!("Settings saved. {}", notes.join(". "))
     };
     answer(dto::MessageAck::new(message))
 }
@@ -1335,39 +1434,39 @@ fn validate_origin_suffix(raw: &str) -> Result<String, String> {
     let v = raw.trim().trim_end_matches('.').to_ascii_lowercase();
     if v.is_empty() {
         return Err(
-            "the agent origin suffix cannot be empty — it is the DNS suffix every agent's UI is \
+            "The agent origin suffix cannot be empty: it is the DNS suffix every agent's UI is \
              served under (default 'localhost')"
                 .into(),
         );
     }
     if v.contains("://") || v.contains('/') {
         return Err(format!(
-            "agent origin suffix '{v}' is a DNS name, not a URL — no scheme and no path, just \
+            "Agent origin suffix '{v}' is a DNS name, not a URL: no scheme and no path, just \
              the suffix (for example 'localhost' or 'lmgw.example')"
         ));
     }
     if v.contains(':') {
         return Err(format!(
-            "agent origin suffix '{v}' carries a port — the port is lmgw's own bind port and is \
-             added for you; give the name alone"
+            "Agent origin suffix '{v}' carries a port: the port is lmgw's own bind port and is \
+             added for you, so give the name alone"
         ));
     }
     for label in v.split('.') {
         if label.is_empty() {
             return Err(format!(
-                "agent origin suffix '{v}' has an empty label — labels are joined by a single '.'"
+                "Agent origin suffix '{v}' has an empty label: labels are joined by a single '.'"
             ));
         }
         if label.len() > 63 {
             return Err(format!(
-                "agent origin suffix '{v}': the label '{label}' is {} characters and a DNS label \
+                "Agent origin suffix '{v}': the label '{label}' is {} characters and a DNS label \
                  is at most 63",
                 label.len()
             ));
         }
         if label.starts_with('-') || label.ends_with('-') {
             return Err(format!(
-                "agent origin suffix '{v}': the label '{label}' cannot start or end with '-'"
+                "Agent origin suffix '{v}': the label '{label}' cannot start or end with '-'"
             ));
         }
         if let Some(bad) = label
@@ -1375,7 +1474,7 @@ fn validate_origin_suffix(raw: &str) -> Result<String, String> {
             .find(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && *c != '-')
         {
             return Err(format!(
-                "agent origin suffix '{v}': the label '{label}' contains '{bad}' — a DNS label is \
+                "Agent origin suffix '{v}': the label '{label}' contains '{bad}': a DNS label is \
                  letters, digits and '-'"
             ));
         }
@@ -1399,14 +1498,14 @@ fn validate_container_prefix(raw: &str) -> Result<String, String> {
     let v = raw.trim();
     if v.is_empty() {
         return Err(
-            "the container name prefix cannot be empty — it is the first component of \
+            "The container name prefix cannot be empty: it is the first component of \
                     every container's name (default 'lmgw')"
                 .into(),
         );
     }
     if v.starts_with('-') || v.ends_with('-') {
         return Err(format!(
-            "container name prefix '{v}' cannot start or end with '-'"
+            "Container name prefix '{v}' cannot start or end with '-'"
         ));
     }
     if let Some(bad) = v
@@ -1414,7 +1513,7 @@ fn validate_container_prefix(raw: &str) -> Result<String, String> {
         .find(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && *c != '-')
     {
         return Err(format!(
-            "container name prefix '{v}' contains '{bad}' — use lower-case letters, digits and \
+            "Container name prefix '{v}' contains '{bad}': use lower-case letters, digits and \
              '-' only"
         ));
     }
@@ -1429,7 +1528,7 @@ fn validate_container_prefix(raw: &str) -> Result<String, String> {
 /// sorted, as they were when these answers were built as maps, so the bytes on
 /// the wire stay as they were.
 fn answer<T: Serialize>(typed: T) -> Result<Value, Refusal> {
-    serde_json::to_value(typed).map_err(|e| bad_request(format!("serializing the answer: {e}")))
+    serde_json::to_value(typed).map_err(|e| bad_request(format!("Serializing the answer: {e}")))
 }
 
 /// An op-level input error in the shape every other op's has: `400 op_failed`,
@@ -1439,6 +1538,7 @@ fn answer<T: Serialize>(typed: T) -> Result<Value, Refusal> {
 fn bad_request(message: impl Into<String>) -> Refusal {
     Refusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code: "op_failed",
         message: message.into(),
     }
@@ -1452,6 +1552,7 @@ fn bad_request(message: impl Into<String>) -> Refusal {
 fn refuse_owner(message: impl Into<String>) -> Refusal {
     Refusal {
         status: StatusCode::BAD_REQUEST,
+        field: None,
         code: "refuse_owner",
         message: message.into(),
     }
@@ -1468,7 +1569,7 @@ fn key_by_id(st: &SharedState, id: i64) -> Result<ApiKey, Refusal> {
         .cloned()
         .ok_or_else(|| {
             bad_request(format!(
-                "no key with id {id} — pass the id the Keys table (or lmgw__usage) shows"
+                "No key with id {id}: pass the id the Keys table (or lmgw__usage) shows"
             ))
         })
 }
@@ -1495,7 +1596,7 @@ pub(super) async fn key_op(
     let id = |args: &Map<String, Value>| {
         args.get("id")
             .and_then(Value::as_i64)
-            .ok_or_else(|| bad_request("pass id"))
+            .ok_or_else(|| bad_request("An id is needed"))
     };
     // Door keys belong to their account (headless server design §5.1).
     if matches!(name, "key_reveal" | "key_rotate" | "key_set" | "key_delete") {
@@ -1528,18 +1629,23 @@ pub(super) async fn key_op(
                 .get("self_admin")
                 .is_some_and(|v| !v.is_null() && v.as_str().map(str::trim) != Some("off"))
             {
-                return Err(bad_request(
-                    "self_admin is a paired device's level (kind 'device'); an owner key \
+                return Err(Refusal::invalid(
+                    "self_admin",
+                    "The admin-tools level is a paired device's (kind 'device'); an owner key \
                      uses lmgw's admin tools as the owner, and a client key never",
                 ));
             }
-            let device_tools =
-                match args.get("device_tools") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(
-                        |e| bad_request(format!("device_tools is a list of labels: {e}")),
-                    )?),
-                };
+            let device_tools = match args.get("device_tools") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    serde_json::from_value::<Vec<String>>(v.clone()).map_err(|e| {
+                        Refusal::invalid(
+                            "device_tools",
+                            format!("The device tools are a list of labels: {e}"),
+                        )
+                    })?,
+                ),
+            };
             let scope = KeyPatch {
                 scope_mode: str_arg(&args, "scope_mode"),
                 scope_patterns: str_arg(&args, "scope_patterns"),
@@ -1581,7 +1687,7 @@ pub(super) async fn key_op(
             answer(device_keys::confirm(st, &key, &args).await?)
         }
         "device_ca_rotate" => answer(device_keys::ca_rotate(st).await?),
-        other => Err(bad_request(format!("unknown op '{other}'"))),
+        other => Err(bad_request(format!("Unknown op '{other}'"))),
     }
 }
 
@@ -1591,7 +1697,7 @@ fn device_by_id(st: &SharedState, id: i64) -> Result<ApiKey, Refusal> {
     let key = key_by_id(st, id)?;
     if key.kind != ApiKeyKind::Device {
         return Err(bad_request(format!(
-            "'{}' is not a device — the device ops take a paired device's id",
+            "'{}' is not a device: the device ops take a paired device's id",
             key.name
         )));
     }
@@ -1624,18 +1730,19 @@ pub async fn key_create(
 ) -> Result<dto::KeyCreated, Refusal> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(bad_request("key name is required"));
+        return Err(Refusal::invalid("name", "A name is needed"));
     }
     let owner = match kind.trim() {
         "" | "client" | "key" => false,
         "owner" => true,
         other => {
-            return Err(bad_request(format!(
-                "unknown key kind '{other}' — 'client', 'owner' or 'device'"
-            )))
+            return Err(Refusal::invalid(
+                "kind",
+                format!("Unknown key kind '{other}': 'client', 'owner' or 'device'"),
+            ))
         }
     };
-    let scoped = crate::ops::validate_create_scope(&scope).map_err(bad_request)?;
+    let scoped = crate::ops::validate_create_scope(&scope)?;
     if owner && scoped {
         return Err(refuse_owner(crate::ops::REFUSE_OWNER_POLICY));
     }
@@ -1651,19 +1758,23 @@ pub async fn key_create(
         name.to_string()
     };
     if name == "owner:" {
-        return Err(bad_request("key name is required"));
+        return Err(Refusal::invalid("name", "A name is needed"));
     }
     if owner {
-        doors::refuse_reserved_name(&name)?;
+        doors::refuse_reserved_name(&name).map_err(|r| Refusal {
+            field: Some("name".into()),
+            ..r
+        })?;
     }
     // `api_keys.name` is UNIQUE, so this is also enforced by the database —
     // but the owner path writes through an UPSERT (rotation's primitive), and
     // an UPSERT on a taken name would silently rewrite that row's credential
     // instead of refusing. Checked here, once, for both kinds.
     if st.snapshot().api_keys.iter().any(|k| k.name == name) {
-        return Err(bad_request(format!(
-            "a key named '{name}' already exists — pick another name"
-        )));
+        return Err(Refusal::taken(
+            "name",
+            format!("A key named '{name}' exists already: pick another name"),
+        ));
     }
 
     if owner {
@@ -1676,12 +1787,13 @@ pub async fn key_create(
         let id = token::set_owner_key_for(st, &name, &plaintext, true, made_by)
             .await
             .map_err(bad_request)?;
+        st.telemetry.keys(id, "created");
         return Ok(dto::KeyCreated {
             ok: true,
             id,
             message: format!(
-                "owner key '{name}' created — it holds every capability, and stays copyable on \
-                 Usage → Keys"
+                "Owner key '{name}' created. It holds every capability and stays copyable \
+                 under Usage → Keys & budgets"
             ),
             name,
             // Stored, unlike a client key's: an owner key is handed back by
@@ -1703,21 +1815,24 @@ pub async fn key_create(
         st.reload_snapshot()
             .await
             .map_err(|e| bad_request(e.to_string()))?;
+        // The pages that list or count keys read them again (the Overview's
+        // setup list ticks "Connect an app or Kai" with it).
+        st.telemetry.keys(id, "created");
         if scoped {
             // Validated above, so this can only fail on the database; the key
             // then exists unscoped, and the error says so rather than hiding it.
             let patch = KeyPatch { id, ..scope };
             if let Err(e) = crate::ops::key_set(st, patch).await {
                 return Err(bad_request(format!(
-                    "key '{name}' (id {id}) was created but its scope was not saved: {e} — set \
-                     it with key_set before using the key"
+                    "Key '{name}' (id {id}) was created, but its scope was not saved: {e}. Set \
+                     its scope on its page before using the key"
                 )));
             }
         }
         Ok(dto::KeyCreated {
             ok: true,
             id,
-            message: format!("key '{name}' created — copy it now, it is not shown again"),
+            message: format!("Key '{name}' created. Copy it now: it is not shown again"),
             name,
             // Shown exactly once; only the hash is stored.
             key: plaintext,
@@ -1781,7 +1896,7 @@ pub async fn key_delete(st: &SharedState, id: i64) -> Result<dto::MessageAck, Re
             crate::transfers::device_ended(st, key.id, &key.name, true).await;
         }
         reloaded.map_err(|e| bad_request(e.to_string()))?;
-        Ok::<_, Refusal>(dto::MessageAck::new("key revoked"))
+        Ok::<_, Refusal>(dto::MessageAck::new(format!("Key '{}' revoked", key.name)))
     })
     .await?
 }
@@ -1799,21 +1914,21 @@ fn owner_plaintext(key: &ApiKey) -> Result<String, Refusal> {
             .map(|s| s.expose().to_string())
             .ok_or_else(|| {
                 bad_request(format!(
-                    "owner key '{}' has no stored plaintext — rotate it to mint one",
+                    "Owner key '{}' has no stored plaintext: rotate it to mint one",
                     key.name
                 ))
             }),
         ApiKeyKind::Agent => Err(bad_request(format!(
-            "'{}' is an agent token: copy or rotate it on the agent's own page",
+            "'{}' is an agent key: copy or rotate it on the agent's own page",
             key.name
         ))),
         ApiKeyKind::Internal => Err(bad_request(format!(
-            "'{}' is an internal identity, not a credential — there is nothing to reveal",
+            "'{}' is an internal identity, not a credential: there is nothing to reveal",
             key.name
         ))),
         ApiKeyKind::Key => Err(bad_request(format!(
-            "'{}' is a client key: only its hash is stored, so it cannot be shown again — \
-             create a new one",
+            "'{}' is a client key: only its hash is stored, so it cannot be shown again. \
+             Create a new one",
             key.name
         ))),
         ApiKeyKind::Device => Err(device_keys::reveal_refusal(key)),
@@ -1876,15 +1991,15 @@ pub async fn key_rotate(st: &SharedState, id: i64) -> Result<dto::KeySecret, Ref
     })
     .await??;
     let mut message = if key.name == token::OWNER_DASHBOARD {
-        "the dashboard key is rotated — every other open tab lands on the login view".to_string()
+        "The dashboard key is rotated: every other open tab lands on the sign-in view".to_string()
     } else {
-        format!("'{}' is rotated — the old value no longer works", key.name)
+        format!("'{}' is rotated: the old value no longer works", key.name)
     };
     // The new value goes back either way: it is written, and a failed
     // reload is said beside it.
     if let Err(e) = reloaded {
         message.push_str(&format!(
-            " (the key is written, but the configuration could not be reloaded: {e} — it takes \
+            " (the key is written, but the configuration could not be reloaded: {e}. It takes \
              effect at the next reload)"
         ));
     }
@@ -1912,13 +2027,13 @@ pub async fn update_check(st: &SharedState) -> Result<dto::MessageAck, String> {
         // (`update::cannot_install`).
         Ok(Some(info)) => {
             let found = format!(
-                "update available: {} (you have {})",
+                "Update available: {} (you have {})",
                 info.manifest.version, info.current
             );
             Ok(dto::MessageAck::new(
                 match crate::update::cannot_install(&info) {
                     Some(why) => format!("{found}. {why}"),
-                    None => format!("{found} — install it from the tray menu"),
+                    None => format!("{found}. Install it from the tray menu"),
                 },
             ))
         }
@@ -1926,8 +2041,8 @@ pub async fn update_check(st: &SharedState) -> Result<dto::MessageAck, String> {
             if st.deployment().is_container() {
                 st.set_update_notice(None);
             }
-            Ok(dto::MessageAck::new(format!("up to date ({current})")))
+            Ok(dto::MessageAck::new(format!("Up to date ({current})")))
         }
-        Err(e) => Err(format!("update check failed: {e}")),
+        Err(e) => Err(format!("Update check failed: {e}")),
     }
 }

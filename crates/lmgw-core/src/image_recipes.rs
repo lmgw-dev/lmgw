@@ -53,6 +53,10 @@
 use lmgw_api_types::chat_media::PromptStyle;
 use serde_json::{Map, Value};
 
+/// The video pipelines' rows: Wan 2.1 and 2.2, LTX-2.3, HunyuanVideo 1.5,
+/// MiniMax-H3 and LingBot-Video (video-generation design §2).
+mod video;
+
 /// One alternative file for a component — the quantizations a repo actually
 /// ships, so the "which quant?" question is answered from the repo's own tree
 /// rather than by trying names against the hub.
@@ -265,21 +269,24 @@ impl ImageRecipe {
     }
 }
 
-/// The shipped list. Adding a family is a literal here, not a schema change
-/// (§7.2).
+/// The shipped list: this module's rows, then the video pipelines' own
+/// ([`video`]). Adding a family is a literal in one of the two, not a schema
+/// change (§7.2).
 pub fn all() -> &'static [ImageRecipe] {
-    RECIPES
+    static ALL: std::sync::LazyLock<Vec<ImageRecipe>> =
+        std::sync::LazyLock::new(|| RECIPES.iter().chain(video::RECIPES).copied().collect());
+    &ALL
 }
 
 /// One recipe by key.
 pub fn find(key: &str) -> Option<&'static ImageRecipe> {
     let key = key.trim();
-    RECIPES.iter().find(|r| r.key == key)
+    all().iter().find(|r| r.key == key)
 }
 
 /// Every shipped key, for a refusal that lists what *is* known.
 pub fn keys() -> Vec<&'static str> {
-    RECIPES.iter().map(|r| r.key).collect()
+    all().iter().map(|r| r.key).collect()
 }
 
 /// The other recipes that name this exact `(repo, file)`, by display name.
@@ -294,7 +301,7 @@ pub fn keys() -> Vec<&'static str> {
 ///
 /// `key` is the recipe asking, and is never in the answer.
 pub fn shared_with(key: &str, repo: &str, file: &str) -> Vec<&'static str> {
-    RECIPES
+    all()
         .iter()
         .filter(|r| r.key != key)
         .filter(|r| {
@@ -322,7 +329,7 @@ pub fn match_path(rel: &str) -> Option<(&'static ImageRecipe, &'static ImageReci
     if parts.len() >= 3 {
         let repo = parts[..2].join("/");
         let file = parts[2..].join("/");
-        for r in RECIPES {
+        for r in all() {
             for c in r.components {
                 if c.repo == repo && c.names_file(&file) {
                     return Some((r, c));
@@ -331,7 +338,7 @@ pub fn match_path(rel: &str) -> Option<(&'static ImageRecipe, &'static ImageReci
         }
     }
     let base = rel.rsplit('/').next().unwrap_or(rel);
-    for r in RECIPES {
+    for r in all() {
         for c in r.components {
             let c_base = |f: &str| f.rsplit('/').next().unwrap_or(f) == base;
             if c_base(c.file) || c.alternatives.iter().any(|a| c_base(a.file)) {
@@ -1445,10 +1452,10 @@ static RECIPES: &[ImageRecipe] = &[
     ImageRecipe {
         key: "wan2.1-t2v-1.3b",
         display_name: "Wan 2.1 T2V 1.3B",
-        description: "The one video pipeline here: a prompt to a short 832×480 clip. Wan \
-                      needs sd-server's vid_gen mode even for a single frame, so this row is \
-                      vid_gen only — lmgw publishes it as video_generation, and what comes \
-                      back from the generations route is an encoded clip rather than a still.",
+        description: "The smallest video pipeline here: a prompt to a short 832×480 clip. \
+                      Wan needs sd-server's vid_gen mode even for a single frame, so this row \
+                      is vid_gen only: lmgw publishes it as video_generation, the image routes \
+                      refuse it, and its clips are made in the Video lab.",
         components: &[
             ImageRecipeComponent {
                 role: "diffusion_model",
@@ -1456,9 +1463,8 @@ static RECIPES: &[ImageRecipe] = &[
                 file: "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
                 size_bytes: 2_838_303_560,
                 gated: false,
-                note: "the smallest Wan there is — the 14B variants and every Wan 2.2 are a \
-                       different order of card, which is why the small one is the row that \
-                       ships",
+                note: "the smallest Wan there is: the 14B variants and Wan 2.2 A14B, which \
+                       have rows of their own, are a different order of card",
                 alternatives: &[ImageRecipeAlternative {
                     file: "split_files/diffusion_models/wan2.1_t2v_1.3B_bf16.safetensors",
                     size_bytes: 2_838_104_528,
@@ -1511,6 +1517,7 @@ static RECIPES: &[ImageRecipe] = &[
             ("cfg_scale", RecipeArg::Float(6.0)),
             ("flow_shift", RecipeArg::Float(3.0)),
             ("video_frames", RecipeArg::Int(33)),
+            ("fps", RecipeArg::Int(16)),
             ("diffusion_fa", RecipeArg::Switch),
             ("width", RecipeArg::Int(832)),
             ("height", RecipeArg::Int(480)),
@@ -1518,11 +1525,14 @@ static RECIPES: &[ImageRecipe] = &[
         modes: &["vid_gen"],
         edit: false,
         prompt_style: PromptStyle::Natural,
-        vram_note: "Not measured yet. 8.4 GiB of files, none of them shared with any \
-                    other row. Every arg is the upstream docs' 1.3B example — 33 frames at \
-                    832×480, cfg-scale 6.0, flow-shift 3.0 — and upstream's own example also \
-                    passes a long Chinese negative prompt that a row cannot carry, so set \
-                    args.negative_prompt from the docs if the output disappoints.",
+        vram_note: "Not measured yet. 8.4 GiB of files; the VAE and the umT5 encoder are \
+                    shared with the other Wan rows. Every arg is the upstream docs' 1.3B example — 33 frames at \
+                    832×480, cfg-scale 6.0, flow-shift 3.0 — but fps 16, Wan's own rate, which \
+                    upstream's server recipe sets where sd-server's default is 24 (added \
+                    2026-12-11: without it a clip played half again too fast). Upstream's \
+                    example also passes a long Chinese negative prompt that a row cannot \
+                    carry, so set args.negative_prompt from the docs if the output \
+                    disappoints.",
     },
 ];
 

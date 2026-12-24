@@ -164,11 +164,11 @@ impl BenchContainer<'_> {
         let mut next_exit_check = Instant::now() + EXIT_POLL;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
+            // Worded as a model's own start is: no address or port.
             if left.is_zero() {
-                return Err(LoadError::Failed(format!(
-                    "no HTTP 200 from {url} within the load timeout ({timeout:?}, {})",
-                    crate::config::LOAD_TIMEOUT_LABEL
-                )));
+                return Err(LoadError::Failed(
+                    crate::runtime::registry::not_answered_message(timeout),
+                ));
             }
             let probe = http.get(&url).timeout(left).send();
             match cancel.guard(probe).await {
@@ -184,7 +184,7 @@ impl BenchContainer<'_> {
                     None => return Err(LoadError::Canceled),
                     Some(Some(dead)) => {
                         return Err(LoadError::Failed(format!(
-                            "{dead} before {url} answered 200"
+                            "{dead} while the model was loading"
                         )))
                     }
                     Some(None) => {}

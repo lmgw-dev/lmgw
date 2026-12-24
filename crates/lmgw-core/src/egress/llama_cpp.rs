@@ -46,7 +46,9 @@ pub struct LlamaCppEgress;
 /// arrive on it (§3.2, `Upstream.llama`). A decision renders tool results
 /// with [`tool_results::LlamaToolResults`] (§8.1); no decision, or one made
 /// on facts that do not say whether the server sees, renders today's text
-/// ([`FlattenToolResults`], decision 14).
+/// ([`FlattenToolResults`], decision 14). The same facts say whether an off
+/// also goes out as the effort `none`: where the server sent an effort list
+/// (`reasoning.rs`).
 pub fn chat_body(
     ir: &ChatRequest,
     model: &str,
@@ -68,7 +70,12 @@ pub fn chat_body(
         params,
         stream,
         openai_wire::BodyDialect::COMPATIBLE,
-        &reasoning::LlamaReasoning,
+        &reasoning::LlamaReasoning {
+            off_as_none: up
+                .llama
+                .as_deref()
+                .is_some_and(|route| route.facts.takes_off_as_none()),
+        },
         renderer,
     )
 }

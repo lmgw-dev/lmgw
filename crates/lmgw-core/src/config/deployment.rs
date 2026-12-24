@@ -229,6 +229,7 @@ pub fn refuse_pinned(
         if p.value(before) != p.value(after) {
             return Err(Refusal {
                 status: axum::http::StatusCode::BAD_REQUEST,
+                field: None,
                 code: PINNED_CODE,
                 message: format!("{}: {}", p.place(), p.why(facts.source(*p))),
             });
@@ -403,7 +404,8 @@ impl From<&Start> for StartFacts {
 /// The seconds a quit can take at most besides the unload timeout (Today,
 /// "The quit's bounds"): the server's stop ([`crate::server::STOP_WITHIN`]),
 /// a running benchmark's abort before its unload timeout (the registry's
-/// stop grace) and the model containers' stop
+/// stop grace) and the model containers' stop, beside which the MCP
+/// servers stop within the same bound
 /// ([`crate::runtime::lifecycle::SHUTDOWN_TIMEOUT`]).
 pub fn quit_constant_seconds() -> u64 {
     crate::server::STOP_WITHIN.as_secs()
@@ -418,7 +420,8 @@ pub fn stop_budget(unit_seconds: Option<u64>, unload_timeout_seconds: u64) -> Bu
     let needed = constant.saturating_add(unload_timeout_seconds);
     let parts = format!(
         "{} s for the server's own streams, {} s plus the unload timeout of \
-         {unload_timeout_seconds} s for a running benchmark, {} s for the model containers",
+         {unload_timeout_seconds} s for a running benchmark, {} s for the model containers and \
+         the MCP servers",
         crate::server::STOP_WITHIN.as_secs(),
         crate::runtime::registry::STOP_GRACE_SECONDS,
         crate::runtime::lifecycle::SHUTDOWN_TIMEOUT.as_secs(),

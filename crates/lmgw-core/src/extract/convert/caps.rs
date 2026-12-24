@@ -1,13 +1,14 @@
 //! The capability table (document-conversion design §4.1, §4.2): which
 //! handler reads which format, what each needs, and the optional tools with
-//! their packages. The one source both Settings › Documents
+//! their packages. The one source both Settings › Document conversion
 //! ([`super::report`]) and a conversion read through [`resolve`], so the two
 //! cannot disagree.
 //!
 //! The handlers are the readers lmgw has today: text as it is, the office
 //! formats through `office.rs`, PDFs through poppler, and, through lmgw's
 //! own reader executable ([`ToolId::Reader`], `reader.rs`: a tool that is
-//! installed with lmgw), legacy .xls, HTML, EPUB and e-mail; scanned pages
+//! installed with lmgw), legacy .xls, HTML, EPUB, e-mail and Outlook
+//! messages; scanned pages
 //! through tesseract, pictures through tesseract and the reader (WP4).
 //! LibreOffice reads old Word and PowerPoint files (and RTF without pandoc)
 //! by turning them into the files lmgw reads natively, pandoc reads RTF, the
@@ -128,7 +129,7 @@ pub const HANDLERS: &[Handler] = &[
     },
     Handler {
         id: "email.native",
-        formats: &[Format::Email],
+        formats: &[Format::Email, Format::Msg],
         needs: &[ToolId::Reader],
         tier: Tier::Zero,
         gives: "sender, recipients, date, subject and the message, with its attachments read \
@@ -205,7 +206,7 @@ pub const HANDLERS: &[Handler] = &[
         tier: Tier::Zero,
         gives: "as plain text, markup included (pandoc reads their headings, lists and tables)",
     },
-    // The speech-to-text model chosen under Settings › Documents transcribes
+    // The speech-to-text model chosen under Settings › Document conversion transcribes
     // them as the calling key (`media.rs`); none chosen, they fail by name.
     Handler {
         id: "audio.asr",
@@ -303,8 +304,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         id: "email",
-        label: "E-mail (.eml)",
-        formats: &[Format::Email],
+        label: "E-mail (.eml, Outlook .msg)",
+        formats: &[Format::Email, Format::Msg],
     },
     Group {
         id: "pdf",
@@ -555,7 +556,13 @@ mod tests {
         );
         // The formats lmgw's reader parses need it, and say so without it.
         let with = ToolFacts::all_missing().with_found(ToolId::Reader);
-        for f in [Format::Xls, Format::Html, Format::Epub, Format::Email] {
+        for f in [
+            Format::Xls,
+            Format::Html,
+            Format::Epub,
+            Format::Email,
+            Format::Msg,
+        ] {
             let r = resolve(f, &none);
             assert!(r.handler.is_none(), "{f:?}");
             if cfg!(unix) {

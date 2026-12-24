@@ -3,7 +3,7 @@
 //! not read well, through an lmgw alias, as the calling principal.
 //!
 //! - **Off until picked** (D5, D15): the page-reading model is a setting
-//!   (`documents.page_reader`, Settings › Documents). With none picked, a
+//!   (`documents.page_reader`, Settings › Document conversion). With none picked, a
 //!   request's `model_help` other than `off` is answered `model_not_chosen`
 //!   ([`plan`]) and nothing here ever opens a route, so the card is never
 //!   touched.
@@ -243,7 +243,7 @@ pub fn plan(o: &ConvertOptions, reader: &Reader, notes: &mut Vec<ConvertWarning>
             notes.push(ConvertWarning {
                 code: WarningCode::ModelNotChosen,
                 message: "model help is asked for, but no page-reading model is chosen, so every \
-                          page is read without a model; choose one under Settings → Documents \
+                          page is read without a model; choose one under Settings → Document conversion \
                           (\"Read pages with a model\")"
                     .to_string(),
                 tool: None,
@@ -297,7 +297,7 @@ mod tests {
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].code, WarningCode::ModelNotChosen);
             assert_eq!(notes[0].option.as_deref(), Some("model_help"));
-            assert!(notes[0].message.contains("Settings → Documents"));
+            assert!(notes[0].message.contains("Settings → Document conversion"));
         }
         for m in [None, Some(ModelHelp::Off)] {
             let mut notes = Vec::new();

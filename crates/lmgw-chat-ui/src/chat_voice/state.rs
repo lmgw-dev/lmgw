@@ -417,6 +417,27 @@ pub(crate) fn turn_refusal(
     ))
 }
 
+/// A text turn's refusal ([`turn_refusal`] on the composer's surface), with
+/// the thread's model `alias` where the words name it: a model that is not
+/// configured (any more) is named, and a thread without one is asked for one.
+pub(crate) fn text_refusal(code: &str, message: &str, alias: &str) -> Option<(NoteKind, String)> {
+    if code == "unknown_alias" {
+        return Some((NoteKind::Error, unknown_alias(alias)));
+    }
+    turn_refusal(code, Surface::Text, message)
+}
+
+/// What a turn refused for its model's alias says: the alias, when the
+/// thread has one.
+pub(crate) fn unknown_alias(alias: &str) -> String {
+    let alias = alias.trim();
+    if alias.is_empty() {
+        "Pick a model for this conversation".to_string()
+    } else {
+        format!("'{alias}' is not configured any more: pick another model for this conversation")
+    }
+}
+
 /// Where a stage goes when it is not on this machine at all.
 pub(crate) fn remote_note(stage: &StageResolved) -> Option<String> {
     match (&stage.alias, stage.local) {
@@ -783,6 +804,23 @@ mod tests {
             None
         );
         assert_eq!(turn_refusal("", Surface::Text, "m"), None);
+    }
+
+    #[test]
+    fn a_missing_model_is_named_or_asked_for() {
+        let (k, t) = text_refusal("unknown_alias", "unknown model alias: x", "x").unwrap();
+        assert_eq!(k, NoteKind::Error);
+        assert_eq!(
+            t,
+            "'x' is not configured any more: pick another model for this conversation"
+        );
+        let (_, t) = text_refusal("unknown_alias", "unknown model alias: ", " ").unwrap();
+        assert_eq!(t, "Pick a model for this conversation");
+        // Every other code is the composer's surface of `turn_refusal`.
+        assert_eq!(
+            text_refusal("vram_queue_timeout", "m", "x"),
+            turn_refusal("vram_queue_timeout", Surface::Text, "m")
+        );
     }
 
     #[test]

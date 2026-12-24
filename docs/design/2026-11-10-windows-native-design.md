@@ -838,7 +838,7 @@ test pass.
   its restore work as on Linux. Windows has no `TCP_USER_TIMEOUT`: a socket reads as having none,
   and a stream that asks for one gets the keep-alive alone, which the log says once per process.
 - **Tray.** The Tauri tray builds on Windows and is wired as on Linux (the same
-  `TrayIconBuilder` code). Its Open in Browser, and every link the window hands to the desktop
+  `TrayIconBuilder` code). Its Open in browser, and every link the window hands to the desktop
   (a `target="_blank"` link from a chat or a model's page, a pairing link), goes to the shell's
   `open` verb (`ShellExecuteW`, on a thread of its own with COM set up, `src-tauri/src/shell_open.rs`),
   not to `explorer.exe`'s command line, where a comma in a URL would be a switch; the scheme
@@ -944,7 +944,8 @@ the release build's tools live in persistent dirs on `D:` (`.windows-runner` in 
 which its jobs extend). The runner gets no new system-wide tool: it has no Trunk and no
 wasm-bindgen (checked 2026-11-10), and the jobs below need neither.
 
-Both jobs also compile through sccache (`ci/windows-sccache.ps1`): release 0.19.0
+Both jobs also compile through sccache (`ci/windows-sccache.ps1`): release 0.20.1 (since
+2026-11-26; 0.17.0 to 0.19.0 fail web-sys with os error 206, the script's comment says why)
 of its `x86_64-pc-windows-msvc` zip, pinned with its SHA-256 in that script, fetched into the tools dir (`LMGW_TOOLS_DIR`) per user when missing or another version; the cache is a persistent dir on the build drive,
 capped at 100 GiB (`SCCACHE_CACHE_SIZE`), with `CARGO_INCREMENTAL=0` in `.windows-runner`.
 GitHub's hosted runner does not use it yet. Measured 2026-11-11 (sccache
@@ -1407,7 +1408,7 @@ path through the release feed, the Windows CI jobs (§5). \1ts decisions:
   job allows it) and exits. The next start reads the note: its own version at or past the noted
   one is a log line, an older one a dialog ("did not install"), and the note and the download are
   removed. An installer that does not start restarts lmgw on the old version, and the dialog says
-  why. One update at a time: the poll's dialog and "Check for Updates…" can both be open and both
+  why. One update at a time: the poll's dialog and "Check for updates…" can both be open and both
   download to the one fixed path, so a confirmed install holds a guard from the download through
   the install (until lmgw exits on Windows, until dnf is done on Linux), and a second confirmation
   while it is held gets a dialog that an update is already running and starts nothing. A

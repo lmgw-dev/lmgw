@@ -72,7 +72,7 @@ use crate::state::SharedState;
 use crate::vram::LocalHold;
 
 use super::answer::Unanswered;
-use super::pace::{Pace, Stall};
+use super::pace::{Pace, Reads, Stall};
 
 mod follow;
 #[cfg(test)]
@@ -132,12 +132,14 @@ pub(super) enum Work {
     Job,
     /// A synchronous upscale.
     Upscale,
+    /// A video clip, as a job.
+    Clip,
 }
 
 impl Work {
     fn noun(self) -> &'static str {
         match self {
-            Self::Job => "job",
+            Self::Job | Self::Clip => "job",
             Self::Upscale => "upscale",
         }
     }
@@ -146,6 +148,15 @@ impl Work {
         match self {
             Self::Job => "the picture",
             Self::Upscale => "the upscale",
+            Self::Clip => "the clip",
+        }
+    }
+
+    /// What a job followed to its end leaves behind, thrown away.
+    fn result(self) -> &'static str {
+        match self {
+            Self::Job | Self::Upscale => "picture",
+            Self::Clip => "clip",
         }
     }
 }
@@ -163,6 +174,9 @@ pub(super) struct JobGuard {
     /// The route's ceiling for the call: with none, the call's own follow
     /// judges its job's pace too ([`Self::own_pace`]).
     ceiling: Option<Duration>,
+    /// What its jobs' advance is read from: a picture's preview unless the
+    /// call says otherwise ([`Self::reading`]).
+    reads: Reads,
     job: Mutex<Option<Job>>,
     let_go: Mutex<Option<LetGo>>,
     taken: Taken,
@@ -192,10 +206,18 @@ impl JobGuard {
             cancel_queued: features.cancel_queued,
             cancel_generating: features.cancel_generating,
             ceiling,
+            reads: Reads::Preview,
             job: Mutex::new(None),
             let_go: Mutex::new(None),
             taken,
         }
+    }
+
+    /// The guard with its jobs' advance read as `reads` says: a clip job's
+    /// from its `progress` object too (video-generation design §4).
+    pub(super) fn reading(mut self, reads: Reads) -> Self {
+        self.reads = reads;
+        self
     }
 
     /// The call's claim.
@@ -214,7 +236,7 @@ impl JobGuard {
             root: root.to_string(),
             id: id.to_string(),
             status: JobStatus::Submitted,
-            pace: Pace::new(Instant::now()),
+            pace: Pace::reading(Instant::now(), self.reads),
             task: None,
         });
     }
@@ -373,19 +395,25 @@ impl Drop for JobGuard {
 /// What a stopped call's result says (design §5.4): the model reads it, so
 /// it ends by telling it not to try again on its own.
 pub(super) fn cancelled_message(alias: &str, how: Option<CancelKind>) -> String {
+    cancelled_message_of(alias, how, Work::Job)
+}
+
+/// [`cancelled_message`] for `work`: a clip's says clip.
+pub(super) fn cancelled_message_of(alias: &str, how: Option<CancelKind>, work: Work) -> String {
+    let made = work.result();
     let what = match how {
         Some(CancelKind::Native) => " (the image server dropped the job)".to_string(),
         Some(CancelKind::Restart) => format!(
-            " ({alias} could not stop mid-picture, so lmgw stopped its container; the next \
-            picture loads it again)"
+            " ({alias} could not stop mid-{made}, so lmgw stopped its container; the next \
+            {made} loads it again)"
         ),
         Some(CancelKind::Abandon) => format!(
-            " (another request is using {alias}, so the picture finishes in the background and \
+            " (another request is using {alias}, so the {made} finishes in the background and \
             is thrown away)"
         ),
         None => String::new(),
     };
-    format!("{CANCELLED_BY_USER}; the picture was not made{what}. Do not try again unless asked.")
+    format!("{CANCELLED_BY_USER}; the {made} was not made{what}. Do not try again unless asked.")
 }
 
 /// The error of a call that let its running `work` go (`why`), once its
@@ -401,9 +429,14 @@ pub(super) fn let_go_error(
     let what = match why {
         LetGo::Timeout(d) => format!(
             "{alias} did not finish {} within the route's timeout ({} s, \
-             image.request_timeout_seconds)",
+             image.request_timeout_seconds{})",
             work.made(),
-            d.as_secs()
+            d.as_secs(),
+            // The bound was sized for pictures; a clip takes minutes.
+            match work {
+                Work::Clip => ": a long clip can need it raised, and 0 sets none",
+                Work::Job | Work::Upscale => "",
+            }
         ),
         LetGo::Stalled(stall) => {
             format!("{alias}'s {noun} {stall}, and the route sets no timeout: lmgw gave up on it")
@@ -425,7 +458,8 @@ pub(super) fn let_go_error(
         ),
         Some(CancelKind::Abandon) => format!(
             "; another request is using {alias}, so the {noun} runs to its end holding its \
-             claim, and its picture is thrown away"
+             claim, and its {} is thrown away",
+            work.result()
         ),
         None => String::new(),
     };

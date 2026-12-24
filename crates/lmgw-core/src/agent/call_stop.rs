@@ -21,10 +21,12 @@ use std::sync::Arc;
 use super::Cancel;
 use crate::proxy::StopSignal;
 
-/// The stop of one tool call, and whether its executor took it.
+/// The stop of one tool call, whether its executor took it, and whether
+/// the cancel dropped it.
 struct CallStop {
     stop: StopSignal,
     took: AtomicBool,
+    dropped: AtomicBool,
 }
 
 tokio::task_local! {
@@ -45,6 +47,23 @@ pub fn take_call_stop() -> Option<StopSignal> {
         .ok()
 }
 
+/// Whether the tool call running now was dropped by its run's cancel,
+/// read once it is gone: its row says `canceled` then, not that its client
+/// went away (`mcp::ingress::Unwritten`).
+pub(crate) struct CallCancel(Arc<CallStop>);
+
+impl CallCancel {
+    /// The tool call running now, when the loop runs it.
+    pub(crate) fn current() -> Option<Self> {
+        CALL_STOP.try_with(|c| Self(c.clone())).ok()
+    }
+
+    /// The cancel dropped it.
+    pub(crate) fn dropped(&self) -> bool {
+        self.0.dropped.load(Ordering::SeqCst)
+    }
+}
+
 /// Run `call` under `cancel` (module doc): `None` when the cancel landed and
 /// the call, having taken no stop, was dropped.
 pub(super) async fn run<T>(cancel: &Cancel, call: impl Future<Output = T>) -> Option<T> {
@@ -52,6 +71,7 @@ pub(super) async fn run<T>(cancel: &Cancel, call: impl Future<Output = T>) -> Op
     let this = Arc::new(CallStop {
         stop: signal,
         took: AtomicBool::new(false),
+        dropped: AtomicBool::new(false),
     });
     let call = CALL_STOP.scope(this.clone(), call);
     // A cancel that spares calls lets this one finish: its stop is never
@@ -66,6 +86,8 @@ pub(super) async fn run<T>(cancel: &Cancel, call: impl Future<Output = T>) -> Op
         biased;
         () = cancel.raised() => {
             if !this.took.load(Ordering::Relaxed) {
+                // Said before `call` is dropped, on the return.
+                this.dropped.store(true, Ordering::SeqCst);
                 return None;
             }
             stop.stop();

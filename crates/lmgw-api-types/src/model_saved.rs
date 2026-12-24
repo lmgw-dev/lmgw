@@ -38,6 +38,11 @@ pub struct LocalModelSaved {
     pub container_kept_previous_config: Option<bool>,
     /// What was done, for a person to read, with the next step.
     pub message: String,
+    /// The next step as the self-admin tools take it (`create`): the tool
+    /// calls that start and test the new row. Absent for every other action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::openapi_ext::non_null))]
+    pub next: Option<String>,
     /// What the save says about the fallback (openai egress design §14.2):
     /// what a chat fallback lacks or adds, a type lmgw could not check, the
     /// same upstream, the references a rename rewrote, the rows a delete

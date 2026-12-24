@@ -40,6 +40,7 @@ fn files(s: ModelSummary) -> PlanFiles {
         layer_bits_estimated: false,
         layer_elements: None,
         host_input_elements: None,
+        later_unread: None,
         overhead_bytes: 0,
         summary: s,
         weights_missing: None,
@@ -49,6 +50,7 @@ fn files(s: ModelSummary) -> PlanFiles {
         size_only: None,
         listed_bytes: None,
         found_in: Class::Chat,
+        engine: Default::default(),
         in_aux_dir: false,
         source: Source::Disk,
     }

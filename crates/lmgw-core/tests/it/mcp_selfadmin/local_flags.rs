@@ -615,3 +615,61 @@ async fn alias_capabilities_override_round_trips_and_clears() {
     assert!(is_error(&bad), "an unknown clear target must be reported");
     assert!(text_of(&bad).contains("nonsense_field"));
 }
+
+/// `lazy_mode` round-trips through `lmgw__local_model_get`, shows on the
+/// command line by itself as `--lazy-mode`, and clears.
+#[tokio::test]
+async fn lazy_mode_round_trips_and_clears() {
+    let state = state_with_mode(SelfAdmin::Full).await;
+    let base = serve_with(state.clone()).await;
+    let sid = initialize(&base).await;
+    let (b, i) = (base.as_str(), sid.as_str());
+    let get = || async move {
+        payload(
+            &call(
+                b,
+                i,
+                "lmgw__local_model_get",
+                json!({ "model_id": "ngram" }),
+            )
+            .await,
+        )
+    };
+
+    let created = call(
+        &base,
+        &sid,
+        "lmgw__local_model_set",
+        json!({ "action": "create", "model_id": "ngram", "gguf_path": "ngram.gguf", "lazy_mode": "off" }),
+    )
+    .await;
+    assert!(!is_error(&created), "create failed: {}", text_of(&created));
+    let got = get().await;
+    assert_eq!(got["params"]["lazy_mode"], "off");
+    let cmd = got["command_line"].as_str().unwrap();
+    assert!(cmd.contains("--lazy-mode off"), "{cmd}");
+
+    call(
+        &base,
+        &sid,
+        "lmgw__local_model_set",
+        json!({ "action": "update", "model_id": "ngram", "lazy_mode": "on" }),
+    )
+    .await;
+    let got = get().await;
+    assert!(got["command_line"]
+        .as_str()
+        .unwrap()
+        .contains("--lazy-mode on"));
+
+    call(
+        &base,
+        &sid,
+        "lmgw__local_model_set",
+        json!({ "action": "update", "model_id": "ngram", "clear": "lazy_mode" }),
+    )
+    .await;
+    let got = get().await;
+    assert!(got["params"]["lazy_mode"].is_null(), "{got}");
+    assert!(!got["command_line"].as_str().unwrap().contains("lazy-mode"));
+}

@@ -159,7 +159,7 @@ fn names_are_trimmed_and_default_is_reserved_in_any_case() {
     assert_eq!(normalise_name("DeFault"), Err(ProfileRefusal::NameReserved));
     assert!(matches!(
         normalise_name("  "),
-        Err(ProfileRefusal::Invalid(_))
+        Err(ProfileRefusal::Invalid(..))
     ));
     assert_eq!(name_key("Ärger"), name_key("äRGER"));
     assert_eq!(ProfileRefusal::NameReserved.status(), 400);
@@ -198,7 +198,7 @@ fn a_draft_is_trimmed_and_an_empty_example_side_refused() {
         reply: " ".into(),
     });
     let e = normalise_draft(&mut d).unwrap_err();
-    assert!(e.to_string().contains("examples[1].reply"), "{e}");
+    assert_eq!(e.field().as_deref(), Some("examples[1].reply"), "{e}");
 }
 
 #[test]
@@ -230,11 +230,11 @@ fn a_create_is_a_name_with_fields_or_a_builtin_key_alone() {
     };
     assert!(matches!(
         create_kind(&both),
-        Err(ProfileRefusal::Invalid(_))
+        Err(ProfileRefusal::Invalid(..))
     ));
     assert!(matches!(
         create_kind(&ProfileCreate::default()),
-        Err(ProfileRefusal::Invalid(_))
+        Err(ProfileRefusal::Invalid(..))
     ));
 }
 

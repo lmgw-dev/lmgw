@@ -139,7 +139,7 @@ mod zip {
             let mut out = Vec::new();
             for i in 0..self.0.len() {
                 let mut f = self.0.by_index(i).unwrap();
-                if !f.name().ends_with(".json") {
+                if !f.name().unwrap().ends_with(".json") {
                     continue;
                 }
                 let mut text = String::new();

@@ -162,7 +162,7 @@ pub(super) fn fill_from_plan(
 ) {
     let path = gguf_path.trim().to_string();
     if path.is_empty() {
-        toasts.err("name the GGUF first: the plan reads its header");
+        toasts.err("Name the GGUF first: the plan reads its header");
         return;
     }
     if planning.get_untracked() {
@@ -184,10 +184,13 @@ pub(super) fn fill_from_plan(
                 shown_plan.set(Some(s));
                 toasts.ok(match filled {
                     0 => "the saved row is in line with the plan — nothing to fill".to_string(),
-                    n => format!("{n} field(s) filled from the plan — review and save"),
+                    n => format!(
+                        "{} filled from the plan — review and save",
+                        crate::fmt::count_of(n, "fields")
+                    ),
                 });
             }
-            Err(e) => toasts.err(e.to_string()),
+            Err(e) => toasts.err_for("Fill from plan", e),
         }
     });
 }

@@ -8,7 +8,8 @@ use serde_json::json;
 
 use super::page::{Facts, Lab};
 use crate::api;
-use crate::widgets::{ActionRow, ComboRow, EntryRow, PrefGroup, StackRow};
+use crate::widgets::Busy;
+use crate::widgets::{ActionRow, ComboRow, EntryRow, LoadError, PrefGroup, StackRow};
 
 #[component]
 pub(super) fn FormCards(lab: Lab) -> impl IntoView {
@@ -20,8 +21,8 @@ pub(super) fn FormCards(lab: Lab) -> impl IntoView {
     }
 }
 
-/// Why the form cannot be trusted yet: the facts did not load, the last
-/// round failed.
+/// Why the form cannot be trusted yet: the facts did not load, or what it
+/// holds cannot be sent (a failed round is said in the results).
 #[component]
 fn Notices(lab: Lab) -> impl IntoView {
     view! {
@@ -177,17 +178,20 @@ fn TextCard(lab: Lab) -> impl IntoView {
             match api::post::<VoiceSentences, _>("/voice-lab/api/sentences", &body).await {
                 Ok(t) => {
                     lab.set_sentences(t);
-                    lab.toasts.ok(if text.trim().is_empty() {
-                        "back to the built-in sentence"
-                    } else {
-                        "saved: this is the sentence for the language now"
-                    });
+                    lab.toasts.ok_for(
+                        "Saving the sentence",
+                        if text.trim().is_empty() {
+                            "Back to the built-in sentence"
+                        } else {
+                            "Saved: this is the sentence for the language now"
+                        },
+                    );
                     if text.trim().is_empty() {
                         let s = lab.sentence(&language).map(|s| s.text).unwrap_or_default();
                         lab.text.set(s);
                     }
                 }
-                Err(e) => lab.toasts.err(e.to_string()),
+                Err(e) => lab.toasts.err_for("Saving the sentence", e),
             }
             saving.set(false);
         });
@@ -228,9 +232,10 @@ fn TextCard(lab: Lab) -> impl IntoView {
                 <Show when=move || edited() && !lab.text.get().trim().is_empty()>
                     <button
                         class="btn sm"
-                        disabled=move || saving.get()
+                        aria-disabled=Busy::new(saving).aria_disabled()
+                        aria-busy=Busy::new(saving).aria_busy()
                         title="Keep this text as the language's sentence: it is the prefill from now on"
-                        on:click=move |_| save(lab.text.get_untracked())
+                        on:click=Busy::new(saving).press(move |_| save(lab.text.get_untracked()))
                     >
                         {move || format!("Save as the {} sentence", name())}
                     </button>
@@ -245,14 +250,20 @@ fn TextCard(lab: Lab) -> impl IntoView {
                 <Show when=move || entry().is_some_and(|s| s.saved && s.builtin.is_some())>
                     <button
                         class="btn flat sm"
-                        disabled=move || saving.get()
+                        aria-disabled=Busy::new(saving).aria_disabled()
+                        aria-busy=Busy::new(saving).aria_busy()
                         title="Drop your saved sentence: the built-in one is the prefill again"
-                        on:click=move |_| save(String::new())
+                        on:click=Busy::new(saving).press(move |_| save(String::new()))
                     >
                         "Back to the built-in sentence"
                     </button>
                 </Show>
             </div>
+            <LoadError
+                what="your saved sentences"
+                error=Signal::derive(move || Lab::failure(lab.sentences_read))
+                retry=Callback::new(move |()| lab.load_sentences())
+            />
             {move || {
                 let e = lab.sentences_err.get();
                 (!e.is_empty()).then(|| view! {

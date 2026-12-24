@@ -118,6 +118,17 @@ pub async fn handle_responses(state: SharedState, ctx: RequestCtx, body: Value) 
         Err(e) => return reject(&state, &ctx, &alias_hint, None, started, e).await,
     };
     req.ir.anthropic_beta = ctx.anthropic_beta.clone();
+    // The key's scope before the routing stages, as on the other routes: a
+    // model outside it is the one `403 key_scope` whether it exists or not,
+    // never a not-found, a hold or a capability refusal that would tell the
+    // key of it. The budget is checked below, with the scope again.
+    if let Err(e) = crate::policy::check_scope(
+        &state.snapshot(),
+        ctx.client_key.as_deref(),
+        &req.ir.model_alias,
+    ) {
+        return reject(&state, &ctx, &alias_hint, None, started, e).await;
+    }
     // Whose traffic the run is holds for every turn of it: one admission
     // serves the run (per-request background design §7).
     let routed = match crate::gate::resolve(

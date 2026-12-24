@@ -404,7 +404,7 @@ async fn end_other_app(state: &SharedState, key_id: i64, name: &str) {
         )
         .await
         {
-            Ok(Some(_)) => tracing::info!("transfer {id} canceled: {why}"),
+            Ok(Some(_)) => tracing::info!("transfer {id} cancelled: {why}"),
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("transfer {id}: ending it failed ({e}); the hourly sweep ends it")

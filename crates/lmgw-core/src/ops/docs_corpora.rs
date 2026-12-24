@@ -27,7 +27,7 @@ async fn corpus_arg(
     let sel = sel
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or("pass corpus (numeric id or `library@version`, from lmgw__docs_corpora)")?;
+        .ok_or("Pass corpus (numeric id or `library@version`, from lmgw__docs_corpora)")?;
     crate::web::api_docs::corpus_by_selector(state, sel).await
 }
 
@@ -184,7 +184,7 @@ pub async fn docs_corpus_set(
                 .to_string();
             if quickdoc_core::ingest::SourceKind::parse(&kind).is_none() {
                 return Err(format!(
-                    "unknown source_kind '{kind}' (llms_txt|markdown|rustdoc_json|html)"
+                    "Unknown source_kind '{kind}' (llms_txt|markdown|rustdoc_json|html)"
                 ));
             }
             let fence = lines_of(&p.fence);
@@ -224,7 +224,7 @@ pub async fn docs_corpus_set(
                     .map_err(|refusal| refusal.message)?,
             ))
         }
-        other => Err(format!("unknown action '{other}' (create|delete)")),
+        other => Err(format!("Unknown action '{other}' (create|delete)")),
     }
 }
 
@@ -263,13 +263,13 @@ pub async fn docs_ingest(
         "cancel" => {
             let j = corpus_job(state, c.id, true).await.ok_or_else(|| {
                 format!(
-                    "no ingest or re-embed job is running for {} — nothing to cancel",
+                    "No ingest or re-embed job is running for {} — nothing to cancel",
                     c.corpus_id()
                 )
             })?;
             Ok(DocsIngestAnswer::Canceled(job_cancel(state, j.id).await?))
         }
-        other => Err(format!("unknown action '{other}' (start|re_embed|cancel)")),
+        other => Err(format!("Unknown action '{other}' (start|re_embed|cancel)")),
     }
 }
 
@@ -305,6 +305,6 @@ pub async fn docs_request_set(
     id: Option<i64>,
     status: &str,
 ) -> Result<Ack, String> {
-    let id = id.ok_or("pass id (from lmgw__docs_requests)")?;
+    let id = id.ok_or("Pass id (from lmgw__docs_requests)")?;
     crate::web::api_docs::set_request_status_inner(state, id, status.trim()).await
 }

@@ -5,21 +5,25 @@
 //!   now (`thread_title`, so a phone in the background builds a
 //!   notification from the event alone), and the messages the record names
 //!   as `GET /chat/api/threads/{id}` lists them now, whole, with their
-//!   attachments (`chat_wire::message`, the same conversion). A message
+//!   attachments and a reply's `variants` (`chat_wire::message`, the same
+//!   conversion). A message kept aside as an earlier answer is rendered
+//!   too: `parent_id` and `variants` say where it stands. A message
 //!   gone by then is left out: its own `message.deleted` follows. A record
 //!   whose messages are all gone, or whose thread is, renders as nothing:
 //!   a later record (`message.deleted`, `thread.deleted`) says they went.
 //! - **`message.deleted`**: the ids the record names; nothing to read.
+//! - **`message.line`**: the thread's chosen line as it is now, its ids
+//!   first to last (`chat_tree::line_ids`), whatever line the write left.
 //!
 //! **L3.** The record carries the thread's level at the write, which the
 //! stream checked before this (`render`). Here the thread is read as it is
 //! now: one a later write took out of the reader's reach is not shown (that
 //! write's own record says it went), as a `thread.*` record is not.
 
-use lmgw_api_types::chat_feed::{MessagesChanged, MessagesDeleted};
+use lmgw_api_types::chat_feed::{MessageLine, MessagesChanged, MessagesDeleted};
 use serde_json::Value;
 
-use super::super::chat_wire::{message, wire};
+use super::super::chat_wire::{message, wire, with_variants};
 use crate::state::AppState;
 use crate::store::feed::{kind, Record};
 use crate::store::{self, AdminThreads};
@@ -55,10 +59,25 @@ pub(super) async fn render(
     let Some(thread) = thread.filter(|t| admin.sees(t.reach_level())) else {
         return Ok(None);
     };
+    if r.kind == kind::MESSAGE_LINE {
+        let line =
+            store::chat_tree::line_ids(&store::chat_tree::nodes_of(&state.db, thread_id).await?);
+        if line.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(wire(&MessageLine {
+            thread_id,
+            message_ids: line,
+            by: r.by.clone(),
+        })));
+    }
     let (rows, attachments) = store::chat_messages_by_ids(&state.db, thread_id, &ids).await?;
     if rows.is_empty() {
         return Ok(None);
     }
+    // A message's other versions and what a delete of it takes, as the
+    // thread's read names them: the tree alone.
+    let tree = store::chat_tree::nodes_of(&state.db, thread_id).await?;
     let messages = rows
         .iter()
         .map(|m| {
@@ -69,6 +88,7 @@ pub(super) async fn render(
             message(m, &own)
         })
         .collect();
+    let messages = with_variants(messages, &tree);
     Ok(Some(wire(&MessagesChanged {
         thread_id,
         thread_title: thread.title,

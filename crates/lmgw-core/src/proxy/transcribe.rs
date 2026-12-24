@@ -9,13 +9,14 @@ use bytes::Bytes;
 use serde_json::Value;
 
 use crate::error::GatewayError;
-use crate::gate::GateHeaders;
+use crate::gate::{GateHeaders, RouteCheck};
 use crate::ingress::ClientProto;
 use crate::ir::Usage;
 use crate::state::SharedState;
 use crate::telemetry::RequestClass;
 
 use super::audio::{multipart_send, AudioUpload};
+use super::hand_on::Ask;
 use super::stop::{canceled, is_canceled, row_status, stopped};
 use super::*;
 
@@ -284,19 +285,12 @@ async fn transcribe_labelled(
     }
     // The stop is raced inside, so a call stopped once the gate opened keeps
     // its route on the row (`multipart_call`).
+    let ask = Ask::public(ctx, alias, RouteCheck::Audio, RequestClass::Audio, started)
+        .labelled(proto)
+        .stopped_by(stop);
     let called = if clip {
         match Box::pin(clip::open(state, alias, ctx.origin())).await {
-            Ok(opened) => {
-                Box::pin(multipart_send(
-                    state,
-                    opened,
-                    &fields,
-                    AudioUpload::Transcription,
-                    started,
-                    stop,
-                ))
-                .await
-            }
+            Ok(opened) => Box::pin(clip::send(state, &ask, opened, &fields)).await,
             Err(f) => Err((f.route, f.headers, f.error)),
         }
     } else {
@@ -335,11 +329,10 @@ async fn transcribe_labelled(
                 }
                 Box::pin(multipart_send(
                     state,
+                    &ask,
                     opened,
                     &fields,
                     AudioUpload::Transcription,
-                    started,
-                    stop,
                 ))
                 .await
             }

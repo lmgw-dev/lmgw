@@ -56,7 +56,9 @@ pub(super) async fn update(
     };
     let timeout_ms = p.timeout_ms.unwrap_or(cur.timeout_ms);
     if timeout_ms == 0 {
-        return Err("timeout_ms must be above 0 — it is when lmgw stops waiting for a call".into());
+        return Err(
+            "The timeout must be above 0 ms — it is when lmgw stops waiting for a call".into(),
+        );
     }
     let id = cur.id;
     let message = format!("MCP server '{}' {}", cur.name, super::saved_verb(&p.action));

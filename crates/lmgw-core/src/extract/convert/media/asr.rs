@@ -196,7 +196,7 @@ pub fn refused(alias: &str, e: &GatewayError) -> (ErrorCode, String) {
         GatewayError::UnknownAlias(_) => (
             ErrorCode::ModelFailed,
             format!(
-                "the speech-to-text model chosen under Settings → Documents, {alias}, does \
+                "the speech-to-text model chosen under Settings → Document conversion, {alias}, does \
                  not exist any more: choose another"
             ),
         ),
@@ -228,7 +228,7 @@ mod tests {
         let gone = GatewayError::UnknownAlias("example-stt".into());
         let (code, m) = refused("example-stt", &gone);
         assert_eq!(code, ErrorCode::ModelFailed);
-        assert!(m.contains("Settings → Documents"), "{m}");
+        assert!(m.contains("Settings → Document conversion"), "{m}");
         let up = GatewayError::Transport("connection reset".into());
         assert_eq!(refused("example-stt", &up).0, ErrorCode::ModelFailed);
         assert!(reached_a_model(&up));

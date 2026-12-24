@@ -1,7 +1,8 @@
 //! The list pane (modern-sample.html): a header with the title, how many
 //! keys it shows and the add menu, the Usage views as a switch under it,
 //! the search, and a row per key under its kind's sticky heading (owner
-//! keys, client keys, devices, agent tokens, internal identities). Each row
+//! keys, client keys, devices, agent keys, internal identities; the last
+//! folded until opened, the way it was left kept). Each row
 //! is a two-line [`ListRow`]: the kind's icon, the name, its state (a dot
 //! and a word) and a line of facts (spend, scope, last use).
 //! The header, search and keys are the shared list pane's
@@ -11,7 +12,8 @@ use leptos::prelude::*;
 use lmgw_api_types::KeyRow;
 
 use super::super::key_line::{
-    bare_name, kind_heading, kind_icon, over_budget, scope_text, spend_text, used_words, KINDS,
+    bare_name, kind_heading, kind_icon, over_budget, scope_text, spend_text, used_words, INTERNAL,
+    KINDS,
 };
 use super::KeysCtx;
 use crate::widgets::list_pane::{
@@ -41,7 +43,10 @@ pub fn matches_query(r: &KeyRow, query: &str) -> bool {
 
 /// A row's state as the list says it, most pressing first: switched off,
 /// paused by its account, expired, over its budget, a device's connection,
-/// else active. `expired` is whether its expiry has passed.
+/// else active. `expired` is whether its expiry has passed. As the kit's
+/// `Dot` has it, a key at rest is neutral (the hollow ring); a device
+/// connected now is green, one not connected the grey dot, so the device
+/// that cannot be reached is the one that looks different.
 pub fn state_of(r: &KeyRow, expired: bool) -> (Dot, String) {
     if !r.enabled {
         return (Dot::Off, "Disabled".into());
@@ -57,7 +62,7 @@ pub fn state_of(r: &KeyRow, expired: bool) -> (Dot, String) {
     }
     if r.kind == "device" {
         return if r.online.is_empty() {
-            (Dot::Stopped, "Offline".into())
+            (Dot::Off, "Offline".into())
         } else {
             (Dot::Running, "Online".into())
         };
@@ -93,8 +98,9 @@ fn entry_key(e: &Entry) -> String {
     }
 }
 
-/// The lines under the search, and how many keys they show.
-fn entries_of(keys: &[KeyRow], query: &str) -> (Vec<Entry>, usize) {
+/// The lines under the search, and how many keys they show. `folded`: the
+/// internal identities show their heading and count only.
+fn entries_of(keys: &[KeyRow], query: &str, folded: bool) -> (Vec<Entry>, usize) {
     let mut out = Vec::new();
     let mut shown = 0;
     let mut kinds: Vec<&str> = KINDS.iter().map(|(k, _, _)| *k).collect();
@@ -111,11 +117,36 @@ fn entries_of(keys: &[KeyRow], query: &str) -> (Vec<Entry>, usize) {
         if mine.is_empty() {
             continue;
         }
-        shown += mine.len();
         out.push(Entry::Head(kind_heading(kind), mine.len()));
+        if folded && kind == "internal" {
+            continue;
+        }
+        shown += mine.len();
         out.extend(mine.into_iter().map(|r| Entry::Row(r.id, r.kind.clone())));
     }
     (out, shown)
+}
+
+/// The list head's count, the internal identities apart from the keys;
+/// under a search, how many of each it matches (the internal ones when it
+/// matches any).
+fn count_words(keys: &[KeyRow], query: &str) -> String {
+    let (internal, own): (Vec<&KeyRow>, Vec<&KeyRow>) =
+        keys.iter().partition(|r| super::is_internal(r));
+    let own_all = crate::fmt::count_of(own.len(), "keys");
+    if query.trim().is_empty() {
+        return if internal.is_empty() {
+            own_all
+        } else {
+            format!("{own_all} + {} internal", internal.len())
+        };
+    }
+    let hits = |rows: &[&KeyRow]| rows.iter().filter(|r| matches_query(r, query)).count();
+    let own_line = format!("{} of {own_all}", hits(&own));
+    match hits(&internal) {
+        0 => own_line,
+        n => format!("{own_line} + {n} of {} internal", internal.len()),
+    }
 }
 
 /// The ways to add, behind the header's +: a key (on the status page, where
@@ -142,13 +173,26 @@ pub(super) fn ListPane(
 ) -> impl IntoView {
     let query = crate::url_state::use_query_signal("q");
     let keys = page.keys;
-
+    // The internal identities: folded until opened. A search, or one of
+    // them selected, shows them anyway.
+    let internal_open = crate::prefs::persisted_bool("open.keys.group.internal", false);
+    let internal_sel = Memo::new(move |_| {
+        let Some(id) = sel.get() else { return false };
+        keys.data.with(|k| {
+            k.as_ref()
+                .is_some_and(|k| k.keys.iter().any(|r| r.id == id && super::is_internal(r)))
+        })
+    });
+    let internal_forced =
+        Signal::derive(move || internal_sel.get() || query.with(|q| !q.trim().is_empty()));
     let shown = Memo::new(move |_| {
         let q = query.get();
+        let folded = !internal_open.get() && !internal_forced.get();
         keys.data.with(|k| {
             entries_of(
                 k.as_ref().map(|k| k.keys.as_slice()).unwrap_or_default(),
                 &q,
+                folded,
             )
         })
     });
@@ -166,28 +210,31 @@ pub(super) fn ListPane(
         keys.data
             .with(|d| d.as_ref().map(|k| k.currency.clone()).unwrap_or_default())
     });
+    // The internal identities are counted apart: "12 keys + 8 internal",
+    // and a search's "2 of 12 keys + 1 of 8 internal".
     let count_line = move || {
-        let total = keys.data.with(|k| k.as_ref().map(|k| k.keys.len()));
-        match total {
+        let q = query.get();
+        match keys
+            .data
+            .with(|k| k.as_ref().map(|k| count_words(&k.keys, &q)))
+        {
             None if keys.err.with(Option::is_some) => "not loaded".to_string(),
             None => "Loading…".to_string(),
-            Some(total) => {
-                let all = crate::fmt::count_of(total, "keys");
-                if query.with(|q| q.trim().is_empty()) {
-                    all
-                } else {
-                    format!("{} of {all}", shown.with(|(_, n)| *n))
-                }
-            }
+            Some(line) => line,
         }
     };
 
     let nav = ListNav::new(refs, order, sel, narrow, open_row, |id: &i64| {
         format!("/usage/keys/{id}")
     });
+    page.list_nav.set_value(Some(nav));
 
     let render = move |e: Entry| -> AnyView {
         match e {
+            Entry::Head(INTERNAL, n) => {
+                view! { <GroupHead label=INTERNAL n=n fold=internal_open forced=internal_forced/> }
+                    .into_any()
+            }
             Entry::Head(label, n) => view! { <GroupHead label=label n=n/> }.into_any(),
             Entry::Row(id, kind) => {
                 let row = Memo::new(move |_| {
@@ -276,8 +323,7 @@ pub(super) fn ListPane(
         />
         <ListNotice
             error=keys.err
-            stale=loaded
-            failed="Loading keys failed: "
+            what="the key list"
             retry=Callback::new(move |()| page.reload())
         />
         <ListBox nav=nav label="Keys">
@@ -286,8 +332,10 @@ pub(super) fn ListPane(
                 error=keys.err
                 empty=Signal::derive(move || shown.with(|(es, _)| es.is_empty()))
                 query=query
-                none="No keys yet: add one with +. Internal consumers (admin chat, quickdoc ingest, …) appear here as identities once they spend."
-                no_match="No keys match"
+                things="keys"
+                action="add one with +; internal consumers (admin chat, quickdoc ingest, …) appear here as identities once they spend"
+                what="the key list"
+                retry=Callback::new(move |()| page.reload())
             />
             <For each=move || shown.with(|(es, _)| es.clone()) key=entry_key let:e>
                 {render(e)}
@@ -317,13 +365,15 @@ mod tests {
         let (dot, word) = state_of(&row(1, "key", "ci"), true);
         assert_eq!((dot, word.as_str()), (Dot::Error, "Expired"));
         assert_eq!(dot.chip_class(), "chip err");
+        // An active key is at rest: neutral, the hollow ring.
+        assert_eq!(state_of(&row(2, "key", "ci"), false).0, Dot::Stopped);
         assert_eq!(state_of(&row(2, "key", "ci"), false).0.chip_class(), "chip");
     }
 
     #[test]
     fn the_state_says_the_most_pressing_thing() {
         let mut r = row(1, "device", "device:phone");
-        assert_eq!(state_of(&r, false), (Dot::Stopped, "Offline".to_string()));
+        assert_eq!(state_of(&r, false), (Dot::Off, "Offline".to_string()));
         r.online = vec!["feed".into()];
         assert_eq!(state_of(&r, false), (Dot::Running, "Online".to_string()));
         r.budget_micro = 1;
@@ -348,7 +398,7 @@ mod tests {
             row(4, "device", "device:phone"),
             row(5, "future", "future:x"),
         ];
-        let (es, n) = entries_of(&keys, "");
+        let (es, n) = entries_of(&keys, "", false);
         assert_eq!(n, 5);
         let heads: Vec<&str> = es
             .iter()
@@ -363,12 +413,35 @@ mod tests {
                 "Owner keys",
                 "Client keys",
                 "Devices",
-                "Internal identities",
+                "Internal",
                 "Other keys"
             ]
         );
-        assert_eq!(entries_of(&keys, "runner").1, 1);
-        assert_eq!(entries_of(&keys, "DEVICE").1, 1);
+        assert_eq!(entries_of(&keys, "runner", false).1, 1);
+        assert_eq!(entries_of(&keys, "DEVICE", false).1, 1);
+        // Folded, the internal identities keep their heading and count.
+        let (es, n) = entries_of(&keys, "", true);
+        assert_eq!(n, 4);
+        assert!(es.contains(&Entry::Head("Internal", 1)));
+        assert!(!es.contains(&Entry::Row(1, "internal".into())));
+    }
+
+    #[test]
+    fn the_count_keeps_the_internal_identities_apart_under_a_search_too() {
+        let keys = vec![
+            row(1, "internal", "internal:quickdoc"),
+            row(2, "internal", "internal:admin_chat"),
+            row(3, "key", "quickdoc-ci"),
+            row(4, "owner", "owner:dashboard"),
+        ];
+        assert_eq!(count_words(&keys, ""), "2 keys + 2 internal");
+        assert_eq!(
+            count_words(&keys, "quickdoc"),
+            "1 of 2 keys + 1 of 2 internal"
+        );
+        assert_eq!(count_words(&keys, "dash"), "1 of 2 keys");
+        assert_eq!(count_words(&keys[2..], "dash"), "1 of 2 keys");
+        assert_eq!(count_words(&keys[2..], ""), "2 keys");
     }
 
     /// A row is keyed by its key, never by what its figures say: spend that

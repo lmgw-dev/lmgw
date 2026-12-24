@@ -110,7 +110,7 @@ pub fn AudioCatalogBrowser(open: RwSignal<bool>) -> impl IntoView {
     // the catalog held at that moment is the one from before closing, and the
     // poll does not run while closed, so a download that landed meanwhile is
     // only in the fresh read.
-    let reseed = StoredValue::new(false);
+    let reseed = StoredValue::new(true);
 
     Effect::new(move |_| {
         let Some(incoming) = catalog.with(family_ids) else {
@@ -140,12 +140,16 @@ pub fn AudioCatalogBrowser(open: RwSignal<bool>) -> impl IntoView {
     // Reopening the browser re-reads both sides: a download may have finished
     // (or been started elsewhere) while it was closed. What was installed
     // since floats up with that read — on open, not later under the pointer.
-    Effect::new(move |_| {
-        if open.get() {
+    // The body mounts on the first open, whose reads are the resources' own:
+    // only a later open reads again.
+    Effect::new(move |prev: Option<bool>| {
+        let now = open.get();
+        if now && prev.is_some() {
             reseed.set_value(true);
             reload.update(|n| *n += 1);
             dl_reload.update(|n| *n += 1);
         }
+        now
     });
 
     // What the last refresh could not do (a repo it could not list, a spec
@@ -275,7 +279,7 @@ pub fn AudioCatalogBrowser(open: RwSignal<bool>) -> impl IntoView {
                     dl_reload.update(|n| *n += 1);
                     toasts.ok(r.message);
                 }
-                Err(e) => toasts.err(e.to_string()),
+                Err(e) => toasts.err_for("Installing the package", e),
             }
         });
     };
@@ -354,10 +358,16 @@ pub fn AudioCatalogBrowser(open: RwSignal<bool>) -> impl IntoView {
 
             {move || match list_state.get() {
                 ListState::Loading => {
-                    view! { <div class="dim" style="margin-top:12px">"Loading…"</div> }.into_any()
+                    view! { <crate::widgets::Loading what="the catalog"/> }.into_any()
                 }
                 ListState::Failed(e) => {
-                    view! { <div class="wiz-err">"Failed to load the catalog: " {e}</div> }
+                    view! {
+                        <crate::widgets::LoadError
+                            what="the catalog"
+                            error=Signal::derive(move || Some(e.clone()))
+                            retry=Callback::new(move |()| reload.update(|n| *n += 1))
+                        />
+                    }
                         .into_any()
                 }
                 ListState::Empty => {
@@ -760,7 +770,7 @@ fn PackageRow(
                                     format!("spec pins {short} · taking latest"),
                                     format!(
                                         "The audio.cpp spec pins commit {pin}; downloads take the \
-                                         latest (main) because Settings → Runtimes → Audio → \
+                                         latest (main) because Settings → Model containers → Audio → \
                                          Catalog downloads is 'latest'",
                                     ),
                                 ),
@@ -923,9 +933,9 @@ fn PackageRow(
                                             false => "",
                                         };
                                         format!(
-                                            "Download the {} file(s) this package lacks from \
+                                            "Download the {} this package lacks from \
                                              {repo}: {}{along}",
-                                            p.missing_files.len(),
+                                            crate::fmt::count_of(p.missing_files.len(), "files"),
                                             p.missing_files.join(", ")
                                         )
                                     }),

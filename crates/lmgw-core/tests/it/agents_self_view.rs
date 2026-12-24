@@ -43,9 +43,9 @@ use common::{serve, Gw};
 /// The advisory's sentence, verbatim from §3.10. The Definition tab prints what
 /// the server hands it, so the whole string is asserted rather than a fragment:
 /// this is the one copy of it that is not in the server.
-const ADVISORY: &str = "Require API key is off, so this token's model scope, tool allow-list and \
-                        budget bind only a container that presents it; switch it on under \
-                        Settings → Network & access to make them binding";
+const ADVISORY: &str = "\"Require a client key on /v1\" is off, so this agent key's model \
+                        scope, tool allow-list and budget bind only a container that presents \
+                        it; switch it on under Settings → Network & access to make them binding";
 
 /// A container agent with a service and one secret field: the shape the
 /// advisory is about, and the one whose config has something worth masking.

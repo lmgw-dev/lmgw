@@ -43,11 +43,13 @@ pub fn seed_value(raw: &str) -> Value {
     }
 }
 
-/// A form field's number, named when it is none.
-pub fn parse_number(name: &str, raw: &str) -> Result<Value, String> {
-    let n: f64 = raw.parse().map_err(|_| format!("{name}: not a number"))?;
+/// A form field's number, named by `label` (the row's title, as the form
+/// shows it) when it is none.
+pub fn parse_number(label: &str, raw: &str) -> Result<Value, String> {
+    let none = || format!("{label}: '{raw}' is not a number");
+    let n: f64 = raw.parse().map_err(|_| none())?;
     if !n.is_finite() {
-        return Err(format!("{name}: not a number"));
+        return Err(none());
     }
     Ok(js_number(n))
 }
@@ -100,7 +102,7 @@ pub fn speech_body(f: &SpeechForm) -> Result<Value, String> {
     }
     let speed = f.speed.trim();
     if !speed.is_empty() {
-        b.insert("speed".into(), parse_number("speed", speed)?);
+        b.insert("speed".into(), parse_number("Speed", speed)?);
     }
     let seed = f.seed.trim();
     if !seed.is_empty() {
@@ -108,7 +110,7 @@ pub fn speech_body(f: &SpeechForm) -> Result<Value, String> {
     }
     let max_tokens = f.max_tokens.trim();
     if !max_tokens.is_empty() {
-        b.insert("max_tokens".into(), parse_number("max tokens", max_tokens)?);
+        b.insert("max_tokens".into(), parse_number("Max tokens", max_tokens)?);
     }
     if f.stream {
         // SSE only ever carries raw PCM — the header comes from the declared
@@ -172,9 +174,9 @@ impl AudioSettings {
     pub fn check(&self) -> Result<(), String> {
         speech_body(&self.speech).map(|_| ())?;
         for (name, raw) in [
-            ("PCM rate", &self.pcm.rate),
-            ("PCM channels", &self.pcm.channels),
-            ("PCM bits", &self.pcm.bits),
+            ("Sample rate", &self.pcm.rate),
+            ("Channels", &self.pcm.channels),
+            ("Bit depth", &self.pcm.bits),
         ] {
             let raw = raw.trim();
             if !raw.is_empty() {
@@ -358,13 +360,13 @@ mod tests {
         assert!(AudioSettings::default().check().is_ok());
         let mut s = AudioSettings::default();
         s.speech.speed = "fast".into();
-        assert!(s.check().unwrap_err().starts_with("speed:"));
+        assert!(s.check().unwrap_err().starts_with("Speed:"));
         let mut s = AudioSettings::default();
         s.speech.options = "{nope".into();
         assert!(s.check().unwrap_err().starts_with("options:"));
         let mut s = AudioSettings::default();
         s.pcm.rate = "24k".into();
-        assert!(s.check().unwrap_err().contains("PCM rate"));
+        assert!(s.check().unwrap_err().contains("Sample rate"));
     }
 
     #[test]

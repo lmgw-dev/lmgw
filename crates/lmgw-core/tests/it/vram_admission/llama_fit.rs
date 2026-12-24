@@ -32,7 +32,7 @@ fn write_model(f: &Fixture, file: &str) {
     h.write_to(&f._models_dir.path().join(file));
 }
 
-async fn add_row(f: &Fixture, model_id: &str, params: LlamaParams, args: &[&str]) {
+pub(super) async fn add_row(f: &Fixture, model_id: &str, params: LlamaParams, args: &[&str]) {
     let file = format!("{model_id}.gguf");
     write_model(f, &file);
     f.world().size.insert(model_id.to_string(), 8 * MIB);
@@ -59,7 +59,7 @@ async fn add_row(f: &Fixture, model_id: &str, params: LlamaParams, args: &[&str]
     f.state.reload_snapshot().await.unwrap();
 }
 
-async fn start(f: &Fixture, model_id: &str) -> Value {
+pub(super) async fn start(f: &Fixture, model_id: &str) -> Value {
     crate::common::container_wire(
         lmgw_core::ops::container(&f.state, None, Some(model_id), "start", false, None)
             .await

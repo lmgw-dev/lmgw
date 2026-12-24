@@ -35,7 +35,7 @@ pub(super) fn of_stream(settings: &Settings, asked: Option<i64>) -> Result<u32, 
     match u32::try_from(n) {
         Ok(n) if (1..=max).contains(&n) => Ok(n),
         _ => Err(format!(
-            "keepalive_s {n} is out of range: a feed may ask for a keep-alive from 1 to {max} \
+            "The keep-alive of {n} seconds is out of range: a feed may ask for a keep-alive from 1 to {max} \
              seconds (chat_feed_keepalive_max_s, Settings → Chat → Change feed → Longest \
              keep-alive)"
         )),
@@ -60,7 +60,7 @@ mod tests {
         for n in [0, -5, 901, i64::from(u32::MAX) + 1] {
             let e = of_stream(&s, Some(n)).unwrap_err();
             assert!(
-                e.starts_with(&format!("keepalive_s {n} is out of range"))
+                e.starts_with(&format!("The keep-alive of {n} seconds is out of range"))
                     && e.contains("from 1 to 900 seconds")
                     && e.contains("chat_feed_keepalive_max_s"),
                 "{e}"
